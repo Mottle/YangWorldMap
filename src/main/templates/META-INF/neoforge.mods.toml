@@ -1,0 +1,33 @@
+license="${mod_license}"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+# 基础功能仅客户端即可使用；服务端是否安装、版本是否一致都不影响连接显示。
+displayTest="IGNORE_ALL_VERSION"
+description='''
+A world map mod powered by FallacyLib.
+'''
+
+[[dependencies.${mod_id}]]
+modId="neoforge"
+type="required"
+versionRange="${neo_version_range}"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="minecraft"
+type="required"
+versionRange="${minecraft_version_range}"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="fallacylib"
+type="required"
+versionRange="${fallacylib_version_range}"
+ordering="AFTER"
+# FallacyLib 是纯客户端 UI 库，服务端安装本模组时不应被强制要求。
+side="CLIENT"
