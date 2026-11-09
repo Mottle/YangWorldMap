@@ -1,0 +1,382 @@
+package moe.liar.yangworldmap.client.ui;
+
+import dev.fallacy.lib.ui.Ui;
+import dev.fallacy.lib.ui.api.UiDocument;
+import dev.fallacy.lib.ui.binding.BindingContext;
+import dev.fallacy.lib.ui.binding.BindingSchema;
+import dev.fallacy.lib.ui.binding.MutableValue;
+import dev.fallacy.lib.ui.binding.ItemSource;
+import dev.fallacy.lib.ui.binding.TreeSource;
+import dev.fallacy.lib.ui.api.UiNode;
+import dev.fallacy.lib.ui.client.HudHost;
+import dev.fallacy.lib.ui.client.UiClientIntegration;
+import dev.fallacy.lib.ui.event.RegisterUiEvent;
+import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.client.render.MapViewState;
+import moe.liar.yangworldmap.client.render.MapWidgets;
+import moe.liar.yangworldmap.client.exploration.ExplorationUi;
+import moe.liar.yangworldmap.core.Coordinates;
+import moe.liar.yangworldmap.core.Waypoint;
+import net.minecraft.network.chat.Component;
+
+/** Client UI entry point. All UI calls and service access occur on the client thread. */
+public final class MapUi {
+    private static final String MAP = "yangworldmap:world_map", MINIMAP = "yangworldmap:minimap", NAV = "yangworldmap:nav";
+    private static final String SLOT = HudHost.ABOVE_HOTBAR;
+    private static final MapViewState STATE = new MapViewState();
+    private static HudHost.HudHandle minimap;
+    private static HudHost.HudHandle navigationHud;
+    private static String hudSignature = "";
+    private static String navSignature = "";
+    private static String scaleCacheKey = "";
+    private static long scaleCacheAt;
+    private static Double targetScale;
+    private static final java.util.Map<String,String> SELECTED = new java.util.HashMap<>();
+    private static boolean sidebarOpen = false;
+    private static final BindingSchema HUD_SCHEMA = BindingSchema.builder().value("information", String.class, false).value("opacity", Double.class, false).build();
+    private static final BindingSchema NAV_SCHEMA = BindingSchema.builder().value("target", String.class, false).value("opacity", Double.class, false).build();
+    private static final BindingSchema MAP_SCHEMA = BindingSchema.builder()
+            .value("status", String.class, false).value("admin", Boolean.class, false)
+            .value("dimension", String.class, true).value("search", String.class, true)
+            .value("sidebar", Boolean.class, false).value("help", Boolean.class, false).value("helpText", String.class, false)
+            .value("modeSwitchEnabled",Boolean.class,false).value("mode",String.class,true)
+            .value("isometric",Boolean.class,false).value("layersVisible",Boolean.class,false)
+            .action("follow").action("menu").action("searchCommit").action("rotateLeft").action("rotateRight")
+            .action("layerUp").action("layerDown").action("followLayer").action("help")
+            .action("selectResult").action("editResult").action("targetResult").action("sidebar")
+            .action("selectGroup").action("toggleGroup").action("closeMap")
+            .collection("map_groups",String.class,"key").field("map_groups","key",String.class).field("map_groups","label",String.class)
+            .collection("map_results",Waypoint.class,"id").field("map_results","id",String.class).field("map_results","name",String.class).field("map_results","group",String.class).build();
+    private MapUi() {}
+    /** The view model shared by every map window; development drivers in this package steer it directly. */
+    static MapViewState viewState() { return STATE; }
+    static dev.fallacy.lib.ui.client.WindowHostScreen openDocument(String id, BindingContext bindings) {
+        var screen = Ui.open(id, bindings);
+        if (screen != null) screen.pauseGame(false);
+        return screen;
+    }
+
+    public static void register(RegisterUiEvent event) {
+        MapWidgets.register(event);
+        WaypointEditor.register(event);
+        WaypointManagerUi.register(event);
+        SettingsUi.register(event);
+        ProfilesUi.register(event);
+        HudEditorUi.register(event);
+        PolicyUi.register(event);
+        SharedPreviewUi.register(event);
+        ExplorationUi.register(event);
+        event.registerDefinition(mapDocument(), MAP_SCHEMA);
+        event.registerPreview(MAP, () -> mapBindings(false));
+        event.registerDefinition(minimapDocument(), HUD_SCHEMA);
+        event.registerPreview(MINIMAP, () -> hudBindings(false));
+        event.registerDefinition(Ui.hud(NAV).cellSize(1).contentSize(200, 24).anchor("top_left", 4, 4)
+                .add(Ui.label("target").at(0, 0).size(200, 24).bind("text", "target").bind("opacity", "opacity")).build(), NAV_SCHEMA);
+        event.registerPreview(NAV, () -> navBindings(false));
+    }
+
+    private static Component text(String key) { return Component.translatable("yangworldmap.ui." + key); }
+    private static UiDocument mapDocument() { return BundledLayouts.load("world_map"); }
+    private static UiDocument minimapDocument() {
+        return Ui.hud(MINIMAP).cellSize(1).contentSize(160, 184).anchor("top_left", 4, 4)
+                .add(Ui.node("minimap", "yangworldmap:minimap_view").at(0, 0).size(160, 160))
+                .add(Ui.node("information","yangworldmap:minimap_info").at(0,160).size(160,24).bind("text","information").bind("opacity","opacity")).build();
+    }
+    private static BindingContext mapBindings(boolean live) {
+        String[] dimension = {live && STATE.dimension != null ? STATE.dimension : live && MapClient.get()!=null ? MapClient.get().dimension() : "minecraft:overworld"}, search={""}, message={""}, group={""};
+        class Results implements ItemSource<Waypoint> {
+            long revision, fingerprint; java.util.List<Waypoint> items=java.util.List.of();
+            void refresh(){revision++;if(!live||MapClient.get()==null){items=java.util.List.of();return;}String q=search[0].toLowerCase(java.util.Locale.ROOT);items=MapClient.get().waypoints().stream().filter(p->p.deletedAt==0).filter(p->group[0].isEmpty() || java.util.Objects.equals(group[0],p.group)).filter(p->(java.util.Objects.toString(p.name,"")+" "+java.util.Objects.toString(p.group,"")+" "+java.util.Objects.toString(p.note,"")).toLowerCase(java.util.Locale.ROOT).contains(q)).sorted(java.util.Comparator.comparing((Waypoint p)->java.util.Objects.toString(p.group,"")).thenComparing(p->java.util.Objects.toString(p.name,""))).toList();fingerprint=fingerprint();}
+            long fingerprint(){return !live?0:MapClient.get().waypointRevision();}
+            public long version(){if(fingerprint!=fingerprint())refresh();return revision;} public java.util.List<Waypoint> items(){return items;} public String keyOf(Waypoint p){return p.id;}
+            public Object field(Waypoint p,String name){return switch(name){case "id"->p.id;case "name"->java.util.Objects.toString(p.name,"");case "group"->UiLabels.group(p.group);default->"";};}
+            Waypoint selected(){String id=SELECTED.get(java.util.Objects.toString(STATE.dimension,dimension[0]));return items.stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().orElse(null);}
+        }
+        Results results=new Results();results.refresh();
+        TreeSource<String> groups = new TreeSource<>() {
+            public long version(){return results.version();}
+            public java.util.List<String> roots(){var names=new java.util.TreeSet<String>(); names.add("\u0001all"); if(live){MapClient.get().groups().forEach(g->{if(g.name!=null&&!g.name.isBlank())names.add(g.name);}); MapClient.get().waypoints().forEach(p->{if(p.deletedAt==0&&p.group!=null&&!p.group.isBlank())names.add(p.group);});} return java.util.List.copyOf(names);}
+            public String keyOf(String item){return item;}
+            public java.util.List<String> children(String item){return java.util.List.of();}
+            public boolean expanded(String item){return false;}
+            public Object field(String item,String name){return name.equals("key")?item:item.equals("\u0001all")?text("all_groups").getString():(STATE.groupVisibility.getOrDefault(item,true)?"☑ ":"☐ ")+UiLabels.group(item);}
+        };
+        return BindingContext.builder(MAP_SCHEMA).service(MapViewState.class, live ? STATE : new MapViewState()).source("map_results",Waypoint.class,results).treeSource("map_groups",String.class,groups)
+                .listener("root", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> {
+                    if(!live) return;
+                    String focused=e.view().focusedNodeId();
+                    boolean textFocus="search".equals(focused);
+                    if(e.original().isEscape()) {
+                        if(textFocus) e.view().requestFocus("canvas");
+                        else if(STATE.contextMenuOpen) STATE.contextMenuOpen=false;
+                        else if(STATE.showHelp) dismissHelp();
+                        else if(sidebarOpen) sidebarOpen=false;
+                        else return;
+                        e.preventDefault();
+                    } else if(!textFocus && moe.liar.yangworldmap.client.MapKeys.matches("map",e.original())) {
+                        var screen=net.minecraft.client.Minecraft.getInstance().screen;
+                        if(screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host && host.activeWindow()!=null) host.closeWindow(host.activeWindow());
+                        e.preventDefault();
+                    }
+                })
+                .listener("canvas", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> { if(live && moe.liar.yangworldmap.client.MapKeys.matches("jump",e.original()) && e.original().hasControlDown()) { e.view().requestFocus("search"); e.preventDefault(); } })
+                .value("status", String.class, () -> {
+                    MapClient c = live ? MapClient.get() : null;
+                    if (c == null) return "Preview";
+                    String profile = c.enabled("privacy.hideServerName") ? "" : c.profile() == null ? "?" : c.profile().name;
+                    String instance = c.instance() == null ? "?" : c.instance().name;
+                    if (!message[0].isEmpty()) return message[0];
+                    // Dimension and mode already show in their controls; the bar carries the cursor and the active map.
+                    String cursor = c.enabled("privacy.hideCoordinates") ? "" : STATE.status;
+                    String map = profile.isEmpty() ? instance : profile + " / " + instance;
+                    return cursor.isEmpty() ? map : cursor + "   ·   " + map;
+                })
+                .value("admin", Boolean.class, () -> live && MapClient.get() != null && MapClient.get().administrator())
+                .value("dimension",String.class,MutableValue.of(() -> dimension[0],v -> { dimension[0]=v; if(live && v!=null) STATE.setDimension(v); }))
+                .value("search",String.class,MutableValue.of(() -> search[0],v -> {
+                    search[0]=java.util.Objects.toString(v,"");results.refresh();
+                    // Typing a place name reveals the results; coordinates are handled on commit.
+                    if(live && !search[0].isBlank() && Coordinates.parse(search[0]).isEmpty()) sidebarOpen=true;
+                }))
+                .value("sidebar",Boolean.class,() -> sidebarOpen)
+                .value("modeSwitchEnabled",Boolean.class,()->!live||!STATE.isometric)
+                .value("mode",String.class,MutableValue.of(() -> STATE.mode, v -> { if(live && v!=null) setMode(v); }))
+                .value("isometric",Boolean.class,()->live&&STATE.isometric)
+                .value("layersVisible",Boolean.class,()->!live||!STATE.isometric&&!"surface".equals(STATE.mode))
+                .value("help",Boolean.class,() -> STATE.showHelp)
+                .value("helpText",String.class,() -> !live ? "Help" : java.util.stream.Stream.of("help","follow","jump","rotate_left","rotate_right","layer_up","layer_down","zoom_in","zoom_out")
+                        .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n")))
+                .action("selectResult",a -> {if(!live)return;String id=java.util.Objects.toString(a.value(),"");SELECTED.put(java.util.Objects.toString(STATE.dimension,dimension[0]),id);Waypoint p=results.selected();if(p!=null){STATE.setDimension(p.dimension);SELECTED.put(p.dimension,id);STATE.selectedWaypoint=p;STATE.center(p.x,p.z);}})
+                .action("targetResult",a -> {Waypoint p=results.selected();if(live&&p!=null)STATE.navigateTo(p);})
+                .action("editResult",a -> {Waypoint p=results.selected();if(live&&p!=null){if(MapClient.get().readOnly())message[0]=MapClient.get().readOnlyReason();else editWaypoint(p);}})
+                .action("menu",a -> { if(live && a.value() instanceof java.util.Map<?,?> chosen) menu(java.util.Objects.toString(chosen.get("id"),""),message); })
+                .action("searchCommit",a -> {
+                    if(!live || search[0].isBlank()) return;
+                    var position=Coordinates.parse(search[0]);
+                    if(position.isPresent()) { var p=position.get(); if(p.dimension()!=null) STATE.setDimension(p.dimension()); STATE.center(p.x(),p.z()); message[0]=""; return; }
+                    sidebarOpen=true;
+                    results.items().stream().findFirst().ifPresent(p -> { STATE.setDimension(p.dimension); STATE.center(p.x,p.z); });
+                })
+                .action("sidebar",a -> sidebarOpen=!sidebarOpen)
+                .action("closeMap",a -> {if(live)closeMap();})
+                .action("selectGroup",a -> {String selected=java.util.Objects.toString(a.value(),"");group[0]=selected.equals("\u0001all")?"":selected;results.refresh();})
+                .action("toggleGroup",a -> {if(live&&!group[0].isEmpty()){STATE.setGroupVisible(group[0],!STATE.groupVisibility.getOrDefault(group[0],true));results.refresh();}})
+                .action("follow", a -> { if (live) { STATE.setDimension(MapClient.get().dimension()); STATE.follow(); } })
+                .action("rotateLeft",a -> { if(live && STATE.isometric) STATE.rotate(-1); })
+                .action("rotateRight",a -> { if(live && STATE.isometric) STATE.rotate(1); })
+                .action("layerUp",a -> { if(live) STATE.setLayer(Math.max(0,STATE.layer+1)); })
+                .action("layerDown",a -> { if(live) STATE.setLayer(Math.max(0,STATE.layer-1)); })
+                .action("followLayer",a -> { if(live) { MapClient.get().followLayer(); if(STATE.dimension==null || STATE.dimension.equals(MapClient.get().dimension())) STATE.layer=MapClient.get().layer(); } })
+                .action("help",a -> {if(live) toggleHelp();}).build();
+    }
+    private static double hudOpacity(boolean live) {
+        if (!live) return 1.0;
+        MapClient c=MapClient.get();
+        return net.minecraft.client.Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.ChatScreen && "fade".equals(c.settings().text("minimap.chatVisibility",c.instanceId(),c.dimension())) ? 0.35 : 1.0;
+    }
+    private static String convertedCoordinates(MapClient c, Coordinates.Position p) {
+        String target="minecraft:the_nether".equals(p.dimension()) ? "minecraft:overworld" : "minecraft:overworld".equals(p.dimension()) ? "minecraft:the_nether" : null;
+        if(target==null) return "";
+        String key=java.util.Objects.toString(c.instanceId(),"")+"/"+target;
+        long now=System.nanoTime();
+        if(!key.equals(scaleCacheKey) || now-scaleCacheAt>5_000_000_000L) {
+            scaleCacheKey=key; scaleCacheAt=now; targetScale=null;
+            try { var metadata=c.terrain().dimensionMetadata(target); if(metadata!=null) targetScale=metadata.coordinateScale(); }
+            catch(java.io.IOException ignored) { }
+        }
+        if(targetScale==null) return target+": ?";
+        double factor=c.coordinateScale()/targetScale;
+        return target+": "+String.format(java.util.Locale.ROOT,"%.0f, %.0f",p.x()*factor,p.z()*factor);
+    }
+    private static BindingContext hudBindings(boolean live) {
+        return BindingContext.builder(HUD_SCHEMA).service(MapViewState.class, STATE).value("opacity",Double.class,() -> hudOpacity(live)).value("information",String.class,() -> live ? hudInformation() : "Preview").build();
+    }
+    /** The minimap information line; the layout editor previews the same text. */
+    static String hudInformation() {
+        MapClient c=MapClient.get(); if(c==null) return "";
+        if(!c.active()) return c.recordingStatus();
+        var p=c.currentPosition(); String info="";
+        if(p!=null && c.enabled("minimap.showCoordinates") && c.enabled("player.showCoordinates") && !c.enabled("privacy.hideCoordinates")) info=String.format("%.0f %.0f %.0f",p.x(),p.y()==null?0:p.y(),p.z());
+        var mc=net.minecraft.client.Minecraft.getInstance();
+        if(c.enabled("minimap.showDirection") && c.enabled("player.showDirection") && !c.enabled("privacy.hideCoordinates") && mc.player!=null) info+=(info.isEmpty()?"":" · ")+mc.player.getDirection().getName().toUpperCase(java.util.Locale.ROOT);
+        if(c.enabled("minimap.showDimension")) info+=(info.isEmpty()?"":" · ")+UiLabels.dimension(c.dimension());
+        if(c.enabled("minimap.showTime") && mc.level!=null) info+=(info.isEmpty()?"":" · ")+String.format(java.util.Locale.ROOT,"%02d:%02d",(mc.level.getDayTime()/1000+6)%24,(mc.level.getDayTime()%1000)*60/1000);
+        if(c.enabled("minimap.showLight") && mc.level!=null && mc.player!=null) info+=(info.isEmpty()?"":" · ")+text("light").getString()+": "+mc.level.getMaxLocalRawBrightness(mc.player.blockPosition());
+        if(c.enabled("minimap.showConvertedCoordinates") && c.enabled("player.showCoordinates") && !c.enabled("privacy.hideCoordinates") && p!=null){String converted=convertedCoordinates(c,p);if(!converted.isEmpty())info+=(info.isEmpty()?"":" · ")+converted;}
+        if(c.enabled("minimap.showBiome") && mc.level!=null && mc.player!=null) {
+            String biome=mc.level.getBiome(mc.player.blockPosition()).unwrapKey().map(k -> k.identifier().toString()).orElse("");
+            if(!biome.isEmpty()) info += (info.isEmpty()?"":" · ")+UiLabels.biome(biome);
+        }
+        Waypoint target=c.navigation().target();
+        if(target!=null && p!=null) {
+            String height=c.enabled("privacy.hideCoordinates") || !c.enabled("player.showCoordinates") || target.y==null || p.y()==null ? "" : String.format(" · ΔY %.0f",target.y-p.y());
+            info += "\n" + (java.util.Objects.equals(target.dimension,p.dimension()) ? target.name+String.format(" · %.0f m",Math.hypot(target.x-p.x(),target.z-p.z()))+height : target.name+" · "+UiLabels.dimension(target.dimension));
+        }
+        return info;
+    }
+    private static BindingContext navBindings(boolean live) {
+        return BindingContext.builder(NAV_SCHEMA).value("opacity",Double.class,() -> hudOpacity(live)).value("target", String.class, () -> {
+            if (!live) return "Waypoint · 120 m";
+            MapClient c = MapClient.get(); Waypoint p = c.navigation().target();
+            Coordinates.Position pos = c.currentPosition();
+            if (p == null || pos == null) return "";
+            if (!java.util.Objects.equals(p.dimension, pos.dimension())) return p.name + " · " + p.dimension;
+            String height = c.enabled("privacy.hideCoordinates") || !c.enabled("player.showCoordinates") || p.y == null || pos.y() == null ? "" : String.format(" · ΔY %.0f", p.y - pos.y());
+            double dx=p.x-pos.x(), dz=p.z-pos.z();
+            String[] directions={"N","NE","E","SE","S","SW","W","NW"};
+            int direction=Math.floorMod((int)Math.round(Math.atan2(dx,-dz)/(Math.PI/4)),8);
+            return p.name + (c.enabled("player.showDirection") && !c.enabled("privacy.hideCoordinates") ? " · " + directions[direction] : "") + String.format(" · %.0f m", Math.hypot(dx,dz)) + height;
+        }).build();
+    }
+    private static void setMode(String mode) { STATE.setMode(mode); }
+    /** Entries of the map's "more" menu. Built when the map opens, so admin-only rows follow the connection. */
+    private static java.util.List<java.util.Map<String,Object>> menuItems(MapClient client) {
+        var items=new java.util.ArrayList<java.util.Map<String,Object>>();
+        boolean isoAvailable=STATE.isometric || STATE.isometricDisabledReason().isEmpty();
+        items.add(java.util.Map.of("id","iso","label",text("iso_toggle").getString(),"enabled",isoAvailable));
+        items.add(java.util.Map.of("separator",true));
+        items.add(java.util.Map.of("id","waypoints","label",text("waypoints").getString()));
+        items.add(java.util.Map.of("id","saveTarget","label",text("save_target").getString()));
+        items.add(java.util.Map.of("separator",true));
+        items.add(java.util.Map.of("id","profiles","label",text("profiles").getString()));
+        items.add(java.util.Map.of("id","tools","label",text("tools").getString()));
+        items.add(java.util.Map.of("id","hud","label",text("minimap_layout").getString()));
+        items.add(java.util.Map.of("id","settings","label",text("settings").getString()));
+        if(client!=null && client.administrator()) items.add(java.util.Map.of("id","policy","label",text("policy").getString()));
+        items.add(java.util.Map.of("separator",true));
+        items.add(java.util.Map.of("id","help","label",text("shortcuts").getString()));
+        return items;
+    }
+    private static void menu(String id,String[] message) {
+        switch(id) {
+            case "iso" -> STATE.setIsometric(!STATE.isometric);
+            case "waypoints" -> openWaypoints();
+            case "saveTarget" -> { if(!MapClient.get().saveTemporaryTarget()) message[0]=java.util.Objects.toString(MapClient.get().readOnlyReason(),text("save_failed").getString()); }
+            case "profiles" -> openProfiles();
+            case "tools" -> ExplorationUi.open(STATE);
+            case "hud" -> openHudEditor();
+            case "settings" -> openSettings();
+            case "policy" -> PolicyUi.open();
+            case "help" -> toggleHelp();
+            default -> { }
+        }
+    }
+    public static void toggleHelp() { if(STATE.showHelp) dismissHelp(); else STATE.showHelp=true; }
+    private static void dismissHelp() {
+        STATE.showHelp=false;
+        try {
+            var root=MapClient.get().root(); java.nio.file.Files.createDirectories(root);
+            var file=root.resolve("ui-state.json");
+            com.google.gson.JsonObject state;
+            if(java.nio.file.Files.exists(file)) try(var reader=java.nio.file.Files.newBufferedReader(file)) { state=com.google.gson.JsonParser.parseReader(reader).getAsJsonObject(); }
+            else state=new com.google.gson.JsonObject();
+            var worldmap=state.has("worldmap") ? state.getAsJsonObject("worldmap") : new com.google.gson.JsonObject();
+            worldmap.addProperty("firstHelpSeen",true); state.add("worldmap",worldmap);
+            var tmp=java.nio.file.Files.createTempFile(root,"ui-state-",".tmp");
+            try {
+                java.nio.file.Files.writeString(tmp,new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(state));
+                try { java.nio.file.Files.move(tmp,file,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+                catch(java.nio.file.AtomicMoveNotSupportedException ex) { java.nio.file.Files.move(tmp,file,java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+            } finally { java.nio.file.Files.deleteIfExists(tmp); }
+        } catch(java.io.IOException | RuntimeException ex) { java.util.logging.Logger.getLogger(MapUi.class.getName()).warning("Could not save map help state: "+ex.getMessage()); }
+    }
+    private static boolean firstHelpSeen(MapClient c) {
+        var file=c.root().resolve("ui-state.json");
+        if(!java.nio.file.Files.exists(file)) return false;
+        try(var reader=java.nio.file.Files.newBufferedReader(file)) {
+            var object=com.google.gson.JsonParser.parseReader(reader).getAsJsonObject();
+            return object.getAsJsonObject("worldmap").get("firstHelpSeen").getAsBoolean();
+        } catch(Exception ex) { return false; }
+    }
+    public static void openMap() {
+        MapClient c = MapClient.get();
+        if(c!=null && !firstHelpSeen(c)) STATE.showHelp=true;
+        UiDocument doc=dev.fallacy.lib.ui.document.UiDocuments.resolve(MAP);
+        var root=doc.root();
+        var screen=Ui.open(doc.withRoot(configureMapNodes(root,c)),mapBindings(true));
+        if(screen!=null) { screen.pauseGame(false); if(screen.activeWindow()!=null) screen.activeWindow().view().requestFocus("canvas"); }
+    }
+    /** Reports the actual mounted viewport and grid dimensions for live resize diagnostics. */
+    public static String hostBoundsDiagnostic() {
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (!(mc.screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host)) return "map host absent";
+        var window = host.window(MAP);
+        if (window == null) return "map window absent";
+        var bounds = window.view().viewport();
+        int width = mc.getWindow().getGuiScaledWidth(), height = mc.getWindow().getGuiScaledHeight();
+        boolean full = bounds.x() == 0 && bounds.y() == 0 && bounds.width() == width && bounds.height() == height;
+        boolean gridMatches = window.columns() == Math.max(1, width / host.cellSize())
+                && window.rows() == Math.max(1, height / host.cellSize());
+        return "viewport=" + bounds + " screen=" + width + "x" + height + " cells="
+                + window.columns() + "x" + window.rows() + " full=" + full + " gridMatches=" + gridMatches;
+    }
+    private static UiNode configureMapNodes(UiNode node,MapClient client) {
+        if(node.id().equals("dimension_input"))node=node.withProperty("options",(client==null?java.util.List.of("minecraft:overworld"):client.dimensions()).stream().map(id->java.util.Map.<String,Object>of("value",id,"label",UiLabels.dimension(id))).toList());
+        if(node.id().equals("more_menu"))node=node.withProperty("items",menuItems(client));
+        if(node.id().equals("results"))node=node.withProperty("columns",java.util.List.of(
+                java.util.Map.of("field","name","label",text("waypoints").getString(),"width",120),
+                java.util.Map.of("field","group","label",text("group").getString(),"width",65)));
+        return node.withChildren(node.children().stream().map(child->configureMapNodes(child,client)).toList());
+    }
+    private static void closeMap() {
+        var current=net.minecraft.client.Minecraft.getInstance().screen;
+        if(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host && host.activeWindow()!=null && MAP.equals(host.activeWindow().document().id()))host.closeWindow(host.activeWindow());
+    }
+    public static void editWaypoint(Waypoint point) {
+        WaypointEditor.open(point, p -> MapClient.get().saveWaypoint(p), () -> MapClient.get().currentPosition());
+    }
+    public static void openWaypoints() { WaypointManagerUi.open(); }
+    public static void openSettings() { SettingsUi.open(); }
+    public static void openProfiles() { ProfilesUi.open(); }
+    public static void openHudEditor() { HudEditorUi.open(STATE); }
+    public static void preview(Waypoint point) { SharedPreviewUi.open(point); }
+    static void viewLocation(Waypoint point) { STATE.setDimension(point.dimension); STATE.center(point.x, point.z); openMap(); }
+    public static void tick() {
+        MapClient c = MapClient.get();
+        if (c == null || c.currentPosition() == null || c.dimension() == null) { disconnect(); return; }
+        String instance = c.instance() == null ? null : c.instance().id;
+        boolean visible = c.settings().bool("minimap.enabled", instance, c.dimension());
+        if (!visible && minimap != null) { minimap.close(); minimap = null; }
+        String activePreset=c.settings().text("minimap.preset.active",instance,c.dimension());
+        boolean usePreset=!"none".equals(activePreset);
+        String preset = "minimap.preset."+activePreset+".";
+        int size = c.settings().integer(usePreset?preset+"size":"minimap.size", instance, c.dimension());
+        var sizeLimit=c.settings().effective("minimap.size",instance,c.dimension());
+        if(sizeLimit.locked()) size=((Number)sizeLimit.value()).intValue();
+        else { if(sizeLimit.min()!=null) size=Math.max(size,((Number)sizeLimit.min()).intValue()); if(sizeLimit.max()!=null) size=Math.min(size,((Number)sizeLimit.max()).intValue()); }
+        if(moe.liar.yangworldmap.client.MapKeys.ENLARGE.isDown()) size *= 2;
+        var window=net.minecraft.client.Minecraft.getInstance().getWindow();
+        size=Math.max(32,Math.min(size,Math.min(window.getGuiScaledWidth()-8,window.getGuiScaledHeight()-32)));
+        String anchor = c.settings().text(usePreset?preset+"position":"minimap.position", instance, c.dimension());
+        if("custom".equals(anchor) && minimap==null) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); }
+        String chat=c.settings().text("minimap.chatVisibility",instance,c.dimension());
+        String signature=size+":"+anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat;
+        if(minimap!=null && !signature.equals(hudSignature)) { minimap.close(); minimap=null; }
+        if (visible && minimap == null) {
+            int x = 4, y = 4;
+            if ("custom".equals(anchor)) { anchor = "top_left"; x = STATE.hudX; y = STATE.hudY; }
+            UiDocument configured = Ui.hud(MINIMAP).cellSize(1).contentSize(size, size+24).anchor(anchor, x, y)
+                    .add(Ui.node("minimap", "yangworldmap:minimap_view").at(0, 0).size(size, size))
+                    .add(Ui.node("information","yangworldmap:minimap_info").at(0,size).size(size,24).bind("text","information").bind("opacity","opacity")).build();
+            minimap = UiClientIntegration.hud().show(SLOT, configured, hudBindings(true));
+            hudSignature=signature;
+            if (minimap != null) minimap.setVisibility(HudHost.HudVisibility.of(!"hide".equals(chat), false,
+                    !c.settings().bool("minimap.hideWithDebug", instance, c.dimension()), true));
+        }
+        boolean showNav = !visible && c.navigation().target() != null && c.settings().bool("navigation.enabled", instance, c.dimension());
+        if(navigationHud!=null && !signature.equals(navSignature)){navigationHud.close();navigationHud=null;}
+        if (!showNav && navigationHud != null) { navigationHud.close(); navigationHud = null; }
+        if (showNav && navigationHud == null) {
+            String navAnchor = "custom".equals(anchor) ? "top_left" : anchor;
+            int nx = "custom".equals(anchor) ? STATE.hudX : 4, ny = "custom".equals(anchor) ? STATE.hudY : 4;
+            UiDocument doc = Ui.hud(NAV).cellSize(1).contentSize(200,24).anchor(navAnchor,nx,ny)
+                    .add(Ui.label("target").at(0,0).size(200,24).bind("text","target").bind("opacity","opacity")).build();
+            navigationHud = UiClientIntegration.hud().show(SLOT,doc,navBindings(true));
+            navSignature=signature;
+            if(navigationHud!=null) navigationHud.setVisibility(HudHost.HudVisibility.of(!"hide".equals(chat),false,
+                    !c.settings().bool("minimap.hideWithDebug",instance,c.dimension()),true));
+        }
+    }
+    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } }
+    public static void refreshHud() { disconnect(); }
+}

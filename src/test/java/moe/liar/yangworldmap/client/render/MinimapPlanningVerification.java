@@ -1,0 +1,67 @@
+package moe.liar.yangworldmap.client.render;
+
+import java.util.BitSet;
+import java.util.Random;
+import java.util.List;
+import moe.liar.yangworldmap.terrain.MapTile;
+import net.minecraft.resources.Identifier;
+
+public final class MinimapPlanningVerification {
+    public static void run() throws Exception {
+        MinimapCache cache=new MinimapCache();var field=MinimapCache.class.getDeclaredField("dirty");field.setAccessible(true);
+        BitSet dirty=(BitSet)field.get(cache);int span=200,x=-1100,z=1020;
+        cache.planWindow(x,z,span);if(dirty.cardinality()!=span*span)throw new AssertionError("Initial ring window must be filled");
+        dirty.clear();cache.planWindow(++x,z,span);
+        if(dirty.cardinality()!=span)throw new AssertionError("One-pixel pan must dirty one column, not the full texture");
+        if((long)dirty.cardinality()*4>=4L*1024*1024)throw new AssertionError("One-pixel pan cannot require a full 4 MiB upload");
+        Random random=new Random(42);
+        for(int i=0;i<300;i++) {
+            dirty.clear();int dx=random.nextInt(21)-10,dz=random.nextInt(21)-10;x+=dx;z+=dz;cache.planWindow(x,z,span);
+            int expected=span*span-(span-Math.abs(dx))*(span-Math.abs(dz));
+            if(dirty.cardinality()!=expected)throw new AssertionError("Incorrect exposed strip size at "+x+","+z);
+        }
+        dirty.clear();cache.planWindow(20000,-20000,span);
+        if(dirty.cardinality()!=span*span)throw new AssertionError("Teleport invalidates exactly the visible ring window");
+        var clearsField=MinimapCache.class.getDeclaredField("clearPending"); clearsField.setAccessible(true);
+        BitSet clears=(BitSet)clearsField.get(cache);
+        if(clears.cardinality()!=span*span)throw new AssertionError("Teleport must clear all reused slots before display");
+        var idField=MinimapCache.class.getDeclaredField("id"); idField.setAccessible(true);
+        Identifier id=Identifier.fromNamespaceAndPath("yangworldmap","test"); idField.set(cache,id);
+        if(cache.texture()!=null)throw new AssertionError("Uncleared slots must not be published");
+        clears.clear();
+        if(cache.texture()!=id)throw new AssertionError("Pending sampling must keep the texture visible");
+        dirty.clear(); cache.planWindow(20001,-20000,span);
+        if(clears.cardinality()!=span || cache.texture()!=null)throw new AssertionError("Pan must clear only the newly exposed strip");
+        for(int row=0;row<span;row++) {
+            int bit=Math.floorMod(-20000+row,1024)*1024+Math.floorMod(20001+span-1,1024);
+            if(!clears.get(bit))throw new AssertionError("Clear must target the actual exposed ring slots");
+        }
+        clears.clear();
+
+        MinimapCache revisions=new MinimapCache();
+        var stepField=MinimapCache.class.getDeclaredField("step");stepField.setAccessible(true);stepField.setInt(revisions,1);
+        BitSet changes=(BitSet)field.get(revisions);
+        revisions.planWindow(0,0,256); changes.clear();
+        MapTile first=new MapTile(id,0,0,256,10);
+        revisions.planTiles(List.of(first)); changes.clear();
+        MapTile second=new MapTile(id,0,0,256,11,new MapTile.Change(10,32,48,48,64,256,256));
+        revisions.planTiles(List.of(second));
+        if(changes.cardinality()!=256)throw new AssertionError("16x16 tile diff must dirty exactly 256 samples");
+        for(int row=48;row<64;row++) for(int col=32;col<48;col++)
+            if(!changes.get(row*1024+col))throw new AssertionError("Tile diff must dirty the changed positions");
+        changes.clear(); revisions.planTiles(List.of(second));
+        if(!changes.isEmpty())throw new AssertionError("Unchanged uploaded revision must not resample");
+        MapTile skipped=new MapTile(id,0,0,256,13,new MapTile.Change(12,0,0,1,1,256,256));
+        revisions.planTiles(List.of(skipped));
+        if(changes.cardinality()!=256*256)throw new AssertionError("Skipped revision must fall back to the full tile");
+        changes.clear(); revisions.planTiles(List.of());
+        if(changes.cardinality()!=256*256)throw new AssertionError("Removed tiles must be resampled to transparent or fallback");
+
+        MinimapCache scaled=new MinimapCache();stepField.setInt(scaled,2);
+        BitSet scaledDirty=(BitSet)field.get(scaled);scaled.planWindow(-128,-128,256);scaledDirty.clear();
+        MapTile coarse=new MapTile(id,-256,-256,512,20);scaled.planTiles(List.of(coarse));scaledDirty.clear();
+        scaled.planTiles(List.of(new MapTile(id,-256,-256,512,21,new MapTile.Change(20,5,7,21,23,256,256))));
+        if(scaledDirty.cardinality()!=256)throw new AssertionError("LOD pixel scale must map the changed rectangle to samples");
+        System.out.println("YangWorldMap: minimap ring safety, revision diffs and scaled sampling passed.");
+    }
+}

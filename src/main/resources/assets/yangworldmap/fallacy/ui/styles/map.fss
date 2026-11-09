@@ -1,0 +1,43 @@
+// Graphite panels with an amber accent. Controls draw rounded backgrounds; the
+// rectangular outlines the widgets would add on top are made transparent.
+
+button, cycle-button { border: #00000000; border-strong: #00000000; }
+button::background, cycle-button::background {
+    paint: {"type": "rounded", "color": "#E61F2125", "radius": 5, "borderColor": "#1FFFFFFF"};
+}
+button::background:hover, cycle-button::background:hover {
+    paint: {"type": "rounded", "color": "#F22A2D33", "radius": 5, "borderColor": "#33FFFFFF"};
+}
+button::background:pressed, cycle-button::background:pressed {
+    paint: {"type": "rounded", "color": "#F2313439", "radius": 5, "borderColor": "#33FFFFFF"};
+}
+button::background:focused, cycle-button::background:focused {
+    paint: {"type": "rounded", "color": "#E61F2125", "radius": 5, "borderColor": "#B3F2B33D"};
+}
+button::background:disabled, cycle-button::background:disabled {
+    paint: {"type": "rounded", "color": "#B31A1B1E", "radius": 5, "borderColor": "#12FFFFFF"};
+}
+
+text-field::border, number-field::border, text-area::border, dropdown::border {
+    border: #00000000; border-strong: #00000000; focus-ring: #00000000;
+}
+text-field::background, number-field::background, text-area::background, dropdown::background {
+    paint: {"type": "rounded", "color": "#F2141518", "radius": 5, "borderColor": "#1FFFFFFF"};
+}
+text-field::background:hover, number-field::background:hover, dropdown::background:hover {
+    paint: {"type": "rounded", "color": "#F2141518", "radius": 5, "borderColor": "#3DFFFFFF"};
+}
+text-field::background:focused, number-field::background:focused, text-area::background:focused, dropdown::background:focused {
+    paint: {"type": "rounded", "color": "#F2101113", "radius": 5, "borderColor": "#CCF2B33D"};
+}
+
+selection-group::item { panel-alt: #00000000; border: #00000000; panel-hover: #33FFFFFF; }
+selection-group::selected {
+    paint: {"type": "rounded", "color": "#FFF2B33D", "radius": 4};
+}
+
+context-menu { panel-alt: #00000000; panel-hover: #00000000; border: #00000000; }
+
+scroll-panel::thumb, scroll-bar::thumb {
+    paint: {"type": "rounded", "color": "#59FFFFFF", "radius": 2};
+}

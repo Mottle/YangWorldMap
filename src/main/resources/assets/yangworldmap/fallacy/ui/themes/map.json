@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "yangworldmap:map",
+  "tokens": {
+    "windowBackground": "#F2161719",
+    "titleBar": "#FF1C1E22",
+    "titleBarActive": "#FF222428",
+    "panelBackground": "#E61B1D21",
+    "panelAlt": "#E6222429",
+    "background": "#E61B1D21",
+    "alternate": "#E6202226",
+    "hovered": "#FF2A2D33",
+    "selected": "#4DF2B33D",
+    "panelHover": "#FF2C2F35",
+    "panelPressed": "#FF33363D",
+    "panelDisabled": "#FF1E2024",
+    "border": "#24FFFFFF",
+    "borderStrong": "#3DFFFFFF",
+    "text": "#FFECEDEF",
+    "textMuted": "#FF9A9EA6",
+    "textDisabled": "#FF5E626A",
+    "accent": "#FFF2B33D",
+    "accentHover": "#FFF6C25E",
+    "accentPressed": "#FFD99A26",
+    "field": "#FF141518",
+    "fieldFocus": "#FF101113",
+    "focusRing": "#FFF2B33D",
+    "danger": "#FFE5646A",
+    "dangerHover": "#FFEE7D82",
+    "success": "#FF5CC98A",
+    "warning": "#FFF2B33D",
+    "track": "#FF2A2D33",
+    "thumb": "#FFECEDEF",
+    "scrollTrack": "#00000000",
+    "scrollThumb": "#59FFFFFF",
+    "separator": "#1FFFFFFF",
+    "overlayScrim": "#8C000000",
+    "icon": "#FFECEDEF",
+    "tooltipBackground": "#F2121316",
+    "tooltipBorder": "#33FFFFFF",
+    "popupBackground": "#F71C1E22",
+    "popupBorder": "#2EFFFFFF",
+    "popupHover": "#FF2C2F35",
+    "popupSelected": "#4DF2B33D"
+  },
+  "layout": {
+    "1": {
+      "titleBarRows": 20
+    },
+    "4": {
+      "titleBarRows": 5
+    },
+    "6": {
+      "titleBarRows": 4
+    }
+  }
+}

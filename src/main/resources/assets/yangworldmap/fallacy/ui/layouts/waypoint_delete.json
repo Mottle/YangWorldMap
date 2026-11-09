@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "id": "yangworldmap:waypoint_delete",
+  "surface": "window",
+  "grid": {
+    "cellSize": 6
+  },
+  "window": {
+    "title": {
+      "translate": "yangworldmap.ui.delete"
+    },
+    "contentSizing": "fixed",
+    "contentSize": [
+      54,
+      16
+    ],
+    "minSize": [
+      8,
+      4
+    ],
+    "anchor": "center",
+    "draggable": true,
+    "resizable": true,
+    "closable": true,
+    "modal": false
+  },
+  "root": {
+    "id": "root",
+    "type": "fallacy:grid_panel",
+    "children": [
+      {
+        "id": "message",
+        "type": "fallacy:label",
+        "layout": {
+          "column": 1,
+          "row": 1,
+          "columnSpan": 52,
+          "rowSpan": 4
+        },
+        "props": {
+          "text": {
+            "translate": "yangworldmap.ui.delete_confirm"
+          }
+        }
+      },
+      {
+        "id": "confirm",
+        "type": "fallacy:button",
+        "layout": {
+          "column": 1,
+          "row": 8,
+          "columnSpan": 20,
+          "rowSpan": 5
+        },
+        "props": {
+          "text": {
+            "translate": "yangworldmap.ui.delete"
+          }
+        },
+        "events": {
+          "activate": "confirm"
+        }
+      },
+      {
+        "id": "cancel",
+        "type": "fallacy:button",
+        "layout": {
+          "column": 23,
+          "row": 8,
+          "columnSpan": 20,
+          "rowSpan": 5
+        },
+        "props": {
+          "text": {
+            "translate": "yangworldmap.ui.cancel"
+          }
+        },
+        "events": {
+          "activate": "cancel"
+        }
+      }
+    ]
+  },
+  "theme": "yangworldmap:map",
+  "stylesheets": [
+    "yangworldmap:map"
+  ]
+}

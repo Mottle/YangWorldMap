@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "yangworldmap:minimap",
+  "surface": "hud",
+  "grid": {
+    "cellSize": 1
+  },
+  "hud": {
+    "contentSize": [
+      160,
+      184
+    ],
+    "anchor": "top_left",
+    "offset": [
+      4,
+      4
+    ]
+  },
+  "root": {
+    "id": "root",
+    "type": "fallacy:grid_panel",
+    "children": [
+      {
+        "id": "minimap",
+        "type": "yangworldmap:minimap_view",
+        "layout": {
+          "column": 0,
+          "row": 0,
+          "columnSpan": 160,
+          "rowSpan": 160
+        }
+      },
+      {
+        "id": "information",
+        "type": "yangworldmap:minimap_info",
+        "layout": {
+          "column": 0,
+          "row": 160,
+          "columnSpan": 160,
+          "rowSpan": 24
+        },
+        "bindings": {
+          "text": {
+            "source": "information",
+            "mode": "read"
+          },
+          "opacity": {
+            "source": "opacity",
+            "mode": "read"
+          }
+        }
+      }
+    ]
+  },
+  "theme": "yangworldmap:map",
+  "stylesheets": [
+    "yangworldmap:map"
+  ]
+}

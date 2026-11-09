@@ -1,0 +1,216 @@
+package moe.liar.yangworldmap.client.ui;
+
+import dev.fallacy.lib.ui.Ui;
+import dev.fallacy.lib.ui.api.UiDocument;
+import dev.fallacy.lib.ui.binding.BindingContext;
+import dev.fallacy.lib.ui.binding.BindingSchema;
+import dev.fallacy.lib.ui.binding.MutableValue;
+import dev.fallacy.lib.ui.event.RegisterUiEvent;
+import dev.fallacy.lib.ui.api.WindowOptions;
+import dev.fallacy.lib.ui.client.WindowHostScreen;
+import moe.liar.yangworldmap.core.Coordinates;
+import moe.liar.yangworldmap.core.Waypoint;
+import moe.liar.yangworldmap.client.MapClient;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.client.event.ScreenEvent;
+
+/** Waypoint editing document; the caller owns persistence and identity decisions. */
+public final class WaypointEditor {
+    public static final String ID = "yangworldmap:waypoint_editor";
+    private static final String[] FIELDS = {"name", "x", "y", "z", "dimension", "color", "icon", "group", "note", "type", "ySource", "layer"};
+    private static final String[] FLAGS = {"enabled", "globalVisible", "minimapVisible", "worldVisible", "beam", "processed"};
+    private static final BindingSchema SCHEMA = schema();
+    private static final String CONFIRM = "yangworldmap:waypoint_unsaved";
+    private static final BindingSchema CONFIRM_SCHEMA = BindingSchema.builder().action("save").action("discard").action("cancel").build();
+    private static Session active;
+
+    private static final class Session {
+        final WaypointDraft draft;
+        final Function<Waypoint, Boolean> save;
+        final String original;
+        final String[] error = {""};
+        WindowHostScreen screen;
+        Session(Waypoint p, Function<Waypoint, Boolean> save) {
+            draft = new WaypointDraft(p); this.save = save;
+            original = new com.google.gson.Gson().toJson(draft);
+        }
+        boolean dirty() { return !original.equals(new com.google.gson.Gson().toJson(draft)); }
+        boolean save() {
+            try {
+                if (Boolean.TRUE.equals(save.apply(draft.build()))) return true;
+                error[0] = text("save_failed").getString();
+            } catch (RuntimeException ex) { String message=ex.getMessage(); error[0] = message!=null && message.startsWith("yangworldmap.ui.error.") ? Component.translatable(message).getString() : String.valueOf(message); }
+            return false;
+        }
+    }
+
+    private WaypointEditor() {}
+
+    public static void register(RegisterUiEvent event) {
+        event.registerDefinition(document(), SCHEMA);
+        event.registerPreview(ID, () -> context(new Session(new Waypoint(), p -> true), () -> null, false));
+        event.registerDefinition(Ui.window(CONFIRM).title(text("unsaved_title")).cellSize(6).contentSize(54, 16)
+                .add(Ui.label("message").at(1,1).size(52,4).text(text("unsaved_message")))
+                .add(Ui.button("save").at(1,8).size(16,5).text(text("save")).action("save"))
+                .add(Ui.button("discard").at(19,8).size(16,5).text(text("discard")).action("discard"))
+                .add(Ui.button("cancel").at(37,8).size(16,5).text(text("cancel")).action("cancel")).build(), CONFIRM_SCHEMA);
+        event.registerPreview(CONFIRM, () -> confirmation(null));
+        NeoForge.EVENT_BUS.addListener(WaypointEditor::onKey);
+    }
+
+    public static void open(Waypoint point, Function<Waypoint, Boolean> save,
+                            Supplier<Coordinates.Position> currentPosition) {
+        String instance = MapClient.get().instanceId();
+        Session session = new Session(point, p -> {
+            MapClient client = MapClient.get();
+            if (!java.util.Objects.equals(instance, client.instanceId()) || client.readOnly()) return false;
+            boolean saved = Boolean.TRUE.equals(save.apply(p));
+            if (client.waypoints().contains(p) && p.group != null && !p.group.isBlank()
+                    && client.groups().stream().noneMatch(g -> p.group.equals(g.name))) {
+                client.groups().add(new moe.liar.yangworldmap.core.WaypointManager.Group(p.group));
+                client.markGroupsChanged();
+                client.saveJourney();
+            }
+            return saved;
+        });
+        session.screen = Ui.open(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID), context(session, currentPosition, true));
+        if (session.screen != null) session.screen.pauseGame(false);
+        active = session.screen == null ? null : session;
+    }
+
+    private static void onKey(ScreenEvent.KeyPressed.Pre event) {
+        Session session = active;
+        if (session == null || event.getScreen() != session.screen) return;
+        if (event.getKeyEvent().input() == 257 || event.getKeyEvent().input() == 335) {
+            event.setCanceled(true);
+            if (session.save()) { active = null; session.screen.onClose(); }
+            return;
+        }
+        if (!event.getKeyEvent().isEscape()) return;
+        if (!session.dirty()) { active = null; return; }
+        event.setCanceled(true);
+        MapUi.openDocument(CONFIRM, confirmation(session));
+    }
+
+    /** Cancel button: same as Escape, asking first when there are unsaved edits. */
+    private static void cancel(Session session) {
+        if (session.dirty()) { MapUi.openDocument(CONFIRM, confirmation(session)); return; }
+        if (active == session) active = null;
+        closeCurrent();
+    }
+
+    private static BindingContext confirmation(Session session) {
+        return BindingContext.builder(CONFIRM_SCHEMA)
+                .action("cancel", a -> closeCurrent())
+                .action("discard", a -> { closeCurrent(); if (session != null) { active = null; session.screen.onClose(); } })
+                .action("save", a -> { if (session != null) { boolean saved=session.save(); closeCurrent(); if(saved) { active=null; session.screen.onClose(); } } })
+                .build();
+    }
+
+    private static void closeCurrent() { if (Minecraft.getInstance().screen != null) Minecraft.getInstance().screen.onClose(); }
+
+    private static BindingSchema schema() {
+        BindingSchema.Builder schema = BindingSchema.builder();
+        for (String field : FIELDS) schema.value(field, String.class, true);
+        for (String flag : FLAGS) schema.value(flag, Boolean.class, true);
+        schema.value("error", String.class, false);
+        schema.value("newGroup", String.class, true).value("distance", String.class, false).value("advanced", Boolean.class, true)
+                .value("basicOnly", Boolean.class, false).value("footer", String.class, false);
+        schema.value("icons", java.util.List.class, false).value("groups", java.util.List.class, false)
+                .value("dimensions", java.util.List.class, false).value("types", java.util.List.class, false);
+        schema.action("save").action("cancel").action("position").action("randomColor");
+        return schema.build();
+    }
+
+    private static Component text(String key) { return Component.translatable("yangworldmap.ui." + key); }
+
+    private static UiDocument document() { return BundledLayouts.load("waypoint_editor"); }
+
+    private static BindingContext context(Session session, Supplier<Coordinates.Position> position, boolean closeOnSave) {
+        WaypointDraft d = session.draft;
+        String[] error = session.error;
+        BindingContext.Builder b = BindingContext.builder(SCHEMA);
+        b.value("name", String.class, MutableValue.of(() -> d.name, v -> d.name = v));
+        b.value("x", String.class, MutableValue.of(() -> d.x, v -> d.x = v));
+        b.value("y", String.class, MutableValue.of(() -> d.y, v -> d.y = v));
+        b.value("z", String.class, MutableValue.of(() -> d.z, v -> d.z = v));
+        b.value("dimension", String.class, MutableValue.of(() -> d.dimension, v -> d.dimension = v));
+        b.value("color", String.class, MutableValue.of(() -> d.color, v -> d.color = v));
+        b.value("icon", String.class, MutableValue.of(() -> d.icon, v -> d.icon = v));
+        b.value("group", String.class, MutableValue.of(() -> d.group, v -> d.group = v));
+        b.value("newGroup", String.class, MutableValue.of(() -> d.newGroup, v -> d.newGroup = v));
+        Supplier<String> distance = () -> {
+            Coordinates.Position p = position.get();
+            if (p == null || !java.util.Objects.equals(p.dimension(), d.dimension)) return text("distance_unavailable").getString();
+            try {
+                double dx = Double.parseDouble(d.x) - p.x(), dz = Double.parseDouble(d.z) - p.z();
+                double angle = (Math.toDegrees(Math.atan2(dx, -dz)) + 360) % 360;
+                MapClient c = MapClient.get();
+                return Component.translatable("yangworldmap.ui.distance_direction_layer", String.format(java.util.Locale.ROOT,"%.1f",Math.hypot(dx,dz)), String.format(java.util.Locale.ROOT,"%.0f",angle), c == null ? "—" : c.layer()).getString();
+            } catch (RuntimeException ex) { return text("distance_unavailable").getString(); }
+        };
+        b.value("distance", String.class, distance::get);
+        b.value("footer", String.class, () -> error[0].isEmpty() ? distance.get() : "⚠ " + error[0]);
+        b.value("note", String.class, MutableValue.of(() -> d.note, v -> d.note = v));
+        b.value("type", String.class, MutableValue.of(() -> d.type, v -> d.type = v));
+        b.value("ySource", String.class, MutableValue.of(() -> d.ySource, v -> d.ySource = v));
+        b.value("layer", String.class, MutableValue.of(() -> d.layer, v -> d.layer = v));
+        b.value("enabled", Boolean.class, MutableValue.of(() -> d.enabled, v -> d.enabled = v));
+        b.value("globalVisible", Boolean.class, MutableValue.of(() -> d.globalVisible, v -> d.globalVisible = v));
+        b.value("minimapVisible", Boolean.class, MutableValue.of(() -> d.minimapVisible, v -> d.minimapVisible = v));
+        b.value("worldVisible", Boolean.class, MutableValue.of(() -> d.worldVisible, v -> d.worldVisible = v));
+        b.value("beam", Boolean.class, MutableValue.of(() -> d.beam, v -> d.beam = v));
+        b.value("processed", Boolean.class, MutableValue.of(() -> d.processed, v -> d.processed = v));
+        b.value("error", String.class, () -> error[0]);
+        boolean[] advanced = {false};
+        b.value("advanced", Boolean.class, MutableValue.of(() -> advanced[0], v -> advanced[0] = v));
+        b.value("basicOnly", Boolean.class, () -> !advanced[0]);
+        b.value("icons", java.util.List.class, () -> {
+            var icons = new java.util.ArrayList<java.util.Map<String, Object>>();
+            icons.add(java.util.Map.of("value", "", "label", text("icon_none").getString()));
+            for (String icon : java.util.List.of("★", "●", "◆", "⚑", "⌂")) icons.add(java.util.Map.of("value", icon, "label", icon));
+            if (d.icon != null && !d.icon.isEmpty() && icons.stream().noneMatch(m -> d.icon.equals(m.get("value")))) icons.add(java.util.Map.of("value", d.icon, "label", d.icon));
+            return icons;
+        });
+        b.value("groups", java.util.List.class, () -> {
+            var names = new java.util.TreeSet<String>();
+            names.add("");
+            MapClient client = MapClient.get();
+            if (client != null) {
+                client.groups().forEach(g -> { if (g.name != null) names.add(g.name); });
+                client.waypoints().forEach(p -> { if (p.group != null) names.add(p.group); });
+            }
+            if (d.group != null) names.add(d.group);
+            return names.stream().map(g -> java.util.Map.<String, Object>of("value", g, "label", g.isEmpty() ? text("group_none").getString() : UiLabels.group(g))).toList();
+        });
+        b.value("dimensions", java.util.List.class, () -> {
+            var ids = new java.util.LinkedHashSet<String>(java.util.List.of("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"));
+            MapClient client = MapClient.get();
+            if (client != null && client.dimension() != null) ids.add(client.dimension());
+            if (d.dimension != null && !d.dimension.isBlank()) ids.add(d.dimension);
+            return ids.stream().map(id -> java.util.Map.<String, Object>of("value", id, "label", UiLabels.dimension(id))).toList();
+        });
+        b.value("types", java.util.List.class, () -> java.util.stream.Stream.of("normal", "temporary", "death", "portal")
+                .map(t -> java.util.Map.<String, Object>of("value", t, "label", text("waypoint_type." + t).getString())).toList());
+        b.action("cancel", action -> { if (closeOnSave) cancel(session); });
+        b.action("save", action -> {
+            if (session.save() && closeOnSave) { active = null; closeCurrent(); }
+        });
+        b.action("position", action -> {
+            Coordinates.Position p = position.get();
+            if (p == null) { error[0] = text("position_unavailable").getString(); return; }
+            // Block coordinates, as players read them from the debug screen.
+            d.x = Long.toString((long) Math.floor(p.x())); d.z = Long.toString((long) Math.floor(p.z()));
+            d.y = p.y() == null ? "" : Long.toString((long) Math.floor(p.y()));
+            d.ySource = p.y() == null ? "unknown" : "player";
+            if (p.dimension() != null) d.dimension = p.dimension();
+            error[0] = "";
+        });
+        b.action("randomColor", action -> d.color = String.format("%06X", java.util.concurrent.ThreadLocalRandom.current().nextInt(0x1000000)));
+        return b.build();
+    }
+}

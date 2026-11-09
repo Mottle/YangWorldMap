@@ -1,0 +1,240 @@
+package moe.liar.yangworldmap.client.render;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import moe.liar.yangworldmap.terrain.MapTile;
+import moe.liar.yangworldmap.terrain.TerrainEngine;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.Identifier;
+
+/** World-coordinate ring with separately tracked exposed slots and pending refreshes. */
+final class MinimapCache implements AutoCloseable {
+    private static final int SIZE=1024, PIXEL_BUDGET=SIZE*32, CELL=32;
+    private boolean cellDirty(int cx,int cz) {
+        for(int dy=0;dy<CELL;dy++) { int row=(cz+dy)*SIZE+cx, bit=dirty.nextSetBit(row); if(bit>=0 && bit<row+CELL) return true; }
+        return false;
+    }
+    private static final AtomicLong IDS=new AtomicLong();
+    private record Source(MapTile tile,NativeImage image) {}
+    private DynamicTexture texture;
+    private Identifier id;
+    private String dimension,instance;
+    private int layer,step,firstX,firstZ,span;
+    private boolean window,pinned;
+    private TerrainEngine.ViewRequest request;
+    // Bits use physical ring coordinates, so moving the window never moves valid pixels.
+    private final BitSet dirty=new BitSet(SIZE*SIZE);
+    private final BitSet clearPending=new BitSet(SIZE*SIZE);
+    private List<MapTile> previousTiles=List.of();
+    private long lastUploadBytes;
+    private TerrainEngine leaseTerrain;
+
+    Identifier texture(){return clearPending.isEmpty()?id:null;}
+    int step(){return step;}
+    long lastUploadBytes(){return lastUploadBytes;}
+    private int lastCenterX,lastCenterZ;
+    /** Whether the pixel under the player is filled; terrain grows outward, so it comes first. */
+    boolean centerFilledForTesting() {
+        if(texture==null||texture.getPixels()==null)return false;
+        return (texture.getPixels().getPixel(Math.floorMod(lastCenterX,SIZE),Math.floorMod(lastCenterZ,SIZE))>>>24)!=0;
+    }
+    boolean hasTerrainForTesting() {
+        if(texture()==null||texture==null||texture.getPixels()==null)return false;
+        var pixels=texture.getPixels();
+        for(int z=0;z<span;z+=4)for(int x=0;x<span;x+=4)
+            if((pixels.getPixel(Math.floorMod(firstX+x,SIZE),Math.floorMod(firstZ+z,SIZE))>>>24)!=0)return true;
+        return false;
+    }
+
+    void update(TerrainEngine terrain,String inst,String dim,int currentLayer,double x,double z,int coverage,TerrainEngine.ViewRequest view) {
+        lastUploadBytes=0;
+        if(pinned) { GpuBudget.unpin(this); pinned=false; }
+        int wanted=1; while(wanted<64 && coverage*1.5/wanted>SIZE) wanted*=2;
+        if(texture==null || !Objects.equals(instance,inst) || !Objects.equals(dimension,dim) || layer!=currentLayer || step!=wanted || !Objects.equals(request,view)) {
+            close(); instance=inst;dimension=dim;layer=currentLayer;step=wanted;request=view;
+            GpuBudget.register(this,2,this::close);
+            if(!GpuBudget.reserve(this,(long)SIZE*SIZE*4)) { GpuBudget.release(this); return; }
+            id=Identifier.fromNamespaceAndPath("yangworldmap","minimap/"+IDS.incrementAndGet());
+            texture=new DynamicTexture(()->id.toString(),new NativeImage(SIZE,SIZE,true));
+            Minecraft.getInstance().getTextureManager().register(id,texture);
+            // Initialize every physical slot before the ring can be drawn.
+            upload(texture.getPixels(),0,0,SIZE,SIZE);
+        }
+        GpuBudget.pin(this); pinned=true;
+        NativeImage output=texture.getPixels(); if(output==null)return;
+        int centerX=(int)Math.floor(x/step),centerZ=(int)Math.floor(z/step);
+        lastCenterX=centerX; lastCenterZ=centerZ;
+        int nextSpan=Math.min(SIZE,Math.max(32,(int)Math.ceil(coverage*1.5/step)+8));
+        int nx=centerX-nextSpan/2,nz=centerZ-nextSpan/2;
+        planWindow(nx,nz,nextSpan);
+        if(leaseTerrain!=null && leaseTerrain!=terrain) leaseTerrain.releaseRenderRegions(this);
+        leaseTerrain=terrain;
+        terrain.touchRenderRegions(this,dim,currentLayer,clamp((double)firstX*step),clamp((double)firstZ*step),clamp(((double)firstX+span)*step),clamp(((double)firstZ+span)*step));
+        List<MapTile> tiles=terrain.tiles(dim,(double)firstX*step,(double)firstZ*step,((double)firstX+span)*step,((double)firstZ+span)*step,1.0/step,currentLayer,view);
+        planTiles(tiles);
+        int remaining=clearExposed(output,PIXEL_BUDGET);
+        if(!clearPending.isEmpty() || remaining==0) return;
+        if(dirty.isEmpty()) return;
+        terrain.pinTiles(tiles);
+        try {
+            List<Source> sources=new ArrayList<>();
+            for(MapTile tile:tiles) {
+                var t=Minecraft.getInstance().getTextureManager().getTexture(tile.texture());
+                if(t instanceof DynamicTexture dynamic && dynamic.getPixels()!=null) sources.add(new Source(tile,dynamic.getPixels()));
+            }
+            // Fill 32x32 cells nearest the player first, so the minimap grows outward instead of top to bottom.
+            int originX=Math.floorMod(firstX,SIZE), originZ=Math.floorMod(firstZ,SIZE);
+            double playerX=centerX-(double)firstX, playerZ=centerZ-(double)firstZ;
+            List<int[]> cells=new ArrayList<>();
+            for(int cz=0;cz<SIZE;cz+=CELL) for(int cx=0;cx<SIZE;cx+=CELL) if(cellDirty(cx,cz)) {
+                double lx=Math.floorMod(cx+CELL/2-originX,SIZE)-playerX, lz=Math.floorMod(cz+CELL/2-originZ,SIZE)-playerZ;
+                cells.add(new int[]{cx,cz,(int)Math.min(Integer.MAX_VALUE,lx*lx+lz*lz)});
+            }
+            cells.sort(Comparator.comparingInt(c->c[2]));
+            for(int[] cell:cells) {
+                if(remaining<CELL*CELL) break;
+                int px=cell[0], py=cell[1];
+                for(int dy=0;dy<CELL;dy++) for(int dx=0;dx<CELL;dx++) {
+                    int ringX=px+dx,ringZ=py+dy;
+                    if(!dirty.get(ringZ*SIZE+ringX)) continue;
+                    long wx=(long)firstX+Math.floorMod(ringX-originX,SIZE);
+                    long wz=(long)firstZ+Math.floorMod(ringZ-originZ,SIZE);
+                    double worldX=(double)wx*step,worldZ=(double)wz*step;
+                    int argb=0;
+                    for(int i=sources.size()-1;i>=0;i--) {
+                        Source src=sources.get(i); MapTile tile=src.tile;
+                        if(worldX>=tile.x() && worldX<(double)tile.x()+tile.size() && worldZ>=tile.z() && worldZ<(double)tile.z()+tile.size()) {
+                            int sx=(int)((worldX-tile.x())*src.image.getWidth()/tile.size());
+                            int sz=(int)((worldZ-tile.z())*src.image.getHeight()/tile.size());
+                            argb=src.image.getPixel(sx,sz); break;
+                        }
+                    }
+                    output.setPixel(ringX,ringZ,argb);
+                }
+                upload(output,px,py,CELL,CELL);
+                for(int dy=0;dy<CELL;dy++) dirty.clear((py+dy)*SIZE+px,(py+dy)*SIZE+px+CELL);
+                remaining-=CELL*CELL;
+            }
+        } finally { terrain.unpinTiles(tiles); }
+    }
+
+    private static int clamp(double value) { return (int)Math.max(Integer.MIN_VALUE,Math.min(Integer.MAX_VALUE,Math.floor(value))); }
+
+    private void upload(NativeImage image,int x,int y,int width,int height) {
+        if(width>0 && height>0) {
+            RenderSystem.getDevice().createCommandEncoder().writeToTexture(texture.getTexture(),image,0,0,x,y,width,height,x,y);
+            lastUploadBytes+=(long)width*height*4;
+        }
+    }
+    // Clear newly exposed physical slots before publishing the new window. Clearing
+    // consumes the same pixel budget as sampling; partially cleared windows stay hidden.
+    private int clearExposed(NativeImage image,int remaining) {
+        while(remaining>0 && !clearPending.isEmpty()) {
+            int bit=clearPending.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
+            int width=Math.min(remaining,Math.min(SIZE-x,clearPending.nextClearBit(bit)-bit));
+            int height=1, maxHeight=Math.min(SIZE-y,remaining/width);
+            while(height<maxHeight && clearPending.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
+            for(int dy=0;dy<height;dy++) for(int dx=0;dx<width;dx++) image.setPixel(x+dx,y+dy,0);
+            upload(image,x,y,width,height);
+            for(int dy=0;dy<height;dy++) clearPending.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
+            remaining-=width*height;
+        }
+        return remaining;
+    }
+
+    private record TileKey(Identifier texture,int x,int z,int size) { }
+    private static TileKey key(MapTile tile) { return new TileKey(tile.texture(),tile.x(),tile.z(),tile.size()); }
+
+    /** Plan against uploaded revisions only; missing intermediate diffs fall back to the whole tile. */
+    void planTiles(List<MapTile> tiles) {
+        var old=new java.util.HashMap<TileKey,MapTile>();
+        var next=new java.util.HashMap<TileKey,MapTile>();
+        for(MapTile tile:previousTiles) old.put(key(tile),tile);
+        for(MapTile tile:tiles) next.put(key(tile),tile);
+        for(MapTile tile:previousTiles) if(!next.containsKey(key(tile))) markTile(tile);
+        for(MapTile tile:tiles) {
+            MapTile before=old.get(key(tile));
+            if(before==null) markTile(tile);
+            else if(before.revision()!=tile.revision()) markChange(before,tile);
+        }
+        // Changing source precedence can change any overlapping pixel.
+        var oldOrder=previousTiles.stream().map(MinimapCache::key).filter(next::containsKey).toList();
+        var newOrder=tiles.stream().map(MinimapCache::key).filter(old::containsKey).toList();
+        if(!oldOrder.equals(newOrder)) for(MapTile tile:tiles) markTile(tile);
+        previousTiles=List.copyOf(tiles);
+    }
+
+    private void markChange(MapTile before,MapTile tile) {
+        MapTile.Change c=tile.change();
+        if(c==null || c.baseRevision()!=before.revision() || c.pixelWidth()<=0 || c.pixelHeight()<=0
+                || c.minX()<0 || c.minZ()<0 || c.maxX()>c.pixelWidth() || c.maxZ()>c.pixelHeight()
+                || c.minX()>=c.maxX() || c.minZ()>=c.maxZ()) { markTile(tile); return; }
+        long x0=(long)tile.x()+ceilDiv((long)c.minX()*tile.size(),c.pixelWidth());
+        long z0=(long)tile.z()+ceilDiv((long)c.minZ()*tile.size(),c.pixelHeight());
+        long x1=(long)tile.x()+ceilDiv((long)c.maxX()*tile.size(),c.pixelWidth());
+        long z1=(long)tile.z()+ceilDiv((long)c.maxZ()*tile.size(),c.pixelHeight());
+        markWorldRect(x0,z0,x1,z1);
+    }
+    private static long ceilDiv(long value,long divisor) { return -Math.floorDiv(-value,divisor); }
+
+    /** Pure world-coordinate planning, shared by the renderer and headless regression checks. */
+    void planWindow(int nx,int nz,int nextSpan) {
+        if(nextSpan<1||nextSpan>SIZE)throw new IllegalArgumentException("ring window span");
+        if(!window || span!=nextSpan || Math.abs((long)nx-firstX)>=span || Math.abs((long)nz-firstZ)>=span) {
+            boolean wasWindow=window;
+            dirty.clear();clearPending.clear();firstX=nx;firstZ=nz;span=nextSpan;window=true;
+            markRect(nx,nz,(long)nx+span,(long)nz+span,true);
+            if(wasWindow) markBits(clearPending,nx,nz,(long)nx+span,(long)nz+span,true);
+        } else if(nx!=firstX || nz!=firstZ) {
+            long oldRight=(long)firstX+span,oldBottom=(long)firstZ+span,newRight=(long)nx+span,newBottom=(long)nz+span;
+            long left=Math.max((long)firstX,nx),right=Math.min(oldRight,newRight),top=Math.max((long)firstZ,nz),bottom=Math.min(oldBottom,newBottom);
+            markRect(firstX,firstZ,oldRight,top,false);markRect(firstX,bottom,oldRight,oldBottom,false);
+            markRect(firstX,top,left,bottom,false);markRect(right,top,oldRight,bottom,false);
+            markRect(nx,nz,newRight,top,true);markRect(nx,bottom,newRight,newBottom,true);
+            markRect(nx,top,left,bottom,true);markRect(right,top,newRight,bottom,true);
+            markBits(clearPending,firstX,firstZ,oldRight,top,false);markBits(clearPending,firstX,bottom,oldRight,oldBottom,false);
+            markBits(clearPending,firstX,top,left,bottom,false);markBits(clearPending,right,top,oldRight,bottom,false);
+            markBits(clearPending,nx,nz,newRight,top,true);markBits(clearPending,nx,bottom,newRight,newBottom,true);
+            markBits(clearPending,nx,top,left,bottom,true);markBits(clearPending,right,top,newRight,bottom,true);
+            firstX=nx;firstZ=nz;
+        }
+    }
+
+    // Rectangle endpoints are world sample coordinates, exclusive at the far edge.
+    private void markRect(long x0,long z0,long x1,long z1,boolean value) {
+        markBits(dirty,x0,z0,x1,z1,value);
+    }
+    private void markBits(BitSet bits,long x0,long z0,long x1,long z1,boolean value) {
+        if(x0>=x1 || z0>=z1) return;
+        int width=(int)(x1-x0), ringX=(int)Math.floorMod(x0,(long)SIZE);
+        int first=Math.min(width,SIZE-ringX);
+        for(long z=z0;z<z1;z++) {
+            int base=(int)Math.floorMod(z,(long)SIZE)*SIZE;
+            bits.set(base+ringX,base+ringX+first,value);
+            if(first<width) bits.set(base,base+width-first,value);
+        }
+    }
+    private void markTile(MapTile tile) {
+        markWorldRect(tile.x(),tile.z(),(long)tile.x()+tile.size(),(long)tile.z()+tile.size());
+    }
+    private void markWorldRect(long x0,long z0,long x1,long z1) {
+        if(x0>=x1 || z0>=z1) return;
+        long left=Math.max((long)firstX,-Math.floorDiv(-x0,step));
+        long top=Math.max((long)firstZ,-Math.floorDiv(-z0,step));
+        long right=Math.min((long)firstX+span,-Math.floorDiv(-x1,step));
+        long bottom=Math.min((long)firstZ+span,-Math.floorDiv(-z1,step));
+        markRect(left,top,right,bottom,true);
+    }
+    public void close() {
+        if(leaseTerrain!=null) { leaseTerrain.releaseRenderRegions(this); leaseTerrain=null; }
+        if(id!=null) Minecraft.getInstance().getTextureManager().release(id);
+        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();previousTiles=List.of();GpuBudget.release(this);
+    }
+}

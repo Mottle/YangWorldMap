@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "moe.liar.yangworldmap.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "BiomeManagerAccessor",
+    "ClientPacketListenerMixin",
+    "ClientLevelMixin",
+    "GetServerDetailsTaskMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

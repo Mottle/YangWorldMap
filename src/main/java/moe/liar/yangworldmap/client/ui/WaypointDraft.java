@@ -1,0 +1,88 @@
+package moe.liar.yangworldmap.client.ui;
+
+import moe.liar.yangworldmap.core.Waypoint;
+import java.util.Objects;
+import java.util.Set;
+
+/** A detached edit buffer. A failed validation never mutates the stored point. */
+public final class WaypointDraft {
+    private static final Set<String> TYPES = Set.of("normal", "temporary", "death", "portal");
+    private static final Set<String> Y_SOURCES = Set.of("manual", "player", "map", "unknown");
+    private final Waypoint original;
+    public String name, x, y, z, dimension, color, icon, group, note, type, ySource, layer;
+    public String newGroup = "";
+    public boolean enabled, globalVisible, minimapVisible, worldVisible, beam, processed;
+
+    public WaypointDraft(Waypoint point) {
+        original = copy(Objects.requireNonNull(point));
+        name = point.name; x = format(point.x); z = format(point.z);
+        y = point.y == null ? "" : format(point.y);
+        dimension = point.dimension; color = String.format("%06X", point.color & 0xffffff);
+        icon = point.icon; group = point.group; note = point.note; type = point.type;
+        ySource = point.ySource; layer = point.layer == null ? "" : point.layer.toString();
+        enabled = point.enabled; globalVisible = point.globalVisible;
+        minimapVisible = point.minimapVisible; worldVisible = point.worldVisible;
+        beam = point.beam; processed = point.processed;
+    }
+
+    /** Returns a fresh point preserving identity and creation time, or throws a user-facing error. */
+    public Waypoint build() {
+        Waypoint result = copy(original);
+        result.name = required(name, "name");
+        result.dimension = required(dimension, "dimension");
+        if (!result.dimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"))
+            throw new IllegalArgumentException("yangworldmap.ui.error.dimension");
+        result.x = number(x, "X"); result.z = number(z, "Z");
+        result.y = y == null || y.isBlank() ? null : number(y, "Y");
+        if (color == null || !color.matches("(?i)#?[0-9a-f]{6}"))
+            throw new IllegalArgumentException("yangworldmap.ui.error.color");
+        result.color = Integer.parseInt(color.startsWith("#") ? color.substring(1) : color, 16);
+        result.icon = Objects.toString(icon, ""); result.group = newGroup == null || newGroup.isBlank() ? Objects.toString(group, "").trim() : newGroup.trim();
+        result.note = Objects.toString(note, "");
+        if (!TYPES.contains(type)) throw new IllegalArgumentException("yangworldmap.ui.error.type");
+        // The height source follows the Y field: blank is unknown, a typed height without a known source is manual.
+        String source = Y_SOURCES.contains(ySource) ? ySource : "manual";
+        if (result.y == null) source = "unknown";
+        else if ("unknown".equals(source)) source = "manual";
+        result.type = type; result.ySource = source;
+        try { result.layer = layer == null || layer.isBlank() ? null : Integer.valueOf(layer.trim()); }
+        catch (NumberFormatException e) { throw new IllegalArgumentException("yangworldmap.ui.error.layer", e); }
+        result.enabled = enabled; result.globalVisible = globalVisible;
+        result.minimapVisible = minimapVisible; result.worldVisible = worldVisible;
+        result.beam = beam; result.processed = processed;
+        result.updatedAt = System.currentTimeMillis();
+        return result;
+    }
+
+    /** Whole coordinates read as block positions; fractional ones keep their precision. */
+    public static String format(double value) {
+        return value == Math.rint(value) && Math.abs(value) < 1e15 ? Long.toString((long) value) : Double.toString(value);
+    }
+
+    private static String required(String value, String field) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("yangworldmap.ui.error.required");
+        return value.trim();
+    }
+
+    private static double number(String value, String field) {
+        try {
+            double number = Double.parseDouble(value.trim());
+            if (!Double.isFinite(number)) throw new NumberFormatException();
+            return number;
+        } catch (NullPointerException | NumberFormatException e) {
+            throw new IllegalArgumentException("yangworldmap.ui.error.coordinate", e);
+        }
+    }
+
+    private static Waypoint copy(Waypoint p) {
+        Waypoint c = new Waypoint();
+        c.id = p.id; c.name = p.name; c.dimension = p.dimension; c.group = p.group;
+        c.icon = p.icon; c.note = p.note; c.type = p.type; c.ySource = p.ySource;
+        c.linkedPortalId = p.linkedPortalId; c.deathPending = p.deathPending;
+        c.x = p.x; c.y = p.y; c.z = p.z; c.color = p.color; c.layer = p.layer;
+        c.enabled = p.enabled; c.globalVisible = p.globalVisible; c.minimapVisible = p.minimapVisible;
+        c.worldVisible = p.worldVisible; c.beam = p.beam; c.processed = p.processed;
+        c.createdAt = p.createdAt; c.updatedAt = p.updatedAt; c.deletedAt = p.deletedAt;
+        return c;
+    }
+}

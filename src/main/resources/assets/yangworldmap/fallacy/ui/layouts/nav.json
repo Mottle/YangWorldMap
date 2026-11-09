@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "yangworldmap:nav",
+  "surface": "hud",
+  "grid": {
+    "cellSize": 1
+  },
+  "hud": {
+    "contentSize": [
+      200,
+      24
+    ],
+    "anchor": "top_left",
+    "offset": [
+      4,
+      4
+    ]
+  },
+  "root": {
+    "id": "root",
+    "type": "fallacy:grid_panel",
+    "children": [
+      {
+        "id": "target",
+        "type": "fallacy:label",
+        "layout": {
+          "column": 0,
+          "row": 0,
+          "columnSpan": 200,
+          "rowSpan": 24
+        },
+        "bindings": {
+          "text": {
+            "source": "target",
+            "mode": "read"
+          },
+          "opacity": {
+            "source": "opacity",
+            "mode": "read"
+          }
+        }
+      }
+    ]
+  },
+  "theme": "yangworldmap:map",
+  "stylesheets": [
+    "yangworldmap:map"
+  ]
+}

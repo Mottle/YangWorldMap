@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "yangworldmap:waypoint_import_confirm",
+  "surface": "window",
+  "grid": {
+    "cellSize": 6
+  },
+  "window": {
+    "title": {
+      "translate": "yangworldmap.ui.import_preview"
+    },
+    "contentSizing": "fixed",
+    "contentSize": [
+      70,
+      22
+    ],
+    "minSize": [
+      8,
+      4
+    ],
+    "anchor": "center",
+    "draggable": true,
+    "resizable": true,
+    "closable": true,
+    "modal": false
+  },
+  "root": {
+    "id": "root",
+    "type": "fallacy:grid_panel",
+    "children": [
+      {
+        "id": "summary",
+        "type": "fallacy:label",
+        "layout": {
+          "column": 1,
+          "row": 1,
+          "columnSpan": 68,
+          "rowSpan": 8
+        },
+        "bindings": {
+          "text": {
+            "source": "summary",
+            "mode": "read"
+          }
+        }
+      },
+      {
+        "id": "unique",
+        "type": "fallacy:button",
+        "layout": {
+          "column": 1,
+          "row": 12,
+          "columnSpan": 21,
+          "rowSpan": 5
+        },
+        "props": {
+          "text": {
+            "translate": "yangworldmap.ui.skip_duplicates"
+          }
+        },
+        "events": {
+          "activate": "unique"
+        }
+      },
+      {
+        "id": "all",
+        "type": "fallacy:button",
+        "layout": {
+          "column": 24,
+          "row": 12,
+          "columnSpan": 21,
+          "rowSpan": 5
+        },
+        "props": {
+          "text": {
+            "translate": "yangworldmap.ui.include_duplicates"
+          }
+        },
+        "events": {
+          "activate": "all"
+        }
+      },
+      {
+        "id": "cancel",
+        "type": "fallacy:button",
+        "layout": {
+          "column": 47,
+          "row": 12,
+          "columnSpan": 21,
+          "rowSpan": 5
+        },
+        "props": {
+          "text": {
+            "translate": "yangworldmap.ui.cancel"
+          }
+        },
+        "events": {
+          "activate": "cancel"
+        }
+      }
+    ]
+  },
+  "theme": "yangworldmap:map",
+  "stylesheets": [
+    "yangworldmap:map"
+  ]
+}
