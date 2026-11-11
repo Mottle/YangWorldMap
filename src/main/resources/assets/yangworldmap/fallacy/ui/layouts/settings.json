@@ -70,7 +70,8 @@
               "rowSpan": 20
             },
             "props": {
-              "gap": 4
+              "gap": 4,
+              "shrink": 0
             },
             "children": [
               {
@@ -82,6 +83,8 @@
                 },
                 "props": {
                   "grow": 1,
+                  "shrink": 1,
+                  "minWidth": 48,
                   "placeholder": {
                     "translate": "yangworldmap.ui.search_settings"
                   }
@@ -127,6 +130,8 @@
             "props": {
               "gap": 6,
               "grow": 1,
+              "shrink": 1,
+              "minHeight": 32,
               "alignment": "stretch"
             },
             "children": [
@@ -138,6 +143,7 @@
                   "rowSpan": 110
                 },
                 "props": {
+                  "shrink": 0,
                   "itemsSource": "setting_categories",
                   "rowHeight": 16,
                   "rowTemplate": {
@@ -169,7 +175,9 @@
                 },
                 "props": {
                   "targetType": "yangworldmap:settings_values",
-                  "grow": 1
+                  "grow": 1,
+                  "shrink": 1,
+                  "minWidth": 158
                 },
                 "bindings": {
                   "value": {
@@ -188,7 +196,8 @@
               "rowSpan": 20
             },
             "props": {
-              "gap": 4
+              "gap": 4,
+              "shrink": 0
             },
             "bindings": {
               "collapsed": {
@@ -206,6 +215,8 @@
                 },
                 "props": {
                   "grow": 1,
+                  "shrink": 1,
+                  "minWidth": 48,
                   "placeholder": {
                     "translate": "yangworldmap.ui.entity_placeholder"
                   }
@@ -247,7 +258,11 @@
               "rowSpan": 20
             },
             "props": {
-              "gap": 4
+              "gap": 4,
+              "lineGap": 4,
+              "wrap": true,
+              "heightSizing": "content",
+              "shrink": 0
             },
             "children": [
               {
@@ -258,7 +273,8 @@
                   "rowSpan": 20
                 },
                 "props": {
-                  "grow": 1
+                  "grow": 1,
+                  "shrink": 0
                 },
                 "bindings": {
                   "text": {

@@ -36,12 +36,13 @@ public final class MapWidgets {
         event.registerWidget(new Info());
     }
     private static MapViewState state(WidgetContext c) {
-        MapViewState s = c.service(MapViewState.class);
-        if (s == null) {
-            s = (MapViewState)c.state("map.view");
-            if (s == null) { s = new MapViewState(); c.putState("map.view", s); }
-        }
-        return s;
+        MapViewState state=c.service(MapViewState.class);
+        if(state!=null) return state;
+        // FallacyLib's literal layout editor mounts custom widgets with an empty binding context.
+        // Keep its state on the individual node instead of sharing a live map view.
+        state=(MapViewState)c.state("map.view");
+        if(state==null) { state=new MapViewState(); c.putState("map.view",state); }
+        return state;
     }
     private static String dim(MapViewState s, MapClient m) { return s.dimension == null ? m.dimension() : s.dimension; }
     private static String instance(MapClient m) { return m.instance() == null ? null : m.instance().id; }
@@ -173,6 +174,12 @@ public final class MapWidgets {
         return switch(Math.floorMod(orientation,4)) { case 1 -> new double[]{-z,x}; case 2 -> new double[]{-x,-z}; case 3 -> new double[]{z,-x}; default -> new double[]{x,z}; };
     }
     private static double[] unrotate(double x,double z,int orientation) { return rotate(x,z,-orientation); }
+    /** Intersection with the projection's reference plane, used only as a zoom anchor. */
+    static double[] isometricZoomFallback(MapViewState s,double dx,double dy) {
+        double horizontal=dx/(2*s.zoom), vertical=dy/s.zoom;
+        double[] offset=unrotate((vertical+horizontal)/2,(vertical-horizontal)/2,s.orientation);
+        return new double[]{s.centerX+offset[0],s.centerZ+offset[1]};
+    }
     private static double[] project(PixelRect b, MapViewState s, double x, double z, double h) {
         double[] p=rotate(x-s.centerX,z-s.centerZ,s.orientation);
         return new double[]{cx(b)+(p[0]-p[1])*2*s.zoom,cy(b)+(p[0]+p[1]-(h-64)*2*s.heightScale)*s.zoom};
@@ -289,24 +296,73 @@ public final class MapWidgets {
             if(column!=null) s.cursorStatus="recorded";
             else s.cursorStatus=m.terrain().regionState(dimension,s.displayedLayer(),Math.floorDiv(floor(p[0]),512),Math.floorDiv(floor(p[1]),512)).name().toLowerCase(java.util.Locale.ROOT);
         }
-        public void unmounted(WidgetContext c) { if(c.state("map.isoCache") instanceof IsometricCache cache) cache.close(); c.putState("map.isoCache",null); if(c.state("map.flatPins") instanceof FlatPins pins) pins.close(); c.putState("map.flatPins",null); clearCursor(state(c),null,"outside"); }
+        private record MenuContext(MapClient client, TerrainEngine terrain, Object level, int generation,
+                                   String instance, String dimension, int layer, String mode, boolean isometric,
+                                   double x, Double y, double z, Waypoint waypoint, boolean personal) { }
+        private static int connectionGeneration() {
+            var connection=Minecraft.getInstance().getConnection();
+            return connection instanceof moe.liar.yangworldmap.client.identity.SpawnAccess access ? access.yangworldmap$generation() : -1;
+        }
+        private static boolean validMenu(WidgetContext c, MapViewState s, MapClient m, Object session) {
+            if (!s.ownsContextMenu(session)) return false;
+            if (!(c.state("map.menuContext") instanceof MenuContext menu) || m==null || !m.active() || m.terrain()==null
+                    || menu.client()!=m || menu.terrain()!=m.terrain() || menu.level()!=Minecraft.getInstance().level
+                    || menu.generation()!=connectionGeneration() || !Objects.equals(menu.instance(),m.instanceId())
+                    || !Objects.equals(menu.dimension(),dim(s,m)) || menu.layer()!=s.layer
+                    || !Objects.equals(menu.mode(),s.mode) || menu.isometric()!=s.isometric
+                    || !bool(m,"worldmap.enabled",menu.dimension())
+                    || s.disabledLayerKey(m,menu.dimension(),s.displayedLayer())!=null
+                    || ("auto".equals(s.mode) && Objects.equals(menu.dimension(),m.dimension())
+                        && menu.layer()!=(m.caveMode()?m.layer():-1))) {
+                s.closeContextMenu(); return false;
+            }
+            return true;
+        }
+        public void unmounted(WidgetContext c) { if(state(c).ownsContextMenu(c.state("map.menuSession"))) state(c).closeContextMenu(); if(c.state("map.isoCache") instanceof IsometricCache cache) cache.close(); c.putState("map.isoCache",null); if(c.state("map.flatPins") instanceof FlatPins pins) pins.close(); c.putState("map.flatPins",null); clearCursor(state(c),null,"outside"); }
         private static final int MENU_ROW=14, MENU_HEADER=14;
         private static String[] menuActions(WidgetContext c) {
-            return c.state("map.menuWaypoint") instanceof Waypoint ? new String[]{"edit","navigate","hide","delete","share"} : new String[]{"create","navigate","copy_coordinates","share","retry_region",Boolean.TRUE.equals(c.state("map.confirmRebuild"))?"confirm_rebuild_region":"rebuild_region"};
-        }
-        public void renderOverlay(WidgetContext c) {
-            MapViewState s=state(c); if(!s.contextMenuOpen || !(c.state("map.menu") instanceof PixelRect menu)) return;
-            var r=c.render(); r.fill(menu.x()+2,menu.y()+2,menu.width(),menu.height(),0x60000000); r.fill(menu,0xf01b1e23); r.outline(menu,1,0xff3c424c);
-            String header=c.state("map.menuWaypoint") instanceof Waypoint w ? w.name : String.format(java.util.Locale.ROOT,"%d %s %d",floor(s.contextX),s.contextY==null?"?":Integer.toString(floor(s.contextY)),floor(s.contextZ));
-            r.text(r.ellipsize(header,menu.width()-10),menu.x()+5,menu.y()+4,0xff9aa3ae,false);
-            r.fill(menu.x()+1,menu.y()+MENU_HEADER-1,menu.width()-2,1,0xff3c424c);
-            String[] actions=menuActions(c);
-            for(int i=0;i<actions.length;i++) {
-                int y=menu.y()+MENU_HEADER+i*MENU_ROW; PixelRect row=new PixelRect(menu.x()+1,y,menu.width()-2,MENU_ROW);
-                if(row.contains(c.mouseX(),c.mouseY())) r.fill(row,0x40f2b33d);
-                boolean danger=actions[i].equals("delete") || actions[i].equals("confirm_rebuild_region");
-                r.text(Component.translatable("yangworldmap.ui."+actions[i]),menu.x()+6,y+3,danger?0xffff7070:0xffe9edf5,false);
+            MenuContext target=(MenuContext)c.state("map.menuContext");
+            if(target!=null && target.waypoint()!=null) {
+                return target.personal()
+                        ? new String[]{"edit","navigate","hide","delete","share"}
+                        : new String[]{"navigate","share"};
             }
+            return new String[]{"create","navigate","copy_coordinates","share","retry_region",Boolean.TRUE.equals(c.state("map.confirmRebuild"))?"confirm_rebuild_region":"rebuild_region"};
+        }
+        private static void openMenu(WidgetContext c,MapViewState s,double x,double y,int rows) {
+            var point=c.screenPoint(x,y);
+            Object session=new Object();
+            c.putState("map.menuSession",session);
+            s.openContextMenu(session, () -> c.view().popups().close());
+            c.view().popups().open(new PixelRect(ir(point.x()),ir(point.y()),1,1),new dev.fallacy.lib.ui.runtime.PopupLayer.PopupContent() {
+                private double mouseX=Double.NaN,mouseY=Double.NaN;
+                public int measureWidth(net.minecraft.client.gui.Font font,int cellSize) { return 150; }
+                public int measureHeight(net.minecraft.client.gui.Font font,int cellSize) { return MENU_HEADER+rows*MENU_ROW+2; }
+                public void render(UiRenderContext r,PixelRect menu) {
+                    if(!validMenu(c,s,MapClient.get(),session)) return;
+                    r.fill(menu.x()+2,menu.y()+2,menu.width(),menu.height(),0x60000000); r.fill(menu,0xf01b1e23); r.outline(menu,1,0xff3c424c);
+                    MenuContext target=(MenuContext)c.state("map.menuContext");
+                    String header=target.waypoint()!=null ? target.waypoint().name : String.format(java.util.Locale.ROOT,"%d %s %d",floor(target.x()),target.y()==null?"?":Integer.toString(floor(target.y())),floor(target.z()));
+                    r.text(r.ellipsize(header,menu.width()-10),menu.x()+5,menu.y()+4,0xff9aa3ae,false);
+                    r.fill(menu.x()+1,menu.y()+MENU_HEADER-1,menu.width()-2,1,0xff3c424c);
+                    String[] actions=menuActions(c);
+                    for(int i=0;i<actions.length;i++) {
+                        int y=menu.y()+MENU_HEADER+i*MENU_ROW; PixelRect row=new PixelRect(menu.x()+1,y,menu.width()-2,MENU_ROW);
+                        if(row.contains(mouseX,mouseY)) r.fill(row,0x40f2b33d);
+                        boolean danger=actions[i].equals("delete") || actions[i].equals("confirm_rebuild_region");
+                        r.text(Component.translatable("yangworldmap.ui."+actions[i]),menu.x()+6,y+3,danger?0xffff7070:0xffe9edf5,false);
+                    }
+                }
+                public boolean mouseMoved(double x,double y,PixelRect bounds) { mouseX=x; mouseY=y; return true; }
+                public boolean mousePressed(MouseButtonEvent e,PixelRect bounds) {
+                    MapClient m=MapClient.get(); if(!validMenu(c,s,m,session)) return true;
+                    if(e.button()==0) {
+                        if (!menuClick(c,m,s,bounds,e.x(),e.y()) && s.ownsContextMenu(session)) s.closeContextMenu();
+                    }
+                    return true;
+                }
+                public void closed() { s.contextMenuClosed(session); }
+            });
         }
         public void render(WidgetContext c) {
             if(c.state("map.flatPins") instanceof FlatPins pins) pins.close();
@@ -316,7 +372,7 @@ public final class MapWidgets {
             var enabled=m.settings().effective("worldmap.enabled",instance(m),d);
             if(!Boolean.TRUE.equals(enabled.value())) {
                 if(c.state("map.isoCache") instanceof IsometricCache cache) { cache.close(); c.putState("map.isoCache",null); }
-                clearCursor(s,d,"disabled"); c.putState("map.menu",null);
+                clearCursor(s,d,"disabled");
                 PixelRect b=c.bounds(); var r=c.render(); r.fill(b,0xff22252a);
                 boolean server=enabled.source()!=null && enabled.source().startsWith("server_");
                 s.hover=""; s.status=Component.translatable(server?"yangworldmap.ui.map_disabled_server":"yangworldmap.ui.map_disabled").getString();
@@ -324,16 +380,17 @@ public final class MapWidgets {
                 if(enabled.reason()!=null && !enabled.reason().isBlank()) r.text(enabled.reason(),b.x()+8,b.y()+20,0xffffffff,true);
                 return;
             }
-            s.setIsometric(s.isometric); s.advanceZoom();
-            if((!s.isometric && "cave".equals(s.mode)) && (!bool(m,"cave.enabled",d) || !bool(m,"mapType.caveEnabled",d))) {
+            s.synchronize(); s.setIsometric(s.isometric); s.advanceZoom();
+            String disabledKey=s.disabledLayerKey(m,d,s.displayedLayer());
+            if(disabledKey!=null) {
                 if(c.state("map.isoCache") instanceof IsometricCache cache) { cache.close(); c.putState("map.isoCache",null); }
-                var rule=m.settings().effective(!bool(m,"cave.enabled",d)?"cave.enabled":"mapType.caveEnabled",instance(m),d);
+                s.closeContextMenu();
+                var rule=m.settings().effective(disabledKey,instance(m),d);
                 clearCursor(s,d,"disabled");
                 s.hover=""; s.status=Component.translatable("yangworldmap.ui.disabled").getString()+(rule.reason()==null || rule.reason().isBlank()?"":" · "+rule.reason());
                 c.render().fill(c.bounds(),0xff22252a); c.render().text(s.status,c.bounds().x()+5,c.bounds().y()+5,0xffffffff,true); return;
             }
             s.setHeightScale(m.settings().decimal("worldmap.isometric.heightScale",instance(m),d));
-            if(Objects.equals(d,m.dimension()) && "auto".equals(s.mode)) s.layer=m.caveMode()?m.layer():-1;
             Coordinates.Position pos=m.currentPosition(); if(s.following && pos!=null && Objects.equals(d,pos.dimension())) {s.centerX=pos.x();s.centerZ=pos.z();}
             PixelRect b=c.bounds(); UiRenderContext r=c.render(); r.pushClip(b); r.fill(b,0xff22252a);
             long now=System.nanoTime(); Object last=c.state("map.cursorSample");
@@ -371,43 +428,42 @@ public final class MapWidgets {
             }
             r.popClip();
         }
-        public boolean mousePressed(WidgetContext c, MouseButtonEvent e, boolean doubleClick) {
-            MapClient m=MapClient.get(); if(m==null || !c.bounds().contains(e.x(),e.y())) return false;
-            MapViewState s=state(c); if(!bool(m,"worldmap.enabled",dim(s,m))) return false;
-            c.requestFocus(); double[] p=pick(c,m,s,e.x(),e.y());
-            if(e.button()==0 && s.contextMenuOpen && c.state("map.menu") instanceof PixelRect menu) {
-                c.putState("map.menu",null);
-                s.contextMenuOpen=false;
-                if(menu.contains(e.x(),e.y())) {
-                    int offset=(int)(e.y()-menu.y())-MENU_HEADER; if(offset<0) { c.putState("map.menu",menu); s.contextMenuOpen=true; return true; } int item=offset/MENU_ROW; Waypoint selected=(Waypoint)c.state("map.menuWaypoint");
-                    if(selected!=null) { boolean personal=m.waypoints().contains(selected); switch(item) {case 0 -> {if(personal)m.editWaypoint(selected);} case 1 -> s.navigateTo(selected); case 2 -> {if(personal){selected.globalVisible=false;m.saveWaypoint(selected);}} case 3 -> {if(personal)m.deleteWaypoint(selected);} case 4 -> m.share(selected); default -> {}} }
+        private static boolean menuClick(WidgetContext c,MapClient m,MapViewState s,PixelRect menu,double x,double y) {
+                if(menu.contains(x,y)) {
+                    int offset=(int)(y-menu.y())-MENU_HEADER; if(offset<0) return true; int item=offset/MENU_ROW; MenuContext target=(MenuContext)c.state("map.menuContext"); Waypoint selected=target.waypoint();
+                    if(selected!=null) { String[] actions=menuActions(c); boolean personal=m.waypoints().contains(selected); if(item>=0 && item<actions.length) switch(actions[item]) {case "edit" -> {if(personal)m.editWaypoint(selected);} case "navigate" -> s.navigateTo(selected); case "hide" -> {if(personal){selected.globalVisible=false;m.saveWaypoint(selected);}} case "delete" -> {if(personal)m.deleteWaypoint(selected);} case "share" -> m.share(selected); default -> {}} }
                     else switch(item) {
-                        case 0 -> s.createContextWaypoint(); case 1 -> s.navigateToContext();
-                        case 2 -> Minecraft.getInstance().keyboardHandler.setClipboard(String.format(java.util.Locale.ROOT,"%d %s %d",floor(s.contextX),s.contextY==null?"?":Integer.toString(floor(s.contextY)),floor(s.contextZ)));
-                        case 3 -> m.share(m.newWaypoint(s.contextX,s.contextY,s.contextZ,dim(s,m),"map"));
-                        case 4 -> m.terrain().retryRegion(dim(s,m),s.displayedLayer(),Math.floorDiv(floor(s.contextX),512),Math.floorDiv(floor(s.contextZ),512));
+                        case 0 -> m.createWaypoint(target.x(),target.y(),target.z(),target.dimension(),target.y()==null?"unknown":"map"); case 1 -> m.temporaryTarget(target.x(),target.y(),target.z(),target.dimension());
+                        case 2 -> Minecraft.getInstance().keyboardHandler.setClipboard(String.format(java.util.Locale.ROOT,"%d %s %d",floor(target.x()),target.y()==null?"?":Integer.toString(floor(target.y())),floor(target.z())));
+                        case 3 -> m.share(m.newWaypoint(target.x(),target.y(),target.z(),target.dimension(),"map"));
+                        case 4 -> m.terrain().retryRegion(target.dimension(),target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer(),Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512));
                         case 5 -> {
-                            if(!Boolean.TRUE.equals(c.state("map.confirmRebuild"))) { c.putState("map.confirmRebuild",true); c.putState("map.menu",menu); s.contextMenuOpen=true; }
-                            else { c.putState("map.confirmRebuild",false); m.terrain().rebuildRegion(dim(s,m),s.displayedLayer(),Math.floorDiv(floor(s.contextX),512),Math.floorDiv(floor(s.contextZ),512)).whenComplete((unused,error)->Minecraft.getInstance().execute(()->{
+                            if(!Boolean.TRUE.equals(c.state("map.confirmRebuild"))) { c.putState("map.confirmRebuild",true); return true; }
+                            else { c.putState("map.confirmRebuild",false); m.terrain().rebuildRegion(target.dimension(),target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer(),Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512)).whenComplete((unused,error)->Minecraft.getInstance().execute(()->{
                                 if(error!=null)m.notify("yangworldmap.ui.region_rebuild_failed",java.util.Objects.toString(error.getMessage(),""),"error");
                                 else m.notify("yangworldmap.ui.region_rebuild_queued","","success");
                             })); }
                         }
                         default -> {}
                     }
-                    return true;
+                    return false;
                 }
-            }
+            return false;
+        }
+        public boolean mousePressed(WidgetContext c, MouseButtonEvent e, boolean doubleClick) {
+            MapClient m=MapClient.get(); if(m==null || !c.bounds().contains(e.x(),e.y())) return false;
+            MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric);
+            if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false;
+            c.requestFocus(); double[] p=pick(c,m,s,e.x(),e.y());
             if(e.button()==0) { s.selectedWaypoint=waypointAt(c,m,s,e.x(),e.y()); RadarContact contact=radarAt(c,m,s,e.x(),e.y()); if(s.selectedWaypoint==null && contact!=null && contact.category().equals("player")) m.trackPlayer(contact.id()); else if(doubleClick && p!=null) s.center(p[0],p[1]); return true; }
             if(e.button()==1 && p!=null) {
                 c.putState("map.confirmRebuild",false);
                 MapColumn col=m.terrain().column(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1]));
-                s.contextX=p[0]; s.contextZ=p[1]; s.contextY=col==null?null:s.isometric?p[2]:(double)col.height();
-                Waypoint selected=waypointAt(c,m,s,e.x(),e.y()); s.selectedWaypoint=selected; c.putState("map.menuWaypoint",selected);
-                if(!c.fire("contextMenu",new Coordinates.Position(p[0],s.contextY,p[1],dim(s,m)))) {
-                    PixelRect b=c.bounds(); int width=Math.min(150,b.width()), height=Math.min(MENU_HEADER+(selected==null?6:5)*MENU_ROW+2,b.height());
-                    c.putState("map.menu",new PixelRect(Math.max(b.x(),Math.min(ir(e.x()),b.right()-width)),Math.max(b.y(),Math.min(ir(e.y()),b.bottom()-height)),width,height));
-                    s.contextMenuOpen=true;
+                Double contextY=col==null?null:s.isometric?p[2]:(double)col.height();
+                Waypoint selected=waypointAt(c,m,s,e.x(),e.y()); s.selectedWaypoint=selected;
+                if(!c.fire("contextMenu",new Coordinates.Position(p[0],contextY,p[1],dim(s,m)))) {
+                    c.putState("map.menuContext",new MenuContext(m,m.terrain(),Minecraft.getInstance().level,connectionGeneration(),m.instanceId(),dim(s,m),s.layer,s.mode,s.isometric,p[0],contextY,p[1],selected,selected!=null && m.waypoints().contains(selected)));
+                    openMenu(c,s,e.x(),e.y(),selected==null?6:m.waypoints().contains(selected)?5:2);
                 }
                 return true;
             }
@@ -419,7 +475,11 @@ public final class MapWidgets {
             else s.center(s.centerX-dx/s.zoom,s.centerZ-dy/s.zoom); return true;
         }
         public boolean mouseScrolled(WidgetContext c,double x,double y,double sx,double sy) {
-            MapClient m=MapClient.get(); if(m==null || sy==0) return false; MapViewState s=state(c); if(!bool(m,"worldmap.enabled",dim(s,m))) return false; double[] before=pick(c,m,s,x,y); if(before==null) return false;
+            MapClient m=MapClient.get(); if(m==null || sy==0) return false; MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric); if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false; double[] before=pick(c,m,s,x,y);
+            if(before==null && s.isometric) {
+                before=isometricZoomFallback(s,x-cx(c.bounds()),y-cy(c.bounds()));
+            }
+            if(before==null) return false;
             if(s.isometric) {
                 double dx=x-cx(c.bounds()),dy=y-cy(c.bounds());
                 double[] offset=unrotate((dy+dx/2)/2,(dy-dx/2)/2,s.orientation);
@@ -430,7 +490,7 @@ public final class MapWidgets {
             return true;
         }
         public boolean keyPressed(WidgetContext c,KeyEvent e) {
-            MapClient m=MapClient.get(); if(m==null) return false; MapViewState s=state(c); if(!bool(m,"worldmap.enabled",dim(s,m))) return false; double step=32/s.zoom;
+            MapClient m=MapClient.get(); if(m==null) return false; MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric); if(!bool(m,"worldmap.enabled",dim(s,m))) return false; double step=32/s.zoom;
             if(MapKeys.matches("pan_right",e)) s.center(s.centerX+step,s.centerZ);
             else if(MapKeys.matches("pan_left",e)) s.center(s.centerX-step,s.centerZ);
             else if(MapKeys.matches("pan_down",e)) s.center(s.centerX,s.centerZ+step);
@@ -444,7 +504,7 @@ public final class MapWidgets {
             else if(MapKeys.matches("rotate_right",e) && s.isometric) s.rotate(1);
             else if(MapKeys.matches("layer_up",e) && !s.isometric) s.setLayer(s.layer+1);
             else if(MapKeys.matches("layer_down",e) && !s.isometric) s.setLayer(Math.max(0,s.layer-1));
-            else if(MapKeys.matches("create",e)) {double[] p=pick(c,m,s,c.mouseX(),c.mouseY()); if(p!=null) {MapColumn col=m.terrain().column(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1])); m.createWaypoint(p[0],col==null?null:(double)col.height(),p[1],dim(s,m),col==null?"unknown":"map");}}
+            else if(MapKeys.matches("create",e)) {if(s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false; double[] p=pick(c,m,s,c.mouseX(),c.mouseY()); if(p!=null) {MapColumn col=m.terrain().column(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1])); m.createWaypoint(p[0],col==null?null:(double)col.height(),p[1],dim(s,m),col==null?"unknown":"map");}}
             else return false;
             return true;
         }
@@ -458,7 +518,8 @@ public final class MapWidgets {
         void draw(WidgetContext c,PixelRect b,Double opacity) {
             MapClient m=MapClient.get(); if(m==null || m.terrain()==null || m.currentPosition()==null || m.dimension()==null) { suspend(c); return; }
             if(!m.active()) { suspend(c); return; }
-            String d=m.dimension(); if(!bool(m,"minimap.enabled",d) || ("cave".equals(text(m,"minimap.mapType",d)) && (!bool(m,"cave.enabled",d) || !bool(m,"mapType.caveEnabled",d)))) { suspend(c); return; }
+            String d=m.dimension(); int displayedLayer=m.minimapCaveMode()?m.layer():-1;
+            if(!bool(m,"minimap.enabled",d) || state(c).disabledLayerKey(m,d,displayedLayer)!=null) { suspend(c); return; }
             if(b.width()==0||b.height()==0) { suspend(c); return; } Coordinates.Position pos=m.currentPosition();
             if(Minecraft.getInstance().player!=null) {
                 var player=Minecraft.getInstance().player;
@@ -496,7 +557,7 @@ public final class MapWidgets {
             UiRenderContext r=c.render();
             MinimapCache cache=(MinimapCache)c.state("map.minimapCache");
             if(cache==null) {cache=new MinimapCache();c.putState("map.minimapCache",cache);}
-            cache.update(m.terrain(),instance(m),d,m.minimapCaveMode()?m.layer():-1,pos.x(),pos.z(),coverage,viewRequest(m,view,d,true));
+            cache.update(m.terrain(),instance(m),d,displayedLayer,pos.x(),pos.z(),coverage,viewRequest(m,view,d,true));
             if(cache.texture()==null) return;
             int side=(int)Math.ceil(Math.hypot(b.width(),b.height()))+2;
             PixelRect mapRect=new PixelRect(ir(cx(b)-side/2.0),ir(cy(b)-side/2.0),side,side);
