@@ -39,6 +39,7 @@ import java.util.zip.*;
 
 /** Client terrain recorder. Call tick and tiles on the client/render thread. */
 public final class TerrainEngine implements AutoCloseable {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final int MAX_CHUNKS = 8192, MAX_REGION_REQUESTS = 256;
     private static final long MAX_CPU = 256L << 20, WORK_RESERVE = 32L << 20;
     private static final int REGION = TerrainFiles.REGION, TILE = 512;
@@ -54,6 +55,16 @@ public final class TerrainEngine implements AutoCloseable {
     private enum Availability { DATA, EMPTY, FAILED, BUDGET, LOADING, READONLY }
     private final Map<Key, Long> loadRetryAt = new HashMap<>();
     private final Map<Key, Integer> loadFailures = new HashMap<>();
+    private record FileVersion(boolean exists, long size, java.nio.file.attribute.FileTime modified, Object fileKey) { }
+    private record LoadFault(long generation, FileVersion version) { }
+    private final Map<Key, LoadFault> loadFaults = new HashMap<>();
+    private long nextLoadFaultCheck;
+    private static FileVersion fileVersion(Path file) {
+        try {
+            var attrs = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class);
+            return new FileVersion(true, attrs.size(), attrs.lastModifiedTime(), attrs.fileKey());
+        } catch (IOException ex) { return new FileVersion(false, 0, null, null); }
+    }
     private void deferLoad(Key key, Availability state) {
         int attempts = Math.min(5, loadFailures.getOrDefault(key, 0));
         loadFailures.put(key, attempts + 1);
@@ -95,9 +106,11 @@ public final class TerrainEngine implements AutoCloseable {
     private final Map<BoundsKey, int[]> recordedBounds = new HashMap<>();
     private final Set<BoundsKey> boundsLoading = new HashSet<>(), boundsKnown = new HashSet<>();
     private final Set<Key> loading = new HashSet<>(), failed = new HashSet<>(), readOnly = new HashSet<>();
+    private final Set<Key> pendingLoadRetries = new HashSet<>();
     private final LinkedHashSet<Long> dirtyChunks = new LinkedHashSet<>();
     private final LinkedHashMap<Long, Long> deferredChunks = new LinkedHashMap<>();
     private final Map<Long, Integer> chunkFailures = new HashMap<>();
+    private final Set<Long> chunkFaults = new HashSet<>();
     private final Set<Long> samplingChunks = new HashSet<>();
     private final Set<Long> loadedChunks = new HashSet<>();
     private final LinkedHashMap<Long, LevelChunk> unloadedChunks = new LinkedHashMap<>();
@@ -107,6 +120,8 @@ public final class TerrainEngine implements AutoCloseable {
     private final Set<TileKey> pendingTiles = new HashSet<>();
     private final Map<TileKey, Long> emptyTiles = new HashMap<>();
     private final LinkedHashMap<TileKey, Long> tileRetryAt = new LinkedHashMap<>();
+    private record TileFault(long generation, long revision) { }
+    private final Map<TileKey, TileFault> tileFaults = new HashMap<>();
     /** Content stamp per tile area (any view request); a tile is current when built at or after this stamp. */
     private record TileArea(String dimension, int layer, int lod, int x, int z) { }
     private final Map<TileArea, Long> tileStamps = new HashMap<>();
@@ -124,6 +139,7 @@ public final class TerrainEngine implements AutoCloseable {
     private long tileStamp(TileKey key) { return Math.max(colorStamp, tileStamps.getOrDefault(new TileArea(key.dimension, key.layer, key.lod, key.x, key.z), 0L)); }
     private final ConcurrentLinkedQueue<TilePixels> readyTiles = new ConcurrentLinkedQueue<>();
     private final AtomicLong generation = new AtomicLong();
+    private void nextGeneration() { generation.incrementAndGet(); loadFaults.clear(); pendingLoadRetries.clear(); tileFaults.clear(); chunkFaults.clear(); }
     private final AtomicInteger pendingSnapshots = new AtomicInteger();
     private final java.util.concurrent.atomic.AtomicBoolean saveQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean saveFailed;
@@ -182,19 +198,24 @@ public final class TerrainEngine implements AutoCloseable {
         instance = instance == null ? "" : instance; Objects.requireNonNull(dimension);
         if (instance.equals(this.instance) && dimension.equals(this.dimension)) return new SaveResult(true, 0, "");
         cancelBackfill(); SaveResult saved = flushResult();
-        synchronized (lock) { generation.incrementAndGet(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); memoryPaused = !saved.success(); saveFailed = !saved.success(); metadataDimension = ""; availability.clear(); regionRevisions.clear(); summaries.clear(); summaryLoading.clear(); summaryMissing.clear(); dimensionBounds.clear(); dimensionLoading.clear(); dimensionMissing.clear(); recordedBounds.clear(); boundsLoading.clear(); boundsKnown.clear(); unloadedChunks.clear(); this.instance = instance; this.dimension = dimension; regions.entrySet().removeIf(e -> !e.getValue().dirty || e.getValue().sessionOnly); loading.clear(); failed.clear(); readOnly.clear(); dirtyChunks.clear(); loadedChunks.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; revision++; }
+        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); memoryPaused = !saved.success(); saveFailed = !saved.success(); metadataDimension = ""; availability.clear(); regionRevisions.clear(); summaries.clear(); summaryLoading.clear(); summaryMissing.clear(); dimensionBounds.clear(); dimensionLoading.clear(); dimensionMissing.clear(); recordedBounds.clear(); boundsLoading.clear(); boundsKnown.clear(); unloadedChunks.clear(); this.instance = instance; this.dimension = dimension; regions.entrySet().removeIf(e -> !e.getValue().dirty || e.getValue().sessionOnly); loading.clear(); failed.clear(); readOnly.clear(); dirtyChunks.clear(); loadedChunks.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; revision++; }
         synchronized (lock) { publishTerrain(); }
         releaseTextures(); readyTiles.clear();
         snapshotBuilder = null; synchronized (lock) { deferredChunks.clear(); chunkFailures.clear(); samplingChunks.clear(); tileRetryAt.clear(); } discoveryPending = !instance.isEmpty(); discoveryIndex = 0;
         message = !saved.success() ? translate("previous_save_failed") : instance.isEmpty() ? translate("identity_pending") : translate("active");
         return saved;
     }
-    public void setLayer(int layer) { if (layer < -1) throw new IllegalArgumentException("layer"); if (this.layer != layer) { this.layer = layer; synchronized (lock) { enqueueLoaded(); } } }
+    public void setLayer(int layer) { if (layer < -1) throw new IllegalArgumentException("layer"); if (this.layer != layer) { this.layer = layer; synchronized (lock) { retryChunkFaults(); } } }
     /** Player sampling layer, independent of the layer selected for browsing. */
-    public void setSampleLayer(int layer) { if (layer < -1) throw new IllegalArgumentException("layer"); if (sampleLayer != layer) { sampleLayer = layer; cancelSnapshot(); synchronized (lock) { enqueueLoaded(); } } }
+    public void setSampleLayer(int layer) { if (layer < -1) throw new IllegalArgumentException("layer"); if (sampleLayer != layer) { sampleLayer = layer; cancelSnapshot(); synchronized (lock) { retryChunkFaults(); } } }
     /** Radius in chunks. */
     public void setRecordingRadius(int radius) { if (radius < 0 || radius > 128) throw new IllegalArgumentException("radius"); if (recordingRadius != radius) { recordingRadius = radius; discoveryPending = true; discoveryIndex = 0; } }
-    private void enqueueLoaded() { for (long p : loadedChunks) { if (dirtyChunks.size() >= MAX_CHUNKS) { deferChunk(p, false); continue; } deferredChunks.remove(p); dirtyChunks.add(p); } }
+    private void enqueueLoaded() { for (long p : loadedChunks) { if (chunkFaults.contains(p)) continue; if (dirtyChunks.size() >= MAX_CHUNKS) { deferChunk(p, false); continue; } deferredChunks.remove(p); dirtyChunks.add(p); } }
+    private void retryChunkFaults() {
+        chunkFaults.clear();
+        enqueueLoaded();
+        for (long p : unloadedChunks.keySet()) enqueueChunk(p);
+    }
     private void deferChunk(long pos, boolean failure) {
         synchronized (lock) {
             if (!loadedChunks.contains(pos) && !unloadedChunks.containsKey(pos)) return;
@@ -205,12 +226,38 @@ public final class TerrainEngine implements AutoCloseable {
             deferredChunks.put(pos, failure ? System.nanoTime() + Math.min(4_000_000_000L, 250_000_000L << attempts) : 0L);
         }
     }
+    /** Layers a chunk sample writes; mirrors the layer set built in {@link #sample}. */
+    private Set<Integer> samplingLayers() {
+        Set<Integer> layers = new HashSet<>(); layers.add(-1);
+        if (sampleLayer >= 0) { if (sampleLayer > 0) layers.add(sampleLayer - 1); layers.add(sampleLayer); layers.add(sampleLayer + 1); }
+        if (layer >= 0) layers.add(layer);
+        return layers;
+    }
+    private boolean hasChunkLoadFault(long pos) {
+        Set<Integer> layers = samplingLayers();
+        for (Key k : loadFaults.keySet())
+            if (k.instance.equals(instance) && k.dimension.equals(dimension) && k.height == layerHeight && layers.contains(k.layer) && k.rx == Math.floorDiv((int)(pos >> 32), 32) && k.rz == Math.floorDiv((int)pos, 32)) return true;
+        return false;
+    }
+    private void refreshLoadFaults() {
+        long now = System.nanoTime();
+        if (loadFaults.isEmpty() || now - nextLoadFaultCheck < 0) return;
+        nextLoadFaultCheck = now + 1_000_000_000L;
+        boolean changed = loadFaults.entrySet().removeIf(e -> e.getValue().generation() != generation.get() || !e.getValue().version().equals(fileVersion(path(e.getKey()))));
+        if (changed) tileFaults.clear();
+    }
     private void promoteDeferred(int pcx, int pcz, int radius) {
         synchronized (lock) {
+            if (!deferredChunks.isEmpty()) refreshLoadFaults();
+            Set<Long> blockedRegions = new HashSet<>(); Set<Integer> layers = samplingLayers();
+            for (Key k : loadFaults.keySet())
+                if (k.instance.equals(instance) && k.dimension.equals(dimension) && k.height == layerHeight && layers.contains(k.layer)) blockedRegions.add(pack(k.rx, k.rz));
             long now = System.nanoTime();
             Iterator<Map.Entry<Long, Long>> it = deferredChunks.entrySet().iterator();
             while (it.hasNext() && dirtyChunks.size() < MAX_CHUNKS) {
                 var entry = it.next(); long p = entry.getKey();
+                if (chunkFaults.contains(p)) continue;
+                if (blockedRegions.contains(pack(Math.floorDiv((int)(p >> 32), 32), Math.floorDiv((int)p, 32)))) continue;
                 if (now - entry.getValue() < 0 || (!unloadedChunks.containsKey(p) && (Math.abs((long)(int)(p >> 32) - pcx) > radius || Math.abs((long)(int)p - pcz) > radius))) continue;
                 dirtyChunks.add(p); it.remove();
             }
@@ -238,7 +285,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (height < 1 || height > 256) throw new IllegalArgumentException("layer height");
         if (height == layerHeight) return new SaveResult(true, 0, "");
         cancelBackfill(); SaveResult saved = flushResult(); if (!saved.success()) return saved;
-        synchronized (lock) { generation.incrementAndGet(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); layerHeight = height; regions.clear(); availability.clear(); summaries.clear(); summaryLoading.clear(); summaryMissing.clear(); regionRevisions.clear(); loading.clear(); failed.clear(); readOnly.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; enqueueLoaded(); revision++; }
+        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); layerHeight = height; regions.clear(); availability.clear(); summaries.clear(); summaryLoading.clear(); summaryMissing.clear(); regionRevisions.clear(); loading.clear(); failed.clear(); readOnly.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; enqueueLoaded(); revision++; }
         synchronized (lock) { publishTerrain(); }
         releaseTextures(); readyTiles.clear(); cancelSnapshot();
         return saved;
@@ -260,7 +307,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (enabled == diskWrites) return;
         if (!enabled) flushResult();
         synchronized (lock) {
-            cancelSnapshot(); generation.incrementAndGet(); pendingTiles.clear(); tileRetryAt.clear(); loading.clear(); summaryLoading.clear(); boundsLoading.clear(); dimensionLoading.clear(); readyTiles.clear(); enqueueLoaded();
+            cancelSnapshot(); nextGeneration(); pendingTiles.clear(); tileRetryAt.clear(); loading.clear(); summaryLoading.clear(); boundsLoading.clear(); dimensionLoading.clear(); readyTiles.clear(); enqueueLoaded();
             diskWrites = enabled;
             if (enabled) {
                 regions.entrySet().removeIf(e -> e.getValue().sessionOnly);
@@ -281,27 +328,28 @@ public final class TerrainEngine implements AutoCloseable {
     }
     public void markDirty(int chunkX, int chunkZ) {
         if (!canRecord()) return;
-        synchronized (lock) { if (canRecord()) enqueueChunk(pack(chunkX, chunkZ)); }
+        synchronized (lock) { if (canRecord()) { long p = pack(chunkX, chunkZ); chunkFaults.remove(p); enqueueChunk(p); } }
     }
     public void onChunkLoaded(int chunkX, int chunkZ) {
         synchronized (lock) {
             long p = pack(chunkX, chunkZ);
+            chunkFaults.remove(p);
             unloadedChunks.remove(p);
             if (loadedChunks.size() < MAX_CHUNKS || loadedChunks.contains(p)) loadedChunks.add(p);
             if (canRecord()) enqueueChunk(p);
         }
     }
-    public void onChunkUnloaded(int chunkX, int chunkZ) { synchronized (lock) { long p = pack(chunkX, chunkZ); loadedChunks.remove(p); dirtyChunks.remove(p); unloadedChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); } }
+    public void onChunkUnloaded(int chunkX, int chunkZ) { synchronized (lock) { long p = pack(chunkX, chunkZ); loadedChunks.remove(p); dirtyChunks.remove(p); unloadedChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); chunkFaults.remove(p); } }
     public void onChunkUnloaded(LevelChunk chunk) {
         long p = pack(chunk.getPos().x, chunk.getPos().z);
         synchronized (lock) {
             loadedChunks.remove(p);
             if (canRecord() && (dirtyChunks.contains(p) || deferredChunks.containsKey(p) || samplingChunks.contains(p))) {
                 if (unloadedChunks.size() < MAX_UNLOADED || unloadedChunks.containsKey(p)) unloadedChunks.put(p, chunk);
-                else { dirtyChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); missedChunks++; message = translate("unloaded_queue_full"); }
+                else { dirtyChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); chunkFaults.remove(p); missedChunks++; message = translate("unloaded_queue_full"); }
             } else if (!canRecord()) {
-                dirtyChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); unloadedChunks.remove(p);
-            }
+                dirtyChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); unloadedChunks.remove(p); chunkFaults.remove(p);
+            } else { unloadedChunks.remove(p); chunkFaults.remove(p); }
         }
     }
 
@@ -384,15 +432,16 @@ public final class TerrainEngine implements AutoCloseable {
                     ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(b.cx, b.cz, b.minY, b.sections, b.lights, b.layer, b.browseLayer, b.height, b.reference, System.currentTimeMillis());
                     pendingSnapshots.incrementAndGet();
                     try { worker.execute(() -> {
-                        boolean complete = false;
+                        boolean complete = false, programFailure = false;
                         try { complete = sample(snapshot, inst, dim, gen, null).complete(); }
-                        catch (RuntimeException ex) { message = translate("chunk_sample_failed", ex.getMessage()); }
+                        catch (RuntimeException ex) { programFailure = true; LOG.error("Terrain chunk sampling failed at {}, {}", b.cx, b.cz, ex); message = translate("chunk_sample_failed", ex.getMessage()); }
                         finally {
                             synchronized (lock) {
                                 if (inst.equals(instance) && dim.equals(dimension) && !closed) {
                                     long pos = pack(b.cx, b.cz);
                                     samplingChunks.remove(pos);
                                     if (complete && gen == generation.get()) { chunkFailures.remove(pos); if (!dirtyChunks.contains(pos) && !deferredChunks.containsKey(pos)) unloadedChunks.remove(pos); }
+                                    else if (programFailure && gen == generation.get()) { if (!dirtyChunks.contains(pos) && (loadedChunks.contains(pos) || unloadedChunks.containsKey(pos))) { if (b.layer != sampleLayer || b.browseLayer != layer) enqueueChunk(pos); else if (!hasChunkLoadFault(pos)) chunkFaults.add(pos); else deferChunk(pos, true); } }
                                     else deferChunk(pos, true);
                                 }
                             }
@@ -400,7 +449,7 @@ public final class TerrainEngine implements AutoCloseable {
                         }
                     }); } catch (RejectedExecutionException ex) { pendingSnapshots.decrementAndGet(); throw ex; }
                 }
-                } catch (RuntimeException ex) { snapshotBuilder = null; synchronized (lock) { samplingChunks.remove(pack(b.cx, b.cz)); deferChunk(pack(b.cx, b.cz), true); } message = translate("chunk_sample_failed", ex.getMessage()); }
+                } catch (RuntimeException ex) { snapshotBuilder = null; LOG.error("Terrain chunk snapshot failed at {}, {}", b.cx, b.cz, ex); synchronized (lock) { long pos = pack(b.cx, b.cz); samplingChunks.remove(pos); if (!dirtyChunks.contains(pos) && (loadedChunks.contains(pos) || unloadedChunks.containsKey(pos))) { if (b.layer != sampleLayer || b.browseLayer != layer) enqueueChunk(pos); else chunkFaults.add(pos); } } message = translate("chunk_sample_failed", ex.getMessage()); }
             } while (System.nanoTime() < deadline);
         }
         if (System.currentTimeMillis() - lastSave >= 5000) { lastSave = System.currentTimeMillis(); scheduleSave(); }
@@ -565,8 +614,10 @@ public final class TerrainEngine implements AutoCloseable {
     /** Retry a failed read or write without replacing the original file. */
     public void retryRegion(String dim, int layer, int rx, int rz) {
         Key key = new Key(instance, dim, layer, layerHeight, rx, rz);
-        synchronized (lock) { touchTiles(key); }
-        synchronized (lock) { failed.remove(key); readOnly.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); availability.remove(key); saveFailed = false; memoryPaused = false; RegionData current = regions.get(key); if (current == null) requestLoad(key); else setAvailability(key, current.columns.isEmpty() ? Availability.EMPTY : Availability.DATA); }
+        synchronized (lock) { loadFaults.remove(key); tileFaults.clear(); retryChunkFaults(); touchTiles(key);
+            failed.remove(key); readOnly.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); availability.remove(key); saveFailed = false; memoryPaused = false;
+            RegionData current = regions.get(key); if (loading.contains(key)) pendingLoadRetries.add(key); else if (current == null) requestLoad(key); else setAvailability(key, current.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
+        }
         scheduleSave();
     }
     /** Quarantine an unreadable supported-format region before rebuilding it from loaded chunks. */
@@ -583,7 +634,11 @@ public final class TerrainEngine implements AutoCloseable {
                     if (current != null && current.dirty) throw new IOException(translate("region_unsaved"));
                     if (Files.exists(file) && !TerrainFiles.hasCurrentHeader(file)) throw new IOException(translate("unsupported_rebuild"));
                     if (Files.exists(file)) Files.move(file, file.resolveSibling(file.getFileName() + ".backup-" + UUID.randomUUID()), StandardCopyOption.ATOMIC_MOVE);
-                    regions.remove(key); failed.remove(key); availability.remove(key); summaries.remove(key); summaryMissing.remove(key); regionRevisions.merge(key, 1L, Long::sum); revision++; touchTiles(key); enqueueLoaded();
+                    regions.remove(key); failed.remove(key); loadFaults.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); pendingLoadRetries.remove(key); availability.remove(key); summaries.remove(key); summaryMissing.remove(key); regionRevisions.merge(key, 1L, Long::sum); revision++; touchTiles(key);
+                    if (key.dimension.equals(dimension)) {
+                        Set<Long> candidates = new HashSet<>(loadedChunks); candidates.addAll(unloadedChunks.keySet());
+                        for (long p : candidates) if (Math.floorDiv((int)(p >> 32), 32) == key.rx && Math.floorDiv((int)p, 32) == key.rz) { chunkFaults.remove(p); enqueueChunk(p); }
+                    }
                 }
             } catch (IOException ex) { throw new CompletionException(ex); }
         }, worker);
@@ -761,13 +816,15 @@ public final class TerrainEngine implements AutoCloseable {
                 for (ChunkPos pos : positions) {
                     if (result.isCancelled() || gen != generation.get() || !recording) throw new CancellationException();
                     try {
-                        var tag = level.getChunkSource().chunkMap.read(pos).get();
+                        var tag = awaitBackfill(level.getChunkSource().chunkMap.read(pos));
                         if (tag.isPresent()) {
-                            var upgraded = level.getChunkSource().chunkMap.upgradeChunkTag(tag.get().copy(), -1,
-                                    net.minecraft.server.level.ChunkMap.getChunkDataFixContextTag(level.dimension(), Optional.empty()));
-                            SerializableChunkData data = SerializableChunkData.parse(level, level.palettedContainerFactory(), upgraded);
+                            SerializableChunkData data = readBackfillChunk(pos, () -> {
+                                var upgraded = level.getChunkSource().chunkMap.upgradeChunkTag(tag.get().copy(), -1,
+                                        net.minecraft.server.level.ChunkMap.getChunkDataFixContextTag(level.dimension(), Optional.empty()));
+                                return parseBackfillChunk(level, level.palettedContainerFactory(), upgraded);
+                            });
                             if (data != null && data.chunkPos().equals(pos) && data.chunkStatus().isOrAfter(ChunkStatus.FULL)) {
-                                if (level.getSectionsCount() > 48) throw new IllegalArgumentException("too many sections");
+                                if (level.getSectionsCount() > 48) { backfillErrors++; message = translate("backfill_chunk_failed", pos.toString(), "too many sections"); backfillDone++; continue; }
                                 LevelChunkSection[] sections = new LevelChunkSection[level.getSectionsCount()];
                                 DataLayer[] lights = new DataLayer[sections.length];
                                 for (int i = 0; i < sections.length; i++) sections[i] = new LevelChunkSection(level.palettedContainerFactory());
@@ -779,21 +836,52 @@ public final class TerrainEngine implements AutoCloseable {
                                     }
                                 }
                                 ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(pos.x, pos.z, level.getMinY(), sections, lights, -1, -1, layerHeight, level.getMinY(), System.currentTimeMillis());
-                                SampleResult sampled = worker.submit(() -> sample(snapshot, inst, dim, gen, result)).get();
+                                SampleResult sampled;
+                                try { sampled = awaitBackfill(worker.submit(() -> sample(snapshot, inst, dim, gen, result))); }
+                                catch (IOException ex) { throw new CompletionException(ex); }
                                 if (sampled.changed()) backfillImported++;
                                 if (!sampled.complete()) backfillErrors++;
                             }
                         }
                     } catch (InterruptedException ex) { Thread.currentThread().interrupt(); throw new CancellationException(); }
-                    catch (Exception ex) { backfillErrors++; message = translate("backfill_chunk_failed", pos, ex.getMessage()); }
+                    catch (IOException ex) { backfillErrors++; message = translate("backfill_chunk_failed", pos.toString(), ex.getMessage()); }
                     backfillDone++;
                     if (backfillDone % 64 == 0) scheduleSave();
                 }
+                if (result.isCancelled() || gen != generation.get() || !recording) throw new CancellationException();
                 scheduleSave(); message = backfillErrors == 0 ? translate("backfill_complete") : translate("backfill_partial"); result.complete(null);
             } catch (CancellationException ex) { result.cancel(false); message = translate("backfill_cancelled"); }
-            catch (Exception ex) { message = translate("backfill_failed", ex.getMessage()); result.completeExceptionally(ex); }
+            catch (Throwable ex) { if (result.isCancelled()) { message = translate("backfill_cancelled"); } else { Throwable failure = ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex; LOG.error("Terrain backfill failed", failure); message = translate("backfill_failed", failure.getMessage()); result.completeExceptionally(failure); } }
         });
         return result;
+    }
+    private static final class InvalidChunkLight extends RuntimeException {
+        InvalidChunkLight(String message) { super(message); }
+    }
+    private SerializableChunkData readBackfillChunk(ChunkPos pos, java.util.function.Supplier<SerializableChunkData> read) {
+        try { return read.get(); }
+        catch (SerializableChunkData.ChunkReadException | InvalidChunkLight ex) {
+            LOG.warn("Backfill skipped unreadable chunk {}", pos, ex); backfillErrors++; message = translate("backfill_chunk_failed", pos.toString(), ex.getMessage()); return null;
+        }
+    }
+    private static SerializableChunkData parseBackfillChunk(net.minecraft.world.level.LevelHeightAccessor level, net.minecraft.world.level.chunk.PalettedContainerFactory factory, net.minecraft.nbt.CompoundTag tag) {
+        // DataLayer's constructor throws a generic IllegalArgumentException for corrupt light arrays.
+        // Check those arrays explicitly so unrelated IllegalArgumentExceptions still propagate.
+        for (net.minecraft.nbt.CompoundTag section : tag.getList("sections").stream().flatMap(net.minecraft.nbt.ListTag::compoundStream).toList()) {
+            for (String name : List.of("BlockLight", "SkyLight")) section.getByteArray(name).ifPresent(bytes -> {
+                if (bytes.length != DataLayer.SIZE) throw new InvalidChunkLight(name + " has " + bytes.length + " bytes");
+            });
+        }
+        return SerializableChunkData.parse(level, factory, tag);
+    }
+    private static <T> T awaitBackfill(Future<T> future) throws Exception {
+        try { return future.get(); }
+        catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof Exception failure) throw failure;
+            if (cause instanceof Error failure) throw failure;
+            throw ex;
+        }
     }
     public BackfillProgress backfillProgress() { CompletableFuture<Void> f = backfill; return new BackfillProgress(f != null && !f.isDone(), backfillDone, backfillTotal, backfillImported, backfillErrors); }
     public void cancelBackfill() { CompletableFuture<Void> f = backfill; if (f != null) f.cancel(false); }
@@ -818,18 +906,34 @@ public final class TerrainEngine implements AutoCloseable {
     private void requestLoad(Key k) {
         AvailabilityStamp known = availability.get(k);
         if (known != null && (known.state() == Availability.EMPTY || known.state() == Availability.READONLY)) return;
+        LoadFault fault = loadFaults.get(k);
+        if (fault != null) { refreshLoadFaults(); fault = loadFaults.get(k); }
+        if (fault != null && fault.generation() == generation.get()) return;
         if (System.nanoTime() < loadRetryAt.getOrDefault(k, 0L)) return;
-        if (loading.size() < MAX_REGION_REQUESTS && loading.add(k)) { if(known != null && (known.state()==Availability.FAILED || known.state()==Availability.BUDGET)) { failed.remove(k); setAvailability(k,Availability.LOADING); } long gen = generation.get(); worker.execute(() -> { if (gen == generation.get()) loadNow(k, gen); synchronized (lock) { if (gen == generation.get()) loading.remove(k); evictRegions(); } }); }
+        if (loading.size() < MAX_REGION_REQUESTS && loading.add(k)) { if(known != null && (known.state()==Availability.FAILED || known.state()==Availability.BUDGET)) { failed.remove(k); setAvailability(k,Availability.LOADING); } long gen = generation.get(); worker.execute(() -> { try { if (gen == generation.get()) loadNow(k, gen); } catch (RuntimeException ex) { /* loadNow records the failure */ } finally { synchronized (lock) {
+            if (gen == generation.get()) {
+                loading.remove(k);
+                if (pendingLoadRetries.remove(k) && active(k, gen) && !regions.containsKey(k)) {
+                    loadFaults.remove(k); failed.remove(k); readOnly.remove(k); loadRetryAt.remove(k); loadFailures.remove(k); availability.remove(k); requestLoad(k);
+                }
+            }
+            evictRegions();
+        } } }); }
     }
     private boolean active(Key k, long gen) { return gen == generation.get() && k.instance.equals(instance) && k.height == layerHeight && !closed; }
     private RegionData loadNow(Key k, long gen) {
+        Path file = path(k); FileVersion version = fileVersion(file);
         synchronized (lock) {
             if (!active(k, gen)) return null;
+            LoadFault fault = loadFaults.get(k);
+            if (fault != null && fault.generation() == gen && fault.version().equals(version)) return null;
+            if (fault != null) tileFaults.clear();
+            loadFaults.remove(k);
             RegionData cached = regions.get(k); if (cached != null) return cached;
             if (readOnly.contains(k) || System.nanoTime() - loadRetryAt.getOrDefault(k, 0L) < 0) return null;
             if (failed.contains(k)) { if (saveFailed) return null; failed.remove(k); }
         }
-        RegionData r = new RegionData(); Path file = path(k);
+        RegionData r = new RegionData();
         Object loadAccount = new Object();
         try {
         if (Files.exists(file)) {
@@ -851,7 +955,7 @@ public final class TerrainEngine implements AutoCloseable {
                     case OK -> { }
                 }
             } catch (TerrainFiles.BudgetExceeded ex) { synchronized (lock) { if(active(k, gen)) { deferLoad(k,Availability.BUDGET); message=translate("memory_full"); } } return null;
-            } catch (IOException | RuntimeException ex) { synchronized (lock) { publishTerrain(); if (active(k, gen)) { failed.add(k); deferLoad(k, Availability.FAILED); message = translate("region_read_failed", file.getFileName().toString(), ex.getMessage()); } } return null; }
+            } catch (IOException ex) { synchronized (lock) { publishTerrain(); if (active(k, gen)) { failed.add(k); deferLoad(k, Availability.FAILED); message = translate("region_read_failed", file.getFileName().toString(), ex.getMessage()); } } return null; }
         }
         Summary loadedSummary = null;
         try { loadedSummary = readSummary(k); } catch (IOException ex) { message = translate("summary_read_failed", ex.getMessage()); }
@@ -871,6 +975,10 @@ public final class TerrainEngine implements AutoCloseable {
             if (loadedSummary == null && diskWrites && Files.exists(file)) try { writeSummary(k, s); } catch (IOException ex) { message = translate("summary_save_failed", ex.getMessage()); }
         }
         return r;
+        } catch (RuntimeException ex) {
+            LOG.error("Terrain region load failed for {}", file, ex);
+            synchronized (lock) { if (regions.get(k) == r) regions.remove(k); publishTerrain(); if (active(k, gen)) { loadFaults.put(k, new LoadFault(gen, version)); nextLoadFaultCheck = 0; failed.add(k); setAvailability(k, Availability.FAILED); message = translate("region_read_failed", file.getFileName().toString(), ex.getMessage()); } }
+            throw ex;
         } finally { moe.liar.yangworldmap.client.render.CpuBudget.release(loadAccount); }
     }
     private boolean reserveLoadMemory(Object account, long bytes) {
@@ -1039,8 +1147,25 @@ public final class TerrainEngine implements AutoCloseable {
         // Preserve unsupported files and render the valid area without this neighbour.
         synchronized (lock) { return active(key, gen) && readOnly.contains(key); }
     }
+    private boolean tileBlockedByLoadFault(TileKey tile) {
+        int size = TILE << tile.lod, startX = tile.x * size, startZ = tile.z * size;
+        int minRx = Math.floorDiv(startX, REGION), maxRx = Math.floorDiv(startX + size - 1, REGION);
+        int minRz = Math.floorDiv(startZ, REGION), maxRz = Math.floorDiv(startZ + size - 1, REGION);
+        for (Key k : loadFaults.keySet()) {
+            boolean neighbours = tile.request.shading() || tile.request.contours();
+            boolean insideX = k.rx >= minRx && k.rx <= maxRx, insideZ = k.rz >= minRz && k.rz <= maxRz;
+            if (k.instance.equals(instance) && k.dimension.equals(tile.dimension) && k.layer == tile.layer && k.height == layerHeight
+                    && ((insideX && insideZ) || (neighbours && ((insideX && k.rz == minRz - 1) || (insideZ && k.rx == minRx - 1))))) return true;
+        }
+        return false;
+    }
     private void requestTile(TileKey key, long rev) {
         synchronized (lock) {
+            refreshLoadFaults();
+            TileFault fault = tileFaults.get(key);
+            if (fault != null && fault.generation() == generation.get() && fault.revision() == rev) return;
+            tileFaults.remove(key);
+            if (tileBlockedByLoadFault(key)) return;
             if (System.nanoTime() - tileRetryAt.getOrDefault(key, 0L) < 0 || pendingTiles.size() + readyTiles.size() >= 2 || !pendingTiles.add(key)) return;
             tileRetryAt.remove(key);
         }
@@ -1088,7 +1213,10 @@ public final class TerrainEngine implements AutoCloseable {
                     }
                     evictRegions();
                 }
-            } catch (RuntimeException ex) { if (gen == generation.get()) deferTile(key); }
+            } catch (RuntimeException ex) {
+                LOG.error("Terrain tile build failed for {}", key, ex);
+                synchronized (lock) { if (gen == generation.get()) { tileFaults.put(key, new TileFault(gen, rev)); message = translate("tile_build_failed", key.dimension(), key.x(), key.z(), ex.getMessage()); } }
+            }
             finally { synchronized (lock) { if (gen == generation.get()) pendingTiles.remove(key); } }
         });
     }
@@ -1162,7 +1290,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (!flushResult().success()) return;
         boolean current = instanceId.equals(instance);
         if (current) {
-            synchronized (lock) { generation.incrementAndGet(); regions.clear(); availability.clear(); summaries.clear(); summaryMissing.clear(); summaryLoading.clear(); regionRevisions.clear(); unloadedChunks.clear(); deferredChunks.clear(); chunkFailures.clear(); tileRetryAt.clear(); failed.clear(); readOnly.clear(); loading.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; dirtyChunks.clear(); enqueueLoaded(); revision++; }
+            synchronized (lock) { nextGeneration(); regions.clear(); availability.clear(); summaries.clear(); summaryMissing.clear(); summaryLoading.clear(); regionRevisions.clear(); unloadedChunks.clear(); deferredChunks.clear(); chunkFailures.clear(); tileRetryAt.clear(); failed.clear(); readOnly.clear(); loading.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; dirtyChunks.clear(); enqueueLoaded(); revision++; }
             synchronized (lock) { publishTerrain(); }
             releaseTextures(); readyTiles.clear(); snapshotBuilder = null;
         }
@@ -1246,7 +1374,7 @@ public final class TerrainEngine implements AutoCloseable {
     public SaveResult closeResult() {
         if (closed) return new SaveResult(true, 0, "");
         cancelBackfill(); SaveResult saved = flushResult(); if (!saved.success()) return saved;
-        synchronized (lock) { closed = true; regionLeases.clear(); generation.incrementAndGet(); }
+        synchronized (lock) { closed = true; regionLeases.clear(); nextGeneration(); }
         backfillWorker.shutdownNow(); worker.shutdownNow(); releaseTextures(); readyTiles.clear(); moe.liar.yangworldmap.client.render.CpuBudget.release(terrainAccount);
         return saved;
     }

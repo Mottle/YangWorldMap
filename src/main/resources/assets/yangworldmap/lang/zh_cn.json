@@ -493,6 +493,7 @@
   "yangworldmap.group.deaths": "死亡",
   "yangworldmap.group.temporary": "临时",
   "yangworldmap.group.archived_deaths": "死亡归档",
+  "yangworldmap.terrain.tile_build_failed": "%1$s 中的地图瓦片 %2$s, %3$s 生成失败：%4$s",
   "yangworldmap.terrain.status_budget_pending": " | CPU 预算待收缩：已用 %s 字节，目标 %s 字节，实际上限 %s 字节",
   "yangworldmap.setting.waypoint.nameAngleDegrees": "准星显示名称的夹角（度）",
   "yangworldmap.setting.waypoint.maxWorldMarkers": "世界内标记数量上限",

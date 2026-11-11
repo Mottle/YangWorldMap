@@ -13,10 +13,71 @@ final class TerrainVerification {
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
     private static Object field(Object target,String name)throws Exception{var f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);}
     private static java.lang.reflect.Method method(Class<?> type,String name,Class<?>... args)throws Exception{var m=type.getDeclaredMethod(name,args);m.setAccessible(true);return m;}
-    private static Object construct(Class<?> type,Object... args)throws Exception{var c=type.getDeclaredConstructors()[0];c.setAccessible(true);return c.newInstance(args);}
+    private static Object construct(Class<?> type,Object... args)throws Exception{var types=Arrays.stream(type.getRecordComponents()).map(java.lang.reflect.RecordComponent::getType).toArray(Class<?>[]::new);var c=type.getDeclaredConstructor(types);c.setAccessible(true);return c.newInstance(args);}
     private static boolean result(Object result,String name)throws Exception{return (boolean)method(result.getClass(),name).invoke(result);}
     @SuppressWarnings("unchecked")
+    private static void recoveryBoundaries(Path root,Path fixture)throws Exception {
+        String instance="recovery-instance", dim="test:recovery";
+        Path dir=root.resolve("terrain").resolve(hash(instance)).resolve(hash(dim)).resolve("surface");
+        Files.createDirectories(dir); Files.copy(fixture,dir.resolve("-1_0.ywm"));
+        TerrainEngine engine=new TerrainEngine(root);
+        try {
+            check(engine.activateResult(instance,dim).success(),"Activate recovery fixture");
+            var worker=(java.util.concurrent.ExecutorService)field(engine,"worker");
+            var entered=new java.util.concurrent.CountDownLatch(1); var release=new java.util.concurrent.CountDownLatch(1);
+            worker.submit(()->{entered.countDown();try{release.await();}catch(InterruptedException ex){Thread.currentThread().interrupt();}});
+            check(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"Hold region worker");
+            var revisions=TerrainEngine.class.getDeclaredField("regionRevisions"); revisions.setAccessible(true);
+            Object original=revisions.get(engine); var retried=new java.util.concurrent.CountDownLatch(1);
+            var attempts=new java.util.concurrent.atomic.AtomicInteger();
+            revisions.set(engine,new LinkedHashMap<Object,Long>() {
+                @Override public Long put(Object key,Long value) { if(attempts.incrementAndGet()==1) throw new IllegalStateException("old attempt"); retried.countDown(); return super.put(key,value); }
+            });
+            try {
+                engine.column(dim,-1,-1,0); engine.retryRegion(dim,-1,-1,0); engine.retryRegion(dim,-1,-1,0);
+                release.countDown();
+                check(retried.await(5,java.util.concurrent.TimeUnit.SECONDS),"Retry after an in-flight failure actually loads again");
+                worker.submit(()->{}).get();
+                check(attempts.get()==2&&((Map<?,?>)field(engine,"loadFaults")).isEmpty(),"Concurrent retries coalesce and stale failure does not block the follow-up");
+            } finally { release.countDown(); worker.submit(()->{}).get(); revisions.set(engine,original); }
+
+            engine.setDiskWrites(false);
+            var generationEntered=new java.util.concurrent.CountDownLatch(1); var generationRelease=new java.util.concurrent.CountDownLatch(1);
+            worker.submit(()->{generationEntered.countDown();try{generationRelease.await();}catch(InterruptedException ex){Thread.currentThread().interrupt();}});
+            check(generationEntered.await(5,java.util.concurrent.TimeUnit.SECONDS),"Hold old-generation load");
+            try {
+                engine.column(dim,-1,512,0); engine.retryRegion(dim,-1,1,0);
+                check(!((Set<?>)field(engine,"pendingLoadRetries")).isEmpty(),"Old generation has a pending retry");
+                engine.setDiskWrites(true);
+                check(((Set<?>)field(engine,"pendingLoadRetries")).isEmpty(),"Generation change discards pending retries");
+            } finally {generationRelease.countDown();}
+            worker.submit(()->{}).get();
+            check(((Set<?>)field(engine,"loading")).isEmpty(),"Old worker does not reschedule into the new generation");
+
+            ((Map<?,?>)field(engine,"regions")).clear();
+            engine.onChunkLoaded(-1,0); engine.onChunkLoaded(32,0);
+            long loaded=(-1L<<32), retained=(-2L<<32), other=(32L<<32);
+            Set<Long> dirty=(Set<Long>)field(engine,"dirtyChunks"); dirty.clear();
+            Set<Long> faults=(Set<Long>)field(engine,"chunkFaults"); faults.addAll(List.of(loaded,retained,other));
+            ((Map<Long,Object>)field(engine,"unloadedChunks")).put(retained,null);
+            Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
+            Object key=construct(keyType,instance,dim,-1,16,-1,0);
+            Class<?> faultType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$LoadFault");
+            long generation=((java.util.concurrent.atomic.AtomicLong)field(engine,"generation")).get();
+            Object version=method(TerrainEngine.class,"fileVersion",Path.class).invoke(null,dir.resolve("-1_0.ywm"));
+            ((Map<Object,Object>)field(engine,"loadFaults")).put(key,construct(faultType,generation,version));
+            engine.rebuildRegion(dim,-1,-1,0).get();
+            check(!Files.exists(dir.resolve("-1_0.ywm")),"Rebuild quarantines the actual region file");
+            try(var backups=Files.list(dir)){check(backups.anyMatch(p->p.getFileName().toString().startsWith("-1_0.ywm.backup-")),"Rebuild preserves the original file");}
+            check(!faults.contains(loaded)&&!faults.contains(retained)&&faults.contains(other),"Rebuild clears only target chunk faults");
+            check(dirty.contains(loaded)&&dirty.contains(retained)&&!dirty.contains(other),"Rebuild requeues target loaded and retained chunks only");
+            check(!((Map<?,?>)field(engine,"loadFaults")).containsKey(key),"Rebuild removes target load fault");
+
+        } finally {engine.close();}
+    }
+    @SuppressWarnings("unchecked")
     private static void retryChecks(Path root,Path fixture)throws Exception{
+        recoveryBoundaries(root,fixture);
         String dimension="test:retry", instance="retry-instance";
         Path dir=root.resolve("terrain").resolve(hash(instance)).resolve(hash(dimension)).resolve("surface");
         Files.createDirectories(dir);Files.copy(fixture,dir.resolve("-1_0.ywm"));
@@ -36,6 +97,23 @@ final class TerrainVerification {
             check(!dirty.contains(p)&&dirty.contains(1L<<32),"A backed-off failure does not block another nearby chunk");
             ((Map<Long,Long>)field(engine,"deferredChunks")).put(p,0L);promote.invoke(engine,10,0,1);
             check(dirty.contains(p),"Failed chunk returns to the queue after backoff");
+
+            Set<Long> chunkFaults=(Set<Long>)field(engine,"chunkFaults");
+            Map<Long,Object> retained=(Map<Long,Object>)field(engine,"unloadedChunks");
+            long retainedPos=25L<<32;
+            retained.put(retainedPos,null);chunkFaults.add(retainedPos);
+            engine.retryRegion(dimension,-1,0,0);
+            check(!chunkFaults.contains(retainedPos)&&dirty.contains(retainedPos),"Explicit retry requeues a retained unloaded chunk after a program fault");
+            dirty.remove(retainedPos);chunkFaults.add(retainedPos);
+            engine.setLayer(0);
+            check(!chunkFaults.contains(retainedPos)&&dirty.contains(retainedPos),"Browse layer change retries retained failed chunks");
+            dirty.remove(retainedPos);chunkFaults.add(retainedPos);
+            engine.setSampleLayer(0);
+            check(!chunkFaults.contains(retainedPos)&&dirty.contains(retainedPos),"Sample layer change retries retained failed chunks");
+            chunkFaults.add(retainedPos);
+            engine.onChunkUnloaded(25,0);
+            check(!chunkFaults.contains(retainedPos)&&!retained.containsKey(retainedPos)&&!dirty.contains(retainedPos),"Discarding an unloaded chunk clears its fault and queue state");
+            engine.setLayer(-1);engine.setSampleLayer(-1);
 
             long free=moe.liar.yangworldmap.client.render.CpuBudget.limitBytes()-moe.liar.yangworldmap.client.render.CpuBudget.usedBytes();
             check(free>8192&&moe.liar.yangworldmap.client.render.CpuBudget.reserve(pressure,free-1024,null),"Create load budget pressure");
@@ -102,6 +180,17 @@ final class TerrainVerification {
             request.invoke(tiles,key,0L);worker.submit(()->{}).get();
             check(!((Queue<?>)field(tiles,"readyTiles")).isEmpty(),"Tile is rebuilt after its region becomes available");
             ((Queue<?>)field(tiles,"readyTiles")).clear();
+            Object broken=construct(tileKey,dimension,-1,0,-1,0,null);
+            request.invoke(tiles,broken,7L);worker.submit(()->{}).get();
+            long brokenCount=tiles.tileStats().requested();
+            check(((Map<?,?>)field(tiles,"tileFaults")).containsKey(broken),"Unexpected tile exception is recorded");
+            request.invoke(tiles,broken,7L);worker.submit(()->{}).get();
+            check(tiles.tileStats().requested()==brokenCount,"Unchanged failed tile is not repeatedly scheduled");
+            request.invoke(tiles,broken,8L);worker.submit(()->{}).get();
+            check(tiles.tileStats().requested()==brokenCount+1,"Changed tile content permits another attempt");
+            tiles.retryRegion(dimension,-1,-1,0);worker.submit(()->{}).get();
+            request.invoke(tiles,broken,8L);worker.submit(()->{}).get();
+            check(tiles.tileStats().requested()==brokenCount+2,"Explicit retry permits another tile attempt");
             long touches=tiles.tileStats().regionTouches();
             ((Map<?,?>)field(tiles,"regions")).clear();method(TerrainEngine.class,"publishTerrain").invoke(tiles);
             request.invoke(tiles,key,0L);worker.submit(()->{}).get();
@@ -121,8 +210,59 @@ final class TerrainVerification {
             check(Files.exists(north)&&tiles.regionState(dimension,-1,-1,-1)==TerrainEngine.RegionState.READONLY,"Unsupported neighbouring file is preserved as read-only");
             check(!((Queue<?>)field(tiles,"readyTiles")).isEmpty(),"Valid tile remains renderable without an unsupported shading neighbour");
         }finally{moe.liar.yangworldmap.client.render.CpuBudget.release(tilePressure);tiles.close();}
+
+        TerrainEngine faults=new TerrainEngine(root);
+        try{
+            check(faults.activateResult(instance,dimension).success(),"Activate load fault fixture");
+            Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
+            Object regionKey=construct(keyType,instance,dimension,-1,16,-1,0);
+            Class<?> tileType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
+            Class<?> faultType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$LoadFault");
+            Object tile=construct(tileType,dimension,-1,0,0,0,new TerrainEngine.ViewRequest("vanilla","color",true,false,false));
+            Object plainTile=construct(tileType,dimension,-1,0,0,0,new TerrainEngine.ViewRequest("vanilla","color",false,false,false));
+            var blocked=method(TerrainEngine.class,"tileBlockedByLoadFault",tileType);
+            Map<Object,Object> loadFaults=(Map<Object,Object>)field(faults,"loadFaults");
+            Object fileVersion=method(TerrainEngine.class,"fileVersion",Path.class).invoke(null,dir.resolve("missing.ywm"));
+            long currentGeneration=((java.util.concurrent.atomic.AtomicLong)field(faults,"generation")).get();
+            Object fault=construct(faultType,currentGeneration,fileVersion);
+            Object corner=construct(keyType,instance,dimension,-1,16,-1,-1);
+            Object north=construct(keyType,instance,dimension,-1,16,0,-1);
+            Object west=construct(keyType,instance,dimension,-1,16,-1,0);
+            loadFaults.put(corner,fault);
+            check(!(boolean)blocked.invoke(faults,tile),"Northwest corner is not a tile shading dependency");
+            loadFaults.clear();loadFaults.put(north,fault);
+            check((boolean)blocked.invoke(faults,tile)&&!(boolean)blocked.invoke(faults,plainTile),"North dependency blocks only shaded tiles");
+            loadFaults.clear();loadFaults.put(west,fault);
+            check((boolean)blocked.invoke(faults,tile),"West dependency blocks shaded tiles");
+            loadFaults.clear();loadFaults.put(construct(keyType,instance,dimension,-1,16,0,0),fault);
+            check((boolean)blocked.invoke(faults,plainTile),"A tile's own region blocks all views");
+            loadFaults.clear();
+            var load=method(TerrainEngine.class,"loadNow",keyType,long.class);
+            long generation=((java.util.concurrent.atomic.AtomicLong)field(faults,"generation")).get();
+            var revisions=TerrainEngine.class.getDeclaredField("regionRevisions");revisions.setAccessible(true);
+            Object original=revisions.get(faults);
+            RuntimeException injected=new IllegalStateException("injected load failure",new IOException("underlying failure"));
+            revisions.set(faults,new LinkedHashMap<Object,Long>(){ @Override public Long put(Object key,Long value){throw injected;} });
+            try{
+                try{load.invoke(faults,regionKey,generation);throw new AssertionError("Injected load must fail");}
+                catch(java.lang.reflect.InvocationTargetException ex){check(ex.getCause()==injected,"Load propagates the original runtime failure");}
+                check(load.invoke(faults,regionKey,generation)==null,"Unchanged failed region does not load again");
+                check(!((Map<?,?>)field(faults,"regions")).containsKey(regionKey),"Failed load does not publish a partial region");
+            }finally{revisions.set(faults,original);}
+            Path region=dir.resolve("-1_0.ywm");
+            Files.setLastModifiedTime(region,java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(region).toMillis()+5000));
+            check(load.invoke(faults,regionKey,generation)!=null,"Changed region file permits another load");
+        }finally{faults.close();}
     }
     static void run()throws Exception{
+        var await=method(TerrainEngine.class,"awaitBackfill",java.util.concurrent.Future.class);
+        RuntimeException cause=new IllegalStateException("injected worker failure",new IOException("root cause"));
+        var failed=new java.util.concurrent.CompletableFuture<Object>();failed.completeExceptionally(cause);
+        try{await.invoke(null,failed);throw new AssertionError("Backfill worker failure must propagate");}
+        catch(java.lang.reflect.InvocationTargetException ex){check(ex.getCause()==cause&&ex.getCause().getCause()==cause.getCause(),"Backfill unwraps the original execution failure and its cause");}
+        var cancelled=new java.util.concurrent.CompletableFuture<Object>();cancelled.cancel(false);
+        try{await.invoke(null,cancelled);throw new AssertionError("Backfill cancellation must propagate");}
+        catch(java.lang.reflect.InvocationTargetException ex){check(ex.getCause() instanceof java.util.concurrent.CancellationException,"Backfill preserves cancellation");}
         for(int radius:new int[]{0,1,5,32}){
             int[] order=TerrainEngine.spiralOrder(radius);int diameter=2*radius+1;long previous=-1;
             check(order.length==diameter*diameter&&java.util.Arrays.stream(order).distinct().count()==order.length,"Discovery visits every chunk exactly once at radius "+radius);

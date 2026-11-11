@@ -493,6 +493,7 @@
   "yangworldmap.group.deaths": "Deaths",
   "yangworldmap.group.temporary": "Temporary",
   "yangworldmap.group.archived_deaths": "Archived deaths",
+  "yangworldmap.terrain.tile_build_failed": "Map tile %2$s, %3$s in %1$s could not be built: %4$s",
   "yangworldmap.terrain.status_budget_pending": " | CPU budget shrink pending: used %s bytes, requested %s bytes, effective %s bytes",
   "yangworldmap.setting.waypoint.nameAngleDegrees": "Aim angle for waypoint names (degrees)",
   "yangworldmap.setting.waypoint.maxWorldMarkers": "Maximum world markers",
