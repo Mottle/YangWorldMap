@@ -217,6 +217,19 @@ public final class WorldSmoke {
                 case "map-flat" -> {
                     if (++frames < 40) return;
                     if(Boolean.getBoolean("yangworldmap.fullscreenSmoke"))assertFullscreen(mc);
+                    if (!(mc.screen instanceof WindowHostScreen host)) throw new IllegalStateException("Map host missing");
+                    moe.liar.yangworldmap.client.ui.MapUiSmoke.interactions(host);
+                    results.add("map gestures, menu context, empty isometric zoom, search highlight after selecting the second row, edit and navigation verified");
+                    moe.liar.yangworldmap.client.ui.WaypointMutationSmoke.run();
+                    results.add("waypoint confirmations retain instance ownership; pending shared edits remain detached until accepted");
+                    TerrainRecoverySmoke.run();
+                    results.add("backfill skips known corrupt data and propagates cancellation and program errors");
+                    RouteNavigationSmoke.run();
+                    results.add("shared waypoint edit advances only the explicitly active route; ordinary waypoint navigation does not advance routes");
+                    next("map-flat-restored");
+                }
+                case "map-flat-restored" -> {
+                    if (++frames < 10) return;
                     capture(mc, "world-map-flat.png", "map-reopen-close");
                 }
                 case "map-reopen-close" -> {

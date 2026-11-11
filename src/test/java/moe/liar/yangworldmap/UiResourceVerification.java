@@ -18,25 +18,7 @@ public final class UiResourceVerification {
         try(var paths=Files.walk(directory)){return paths.filter(Files::isRegularFile).filter(p->p.toString().endsWith(suffix)).sorted().toList();}
     }
     public static void main(String[] args) throws Exception {
-        Path settingsRoot=Files.createTempDirectory("ywm-settings-range-");
-        try {
-            Files.writeString(settingsRoot.resolve("settings.json"),"{\"version\":1,\"global\":{\"performance.cacheSizeMb\":0,\"terrain.recordingRadius\":4096,\"minimap.opacity\":0.5},\"worlds\":{\"test\":{\"performance.cacheSizeMb\":65536}}}");
-            var settings=new moe.liar.yangworldmap.config.MapSettings(settingsRoot);
-            if(settings.integer("performance.cacheSizeMb",null,null)!=64 || settings.integer("performance.cacheSizeMb","test",null)!=256
-                    || settings.integer("terrain.recordingRadius",null,null)!=128 || settings.decimal("minimap.opacity",null,null)!=0.5)
-                throw new AssertionError("Legacy recorder ranges migrate without resetting unrelated settings");
-            if(!Files.exists(settingsRoot.resolve("settings.json")))throw new AssertionError("Previously valid settings must not be quarantined as corrupt");
-        } finally { try(var files=Files.walk(settingsRoot)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);} }
-        if(!moe.liar.yangworldmap.network.Network.negotiate("{\"protocol\":1,\"capabilities\":[\"policy\"]}").isEmpty())throw new AssertionError("Policy cannot operate without identity context");
-        if(!moe.liar.yangworldmap.network.Network.negotiate("{\"protocol\":1,\"capabilities\":[\"identity\",\"policy\"]}").contains("policy"))throw new AssertionError("Compatible policy and identity must be negotiated");
-        if(moe.liar.yangworldmap.network.Network.negotiate("{\"protocol\":999,\"capabilities\":[\"identity\"]}")!=null)throw new AssertionError("Incompatible protocol must not negotiate features");
-        if(moe.liar.yangworldmap.network.Network.negotiate("1").contains("public_points_page"))throw new AssertionError("Legacy hello must not claim paging support");
-        if(!moe.liar.yangworldmap.network.Network.negotiate("{\"protocol\":1,\"capabilities\":[\"identity\",\"public_points_page\",\"claims_page\"]}").containsAll(java.util.Set.of("public_points_page","claims_page")))throw new AssertionError("Paged map layers must be explicitly negotiated");
         Path root=Path.of("src/main/resources/assets/yangworldmap/fallacy/ui");
-        try(var sources=Files.list(Path.of("src/main/java/moe/liar/yangworldmap/mixin"))) {
-            for(Path source:sources.filter(p->p.toString().endsWith(".java")).toList())
-                if(!Files.readString(source).contains("@Mixin("))throw new AssertionError("Ordinary classes must not reside in the Mixin-owned package: "+source);
-        }
         Widgets.registerBuiltins();
         for(Path p:files(root.resolve("themes"),".json")) UiThemes.register(UiThemeDefinition.fromJson(JsonParser.parseString(Files.readString(p)).getAsJsonObject()));
         for(Path p:files(root.resolve("styles"),".fss")) {
@@ -46,27 +28,25 @@ public final class UiResourceVerification {
         }
         MapUi.register(new RegisterUiEvent());
         Path defaults=Path.of("build/ui-defaults");Files.createDirectories(defaults);
-        for(var entry:UiDocuments.defaults().entrySet())if(entry.getKey().startsWith("yangworldmap:"))
-            Files.writeString(defaults.resolve(entry.getKey().split(":",2)[1]+".json"),UiDocumentCodec.encode(entry.getValue()));
         Set<String> seen=new HashSet<>();
         for(Path p:files(root.resolve("layouts"),".json")) {
             var document=UiDocumentCodec.decode(Files.readString(p),p.toString());
             var schema=UiDocuments.schema(document.id());
             if(schema==null)throw new IllegalStateException("Missing schema: "+document.id());
-            UiDocuments.prepare(document,schema);seen.add(document.id());
+            document=UiDocuments.prepare(document,schema);seen.add(document.id());
             if(UiDocuments.preview(document.id())==null)throw new IllegalStateException("Missing preview: "+document.id());
             var preview=UiDocuments.preview(document.id()).get();
-            preview.validate(document);
+            preview.validateImplementations(document);
             if(document.id().equals("yangworldmap:settings")) {
                 var properties=preview.service(dev.fallacy.lib.ui.widget.InspectorProperties.class);
                 if(properties==null||properties.properties("yangworldmap:settings_values")==null)throw new AssertionError("Settings preview must provide renderable property metadata, including unbounded values");
             }
-            if(document.id().equals("yangworldmap:world_map")) for(int width:List.of(320,600,1920)) for(boolean sidebar:List.of(true,false)) {
-                var projected=document.withRoot(projectSidebarVisibility(document.root(),sidebar));
-                UiDocuments.prepare(projected,schema);
-                UiDocuments.preview(document.id()).get().validate(projected);
+            if(document.id().equals("yangworldmap:world_map")) for(int width:List.of(320,427,600,854,1920)) for(boolean sidebar:List.of(true,false)) for(boolean iso:List.of(true,false)) for(boolean layers:List.of(true,false)) {
+                var projected=document.withRoot(projectMapVisibility(document.root(),sidebar,iso,layers));
+                projected=UiDocuments.prepare(projected,schema);
+                preview.validateImplementations(projected);
                 if(!projected.viewportSized()||!projected.window().fillHost()||projected.window().draggable()||projected.window().resizable()||projected.window().chrome()!=dev.fallacy.lib.ui.api.WindowOptions.Chrome.NONE)throw new AssertionError("World map must be a frameless, non-floating full-host viewport");
-                int height=width==320?240:width==600?400:1080;
+                int height=width<=427?240:width==600?400:1080;
                 var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(projected.root(),width,height,
                         type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
                 var canvas=findCanvas(layout,0,0);
@@ -75,6 +55,43 @@ public final class UiResourceVerification {
                 if(panel==null||!Boolean.valueOf(sidebar).equals(panel.node().props().get("visible")))throw new AssertionError("Sidebar visibility must actually be projected into each test case");
                 int expected=Math.max(120,Math.min(220,(int)Math.round(width*.32)));
                 if(Math.abs(panel.grid().columnSpan()-expected)>1)throw new AssertionError("Sidebar width must follow the viewport and clamp at 120–220: "+panel.grid());
+                var left=findAbsolute(layout,"top_left",0,0);
+                var right=findAbsolute(layout,"top_right",0,0);
+                var search=findAbsolute(layout,"search",0,0);
+                var dimension=findAbsolute(layout,"dimension_input",0,0);
+                var toolbar=findAbsolute(layout,"toolbar",0,0);
+                if(dimension.columnSpan()<48 || dimension.columnSpan()>80 || search.columnSpan()<50 || search.columnSpan()>150
+                        || search.column()<left.column() || search.column()+search.columnSpan()>left.column()+left.columnSpan())
+                    throw new AssertionError("Toolbar must retain a compact dimension selector and a complete search field: "+width+" "+left+" "+search);
+                if(left.column()<0 || right.column()<0 || left.column()+left.columnSpan()>width || right.column()+right.columnSpan()>width
+                        || left.column()<right.column()+right.columnSpan() && right.column()<left.column()+left.columnSpan()
+                        && left.row()<right.row()+right.rowSpan() && right.row()<left.row()+left.rowSpan())
+                    throw new AssertionError("Toolbar groups must fit without overlap: "+width+" "+left+" "+right);
+                if(left.row()!=right.row() || toolbar.rowSpan()!=22 || right.column()+right.columnSpan()!=width-8)
+                    throw new AssertionError("Toolbar must stay on one row with right controls anchored right: "+width+" "+iso+" "+left+" "+right);
+                if(sidebar && findAbsolute(layout,"sidebar_panel",0,0).row()<toolbar.row()+toolbar.rowSpan())
+                    throw new AssertionError("Sidebar must remain below the toolbar at "+width);
+                var actions=findAbsolute(layout,"selected_actions",0,0);
+                for(String id:List.of("result_target","result_edit")) {
+                    var button=findAbsolute(layout,id,0,0);
+                    if(!contains(actions,button) || button.columnSpan()<40)throw new AssertionError("Sidebar action clipped: "+width+" "+id+" "+button);
+                }
+                for(Object raw:(List<?>)findBox(layout,"results").node().props().get("columns"))
+                    if(((Number)((Map<?,?>)raw).get("width")).intValue()>0)throw new AssertionError("Sidebar columns must fit available table width");
+                var help=findAbsolute(layout,"help_panel",0,0);
+                var close=findAbsolute(layout,"help_close",0,0);
+                var controls=findAbsolute(layout,"map_controls",0,0);
+                var status=findAbsolute(layout,"status_bar",0,0);
+                if(!contains(new dev.fallacy.lib.ui.layout.GridRect(0,0,width,height),help) || !contains(help,close)
+                        || overlaps(help,controls) || overlaps(help,status))throw new AssertionError("Help must fit and keep its close control clear: "+width+" "+help+" "+close);
+                if(controls.rowSpan()!=(layers?104:22))throw new AssertionError("Hidden layer controls retain pointer-blocking space: "+controls);
+            }
+            if(document.id().equals("yangworldmap:waypoints") || document.id().equals("yangworldmap:settings")) {
+                for(int width:List.of(280,304,411)) for(int height:List.of(170,210)) {
+                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),width,height,
+                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
+                }
             }
             if(document.id().equals("yangworldmap:hud_editor")) {
                 if(!document.viewportSized()||!document.window().fillHost()||document.window().draggable()||document.window().resizable()||document.window().drawBackground()||document.window().chrome()!=dev.fallacy.lib.ui.api.WindowOptions.Chrome.NONE)
@@ -104,8 +121,6 @@ public final class UiResourceVerification {
             if(!missing.isEmpty())throw new IllegalStateException(locale+" missing setting labels: "+missing);
         }
         System.out.println("YangWorldMap: "+seen.size()+" resource layouts and "+UiDocuments.defaults().size()+" Java defaults validated without a graphics context.");
-        TerrainVerification.run();
-        moe.liar.yangworldmap.client.render.MinimapPlanningVerification.run();
     }
     private static dev.fallacy.lib.ui.layout.GridRect findCanvas(dev.fallacy.lib.ui.layout.LayoutBox box,int x,int y) {
         return findAbsolute(box,"canvas",x,y);
@@ -117,12 +132,40 @@ public final class UiResourceVerification {
         for(var child:box.children()){var found=findAbsolute(child,id,x,y);if(found!=null)return found;}
         return null;
     }
-    private static dev.fallacy.lib.ui.api.UiNode projectSidebarVisibility(dev.fallacy.lib.ui.api.UiNode node,boolean visible) {
+    private static dev.fallacy.lib.ui.api.UiNode projectMapVisibility(dev.fallacy.lib.ui.api.UiNode node,boolean visible,boolean iso,boolean layers) {
         if(node.id().equals("sidebar_panel")) {
             var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");
             node=node.withBindingRefs(bindings).withProperty("visible",visible);
         }
-        return node.withChildren(node.children().stream().map(child->projectSidebarVisibility(child,visible)).toList());
+        if(node.id().equals("rotate_left") || node.id().equals("rotate_right")) {
+            var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");bindings.remove("collapsed");
+            node=node.withBindingRefs(bindings).withProperty("visible",iso).withProperty("collapsed",!iso);
+        }
+        if(node.id().equals("layer_controls")) {
+            var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");bindings.remove("collapsed");
+            node=node.withBindingRefs(bindings).withProperty("visible",layers).withProperty("collapsed",!layers);
+        }
+        if(node.id().equals("help_panel")) {
+            var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");
+            node=node.withBindingRefs(bindings).withProperty("visible",true);
+        }
+        return node.withChildren(node.children().stream().map(child->projectMapVisibility(child,visible,iso,layers)).toList());
+    }
+    private static boolean contains(dev.fallacy.lib.ui.layout.GridRect outer,dev.fallacy.lib.ui.layout.GridRect inner) {
+        return inner.column()>=outer.column() && inner.row()>=outer.row()
+                && inner.column()+inner.columnSpan()<=outer.column()+outer.columnSpan() && inner.row()+inner.rowSpan()<=outer.row()+outer.rowSpan();
+    }
+    private static boolean overlaps(dev.fallacy.lib.ui.layout.GridRect a,dev.fallacy.lib.ui.layout.GridRect b) {
+        return a.column()<b.column()+b.columnSpan() && b.column()<a.column()+a.columnSpan()
+                && a.row()<b.row()+b.rowSpan() && b.row()<a.row()+a.rowSpan();
+    }
+    private static void checkActionBounds(dev.fallacy.lib.ui.layout.LayoutBox box) {
+        var bounds=new dev.fallacy.lib.ui.layout.GridRect(0,0,box.grid().columnSpan(),box.grid().rowSpan());
+        for(var child:box.children()) {
+            if((child.node().type().equals("fallacy:button") || child.node().type().equals("fallacy:dropdown") || child.node().type().equals("fallacy:text_field"))
+                    && !contains(bounds,child.grid()))throw new AssertionError("Control clipped by "+box.node().id()+": "+child.node().id()+" "+child.grid()+" in "+bounds);
+            checkActionBounds(child);
+        }
     }
     private static dev.fallacy.lib.ui.layout.LayoutBox findBox(dev.fallacy.lib.ui.layout.LayoutBox box,String id) {
         if(box.node().id().equals(id))return box;

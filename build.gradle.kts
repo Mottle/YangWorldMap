@@ -148,8 +148,20 @@ val verifyUi by tasks.registering(JavaExec::class) {
     javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
 }
 tasks.check { dependsOn(verifyUi) }
+val verifyClientContracts by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Checks client configuration, protocol and rendering logic without a display."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath + sourceSets.main.get().compileClasspath +
+        fileTree(layout.buildDirectory.dir("moddev/artifacts")) { include("*-client-extra-aka-minecraft-resources.jar") }
+    mainClass.set("moe.liar.yangworldmap.ClientContractVerification")
+    workingDir = projectDir
+    jvmArgs("-Djava.awt.headless=true")
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+}
+tasks.check { dependsOn(verifyClientContracts) }
 // The checks are main-class verifiers, not JUnit tests; make `test` run them instead of passing vacuously.
-tasks.test { dependsOn(verifyCore, verifyWaypointValidation, verifyTrackRetry, verifyUi) }
+tasks.test { dependsOn(verifyCore, verifyWaypointValidation, verifyTrackRetry, verifyUi, verifyClientContracts) }
 
 val graphicalSmokeRequested = providers.gradleProperty("ywmSmoke").map(String::toBoolean).getOrElse(false)
 val worldSmokeRequested = providers.gradleProperty("ywmWorldSmoke").map(String::toBoolean).getOrElse(false)
