@@ -17,6 +17,7 @@ import static java.nio.file.StandardOpenOption.*;
 
 /** Synchronous user-data store. Callers serialize access across store instances/processes. */
 public class WorldDataStore {
+    private static final System.Logger LOG = System.getLogger(WorldDataStore.class.getName());
     private static final int VERSION = 1;
     private static final long MAX_FILE = 64L * 1024 * 1024, MAX_ARCHIVE = 512L * 1024 * 1024;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -24,6 +25,8 @@ public class WorldDataStore {
         public UnsupportedVersionException(String message) { super(message); }
     }
     private final Path root;
+    @FunctionalInterface interface FailureHook { void check(String operation, Path path) throws IOException; }
+    private final FailureHook failureHook;
     private List<WorldProfile> profiles;
     /** Files known to be valid, keyed by path; any attribute change forces a re-parse. */
     private record Stamp(Object key, long size, java.nio.file.attribute.FileTime modified) {}
@@ -49,7 +52,8 @@ public class WorldDataStore {
             if (Files.exists(p)) validateCached(p, kind); else verified.remove(p);
         }
     }
-    public WorldDataStore(Path root) { this.root = root.toAbsolutePath().normalize(); }
+    public WorldDataStore(Path root) { this(root, (operation, path) -> {}); }
+    WorldDataStore(Path root, FailureHook failureHook) { this.root = root.toAbsolutePath().normalize(); this.failureHook = failureHook; }
     private Path profilesPath() { return root.resolve("profiles.json"); }
     private static String id(String id) { if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw new IllegalArgumentException("Invalid internal ID"); return id; }
     private Path instanceDir(String instance) { return root.resolve("instances").resolve(id(instance)); }
@@ -76,16 +80,11 @@ public class WorldDataStore {
     private void write(Path path, String kind, Object value) throws IOException {
         byte[] bytes;
         try {
-            // Gson omits null fields, so validate live waypoints before serialization as well.
-            if ("waypoints".equals(kind) && value instanceof List<?> points)
-                for (Object point : points) validateWaypoint((Waypoint) point);
-            if ("routes".equals(kind) && value instanceof List<?> routes)
-                for (Object item : routes) if (item instanceof Route route && route.points != null)
-                    for (Waypoint point : route.points) validateWaypoint(point);
+            validateObjects(value, kind);
             JsonObject encoded = envelope(value);
-            validate(encoded.get("data"), kind, path);
+            validateStructure(encoded.get("data"), kind);
             bytes = GSON.toJson(encoded).getBytes(StandardCharsets.UTF_8);
-        } catch (JsonParseException | IllegalArgumentException | IllegalStateException | NullPointerException e) {
+        } catch (JsonParseException | IllegalArgumentException | IllegalStateException | NullPointerException | ClassCastException e) {
             throw new IOException("Invalid " + kind + " data: " + path, e);
         }
         if (bytes.length > MAX_FILE) throw new IOException("File too large");
@@ -98,63 +97,122 @@ public class WorldDataStore {
                 Path backupTmp = Files.createTempFile(path.getParent(), ".ywm-backup-", ".tmp");
                 try { Files.copy(path, backupTmp, REPLACE_EXISTING); try (FileChannel c = FileChannel.open(backupTmp, WRITE)) { c.force(true); } Files.move(backupTmp, path.resolveSibling(path.getFileName() + ".bak"), ATOMIC_MOVE, REPLACE_EXISTING); } finally { Files.deleteIfExists(backupTmp); }
             }
+            failureHook.check("write", path);
             Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING);
             // The bytes were validated before writing, so the new file needs no re-parse.
-            verified.put(path, stamp(path));
+            verified.remove(path);
+            try { failureHook.check("stamp", path); verified.put(path, stamp(path)); }
+            catch (IOException | RuntimeException cacheFailure) { verified.remove(path); }
         } finally { Files.deleteIfExists(tmp); }
     }
-    private static <T> T decode(Path path, java.lang.reflect.Type type) throws IOException {
-        return decode(read(path), type, path);
-    }
-    private static <T> T decode(JsonElement data, java.lang.reflect.Type type, Path path) throws IOException {
-        try { T result = GSON.fromJson(data, type); if (result == null) throw new IOException("Missing data: " + path); return result; }
-        catch (JsonParseException | IllegalStateException e) { throw new IOException("Invalid data: " + path, e); }
+    private static java.lang.reflect.Type typeFor(String kind) throws IOException {
+        return switch (kind) {
+            case "profiles" -> new TypeToken<List<WorldProfile>>() {}.getType();
+            case "waypoints" -> new TypeToken<List<Waypoint>>() {}.getType();
+            case "groups" -> new TypeToken<List<WaypointManager.Group>>() {}.getType();
+            case "routes" -> new TypeToken<List<Route>>() {}.getType();
+            case "track" -> Track.class;
+            default -> throw new IOException("Unknown data kind");
+        };
     }
     private static <T> T loadValidated(Path path, String kind, java.lang.reflect.Type type) throws IOException {
         JsonElement data = read(path);
-        validate(data, kind, path);
-        return decode(data, type, path);
+        try {
+            validateStructure(data, kind);
+            T result = GSON.fromJson(data, type);
+            validateObjects(result, kind);
+            return result;
+        } catch (JsonParseException | IllegalStateException | IllegalArgumentException | NullPointerException | ClassCastException e) {
+            throw new IOException("Invalid " + kind + " data: " + path, e);
+        }
+    }
+    private static void validate(Path path, String kind) throws IOException {
+        loadValidated(path, kind, typeFor(kind));
     }
     private static JsonObject object(JsonElement e) throws IOException { if (e == null || !e.isJsonObject()) throw new IOException("Expected object"); return e.getAsJsonObject(); }
     private static JsonArray array(JsonElement e) throws IOException { if (e == null || !e.isJsonArray()) throw new IOException("Expected array"); return e.getAsJsonArray(); }
     private static boolean present(JsonObject o, String field) { return o.has(field) && !o.get(field).isJsonNull(); }
+    private static void require(JsonObject o, String... fields) throws IOException {
+        for (String field : fields) if (!present(o, field)) throw new IOException("Missing " + field);
+    }
+    private static void waypointStructure(JsonElement e) throws IOException {
+        require(object(e), "x", "z");
+    }
+    private static void validateStructure(JsonElement data, String kind) throws IOException {
+        switch (kind) {
+            case "profiles" -> {
+                for (JsonElement e : array(data)) {
+                    JsonObject profile = object(e);
+                    require(profile, "id", "bindings", "instances");
+                    array(profile.get("bindings"));
+                    for (JsonElement item : array(profile.get("instances"))) {
+                        JsonObject instance = object(item);
+                        require(instance, "id", "fingerprints");
+                        object(instance.get("fingerprints"));
+                    }
+                }
+            }
+            case "waypoints" -> { for (JsonElement e : array(data)) waypointStructure(e); }
+            case "groups" -> { for (JsonElement e : array(data)) object(e); }
+            case "routes" -> {
+                for (JsonElement e : array(data)) {
+                    JsonObject route = object(e);
+                    for (JsonElement point : array(route.get("points"))) waypointStructure(point);
+                }
+            }
+            case "track" -> {
+                JsonObject track = object(data);
+                for (JsonElement segment : array(track.get("segments")))
+                    for (JsonElement point : array(segment)) require(object(point), "x", "y", "z");
+            }
+            default -> throw new IOException("Unknown data kind");
+        }
+    }
     static void validateWaypoint(Waypoint p) throws IOException {
         if (p == null || p.id == null || p.id.isBlank() || p.name == null || p.dimension == null || p.dimension.isBlank() || p.group == null || !Double.isFinite(p.x) || !Double.isFinite(p.z) || (p.y != null && !Double.isFinite(p.y))) throw new IOException("Invalid waypoint");
     }
-    private static void waypoint(JsonElement e) throws IOException {
-        JsonObject o = object(e);
-        if (!present(o, "x") || !present(o, "z")) throw new IOException("Missing waypoint coordinates");
-        validateWaypoint(GSON.fromJson(o, Waypoint.class));
-    }
-    private static void validate(Path path, String kind) throws IOException {
-        validate(read(path), kind, path);
-    }
-    private static void validate(JsonElement data, String kind, Path path) throws IOException {
-        try {
-            switch (kind) {
-                case "profiles" -> {
-                    Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), bindings = new HashSet<>();
-                    for (JsonElement e : array(data)) {
-                        JsonObject p = object(e); if (!p.has("id") || !p.has("bindings") || !p.has("instances")) throw new IOException("Invalid profile");
-                        WorldProfile profile = GSON.fromJson(p, WorldProfile.class);
-                        if (!profileIds.add(id(profile.id)) || profile.name == null || profile.bindings == null || profile.instances == null) throw new IOException("Invalid profile");
-                        for (String b : profile.bindings) if (b == null || b.isBlank() || !bindings.add(b)) throw new IOException("Invalid binding");
-                        for (JsonElement item : array(p.get("instances"))) {
-                            JsonObject i = object(item); if (!i.has("id") || !i.has("fingerprints")) throw new IOException("Invalid instance");
-                            MapInstance instance = GSON.fromJson(i, MapInstance.class); if (!instanceIds.add(id(instance.id))) throw new IOException("Duplicate instance");
-                            if (instance.name == null || instance.fingerprints == null) throw new IOException("Invalid instance");
-                            for (var entry : instance.fingerprints.entrySet()) if (entry.getKey() == null || entry.getKey().isBlank() || entry.getValue() == null || entry.getValue().stream().anyMatch(v -> v == null || v.isBlank())) throw new IOException("Invalid fingerprints");
-                        }
-                    }
-                    decode(data, new TypeToken<List<WorldProfile>>() {}.getType(), path);
-                }
-                case "waypoints" -> { for (JsonElement e : array(data)) waypoint(e); decode(data, new TypeToken<List<Waypoint>>() {}.getType(), path); }
-                case "groups" -> { for (JsonElement e : array(data)) { WaypointManager.Group g = GSON.fromJson(object(e), WaypointManager.Group.class); if (g.name == null) throw new IOException("Invalid group"); } decode(data, new TypeToken<List<WaypointManager.Group>>() {}.getType(), path); }
-                case "routes" -> { for (JsonElement e : array(data)) { JsonObject o = object(e); for (JsonElement point : array(o.get("points"))) waypoint(point); Route r = GSON.fromJson(o, Route.class); if (r.id == null || r.id.isBlank() || r.name == null || r.points == null || r.current < 0 || r.current > r.points.size()) throw new IOException("Invalid route"); } decode(data, new TypeToken<List<Route>>() {}.getType(), path); }
-                case "track" -> { JsonObject o = object(data); for (JsonElement segment : array(o.get("segments"))) for (JsonElement point : array(segment)) { JsonObject po = object(point); if (!present(po, "x") || !present(po, "y") || !present(po, "z")) throw new IOException("Invalid track point"); Track.Point p = GSON.fromJson(po, Track.Point.class); if (p.dimension() == null || p.dimension().isBlank() || !Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z())) throw new IOException("Invalid track point"); } Track t = decode(data, Track.class, path); if (t.segments == null || t.maxPoints < 1) throw new IOException("Invalid track"); }
-                default -> throw new IOException("Unknown data kind");
+    private static void validateProfiles(List<?> profiles) throws IOException {
+        Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), bindings = new HashSet<>();
+        for (Object item : profiles) {
+            WorldProfile profile = (WorldProfile) item;
+            if (profile == null || !profileIds.add(id(profile.id)) || profile.name == null || profile.bindings == null || profile.instances == null) throw new IOException("Invalid profile");
+            for (String binding : profile.bindings) if (binding == null || binding.isBlank() || !bindings.add(binding)) throw new IOException("Invalid binding");
+            for (MapInstance instance : profile.instances) {
+                if (instance == null || !instanceIds.add(id(instance.id)) || instance.name == null || instance.fingerprints == null) throw new IOException("Invalid instance");
+                for (var entry : instance.fingerprints.entrySet())
+                    if (entry.getKey() == null || entry.getKey().isBlank() || entry.getValue() == null || entry.getValue().stream().anyMatch(v -> v == null || v.isBlank())) throw new IOException("Invalid fingerprints");
             }
-        } catch (JsonParseException | IllegalStateException | IllegalArgumentException | NullPointerException e) { throw new IOException("Invalid " + kind + " data: " + path, e); }
+        }
+    }
+    private static void validateObjects(Object value, String kind) throws IOException {
+        if (value == null) throw new IOException("Missing data");
+        switch (kind) {
+            case "profiles" -> validateProfiles((List<?>) value);
+            case "waypoints" -> { for (Object point : (List<?>) value) validateWaypoint((Waypoint) point); }
+            case "groups" -> {
+                for (Object item : (List<?>) value) {
+                    WaypointManager.Group group = (WaypointManager.Group) item;
+                    if (group == null || group.name == null) throw new IOException("Invalid group");
+                }
+            }
+            case "routes" -> {
+                for (Object item : (List<?>) value) {
+                    Route route = (Route) item;
+                    if (route == null || route.id == null || route.id.isBlank() || route.name == null || route.points == null || route.current < 0 || route.current > route.points.size()) throw new IOException("Invalid route");
+                    for (Waypoint point : route.points) validateWaypoint(point);
+                }
+            }
+            case "track" -> {
+                Track track = (Track) value;
+                if (track.segments == null || track.maxPoints < 1) throw new IOException("Invalid track");
+                for (List<Track.Point> segment : track.segments) {
+                    if (segment == null) throw new IOException("Invalid track segment");
+                    for (Track.Point point : segment)
+                        if (point == null || point.dimension() == null || point.dimension().isBlank() || !Double.isFinite(point.x()) || !Double.isFinite(point.y()) || !Double.isFinite(point.z())) throw new IOException("Invalid track point");
+                }
+            }
+            default -> throw new IOException("Unknown data kind");
+        }
     }
     public synchronized List<WorldProfile> profiles() throws IOException {
         if (profiles == null) profiles = Files.exists(profilesPath()) ? loadValidated(profilesPath(), "profiles", new TypeToken<List<WorldProfile>>() {}.getType()) : new ArrayList<>();
@@ -210,12 +268,18 @@ public class WorldDataStore {
             try { saveProfiles(); }
             catch (IOException | RuntimeException ex) { profiles.add(index,profile); throw ex; }
         } catch (IOException | RuntimeException ex) {
-            for (var entry:moved.entrySet()) if (Files.exists(entry.getValue())) {
-                Files.createDirectories(entry.getKey().getParent()); Files.move(entry.getValue(),entry.getKey(),ATOMIC_MOVE);
+            for (var entry:moved.entrySet()) {
+                try {
+                    if (Files.exists(entry.getValue())) {
+                        failureHook.check("delete-restore", entry.getKey());
+                        Files.createDirectories(entry.getKey().getParent()); Files.move(entry.getValue(),entry.getKey(),ATOMIC_MOVE);
+                    }
+                } catch (IOException | RuntimeException restore) { ex.addSuppressed(restore); }
             }
             throw ex;
         }
-        deleteTree(staging);
+        try { failureHook.check("delete-cleanup", staging); deleteTree(staging); }
+        catch (IOException | RuntimeException cleanup) { LOG.log(System.Logger.Level.WARNING, "Could not remove deleted profile staging directory " + staging, cleanup); }
     }
     private static String hash(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
@@ -290,6 +354,7 @@ public class WorldDataStore {
     /** Import is staged and rejects IDs/bindings that already exist. No archive path can escape staging. */
     public synchronized List<WorldProfile> importArchive(Path archive) throws IOException {
         Files.createDirectories(root); Path staging = Files.createTempDirectory(root, ".import-"); List<Path> installed = new ArrayList<>();
+        Throwable failure = null;
         try {
             long total = 0; int count = 0; Set<String> names = new HashSet<>();
             try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
@@ -309,8 +374,7 @@ public class WorldDataStore {
                 }
             }
             Path manifest = staging.resolve("profiles.json"); if (!Files.isRegularFile(manifest)) throw new IOException("Missing manifest");
-            validate(manifest, "profiles");
-            List<WorldProfile> imported = decode(manifest, new TypeToken<List<WorldProfile>>() {}.getType());
+            List<WorldProfile> imported = loadValidated(manifest, "profiles", typeFor("profiles"));
             Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), bindings = new HashSet<>();
             for (WorldProfile p : profiles()) { profileIds.add(id(p.id)); bindings.addAll(p.bindings); for (MapInstance i : p.instances) instanceIds.add(id(i.id)); }
             Set<String> importedInstances = new HashSet<>();
@@ -340,8 +404,29 @@ public class WorldDataStore {
             profiles.addAll(imported);
             try { saveProfiles(); } catch (IOException | RuntimeException e) { profiles.removeAll(imported); throw e; }
             return imported;
-        } catch (IOException | RuntimeException e) { for (Path path : installed) deleteTree(path); if (e instanceof IllegalArgumentException) throw new IOException("Invalid archive", e); throw e; }
-        finally { deleteTree(staging); }
+        } catch (IOException | RuntimeException e) {
+            Throwable primary = e instanceof IllegalArgumentException ? new IOException("Invalid archive", e) : e;
+            failure = primary;
+            for (Path path : installed) {
+                try { deleteTree(path); } catch (IOException | RuntimeException cleanup) { primary.addSuppressed(cleanup); }
+            }
+            if (primary instanceof IOException io) throw io;
+            throw (RuntimeException) primary;
+        } finally {
+            // The import is already committed here; a leftover staging directory must not report it as failed.
+            if (failure == null) try { deleteTree(staging); } catch (IOException | RuntimeException cleanup) { LOG.log(System.Logger.Level.WARNING, "Could not remove import staging directory " + staging, cleanup); }
+            else try { deleteTree(staging); } catch (IOException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+        }
     }
-    private static void deleteTree(Path root) throws IOException { if (!Files.exists(root)) return; try (var walk = Files.walk(root)) { for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); } }
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root)) return;
+        IOException failure = null;
+        try (var walk = Files.walk(root)) {
+            for (Path path : walk.sorted(Comparator.reverseOrder()).toList()) {
+                try { Files.deleteIfExists(path); }
+                catch (IOException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
+            }
+        }
+        if (failure != null) throw failure;
+    }
 }

@@ -415,7 +415,14 @@ public final class MapSettings {
             try (Writer writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
                 GSON.toJson(Map.of("version", 1, "global", global, "worlds", worlds), writer);
             }
-            if (Files.exists(file)) Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(file)) {
+                Path backupTemporary = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-backup-", ".tmp");
+                try {
+                    Files.copy(file, backupTemporary, StandardCopyOption.REPLACE_EXISTING);
+                    try { Files.move(backupTemporary, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
+                    catch (AtomicMoveNotSupportedException e) { Files.move(backupTemporary, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING); }
+                } finally { Files.deleteIfExists(backupTemporary); }
+            }
             try { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING); }
         } catch (IOException e) { throw new UncheckedIOException("Cannot save " + file, e); }

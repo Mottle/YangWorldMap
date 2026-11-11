@@ -1,7 +1,10 @@
 package moe.liar.yangworldmap.storage;
 
 import moe.liar.yangworldmap.core.Route;
+import moe.liar.yangworldmap.core.Track;
 import moe.liar.yangworldmap.core.Waypoint;
+import moe.liar.yangworldmap.core.WaypointManager;
+import moe.liar.yangworldmap.core.WorldProfile;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -58,6 +61,19 @@ public final class WaypointValidationVerification {
             check(legacy.get(0).group != null && legacy.get(0).id != null && legacy.get(0).y == null, "JSON defaults and unknown height");
             List<Waypoint> csv = WaypointExchange.importCsv(new StringReader("name,dimension,x,z,group,id,y\nHome,minecraft:overworld,3,4,,,\n"));
             check(csv.get(0).group != null && csv.get(0).id != null && csv.get(0).y == null, "CSV empty fields retain defaults");
+            Waypoint portalA = new Waypoint(), portalB = new Waypoint();
+            portalA.linkedPortalId = portalB.id; portalB.linkedPortalId = portalA.id;
+            StringWriter csvOutput = new StringWriter();
+            WaypointExchange.exportCsv(List.of(portalA, portalB), csvOutput);
+            List<Waypoint> portals = WaypointExchange.importCsv(new StringReader(csvOutput.toString()));
+            check(portals.get(0).linkedPortalId.equals(portalB.id) && portals.get(1).linkedPortalId.equals(portalA.id), "CSV preserves linked portal IDs");
+            List<Waypoint> appendedPortals = new ArrayList<>();
+            WaypointExchange.append(WaypointExchange.preview(portals, appendedPortals), List.of(0, 1), appendedPortals);
+            check(!appendedPortals.get(0).id.equals(portalA.id) && !appendedPortals.get(1).id.equals(portalB.id), "append assigns new portal IDs");
+            check(appendedPortals.get(0).linkedPortalId.equals(appendedPortals.get(1).id) && appendedPortals.get(1).linkedPortalId.equals(appendedPortals.get(0).id), "append remaps linked portal IDs");
+            List<Waypoint> partialPortals = new ArrayList<>();
+            WaypointExchange.append(WaypointExchange.preview(portals, partialPortals), List.of(0), partialPortals);
+            check(partialPortals.get(0).linkedPortalId == null, "append clears links to unselected portals");
             List<Waypoint> wrapped = WaypointExchange.importJson(new StringReader("{\"version\":1,\"data\":[{\"x\":5,\"z\":6}]}"));
             List<Waypoint> emptyStrings = WaypointExchange.importJson(new StringReader("[{\"x\":0,\"z\":0,\"name\":\"\",\"group\":\"\"}]"));
             store.saveWaypoints("empty-strings", emptyStrings);
@@ -82,6 +98,41 @@ public final class WaypointValidationVerification {
             rejects(() -> store.loadWaypoints("instance"), "persisted blank id");
             Files.writeString(file, "{\"version\":1,\"data\":[{\"x\":1}]}");
             rejects(() -> store.loadWaypoints("instance"), "persisted missing z");
+            byte[] corrupt = Files.readAllBytes(file);
+            rejects(() -> store.saveWaypoints("instance", List.of(new Waypoint())), "replacement of corrupt data");
+            check(Arrays.equals(corrupt, Files.readAllBytes(file)), "corrupt file remains intact");
+            Files.writeString(file, "{\"version\":2,\"data\":[]}");
+            byte[] unknown = Files.readAllBytes(file);
+            rejects(() -> store.saveWaypoints("instance", List.of(new Waypoint())), "replacement of unknown version");
+            check(Arrays.equals(unknown, Files.readAllBytes(file)), "unknown version remains intact");
+
+            Path routes = root.resolve("instances/instance/routes.json");
+            Files.writeString(routes, "{\"version\":1,\"data\":[{\"points\":[{\"x\":1,\"z\":2}]}]}");
+            Route legacyRoute = store.loadRoutes("instance").get(0);
+            check(legacyRoute.id != null && legacyRoute.points.get(0).id != null && legacyRoute.points.get(0).group != null, "route and waypoint defaults survive loading");
+            Files.writeString(routes, "{\"version\":1,\"data\":[{\"points\":[{\"z\":2}]}]}");
+            rejects(() -> store.loadRoutes("instance"), "route point missing x");
+            Route invalidRoute = new Route(); invalidRoute.current = 1;
+            rejects(() -> store.saveRoutes("other", List.of(invalidRoute)), "invalid route current index");
+
+            Path track = root.resolve("instances/instance/track.json");
+            Files.writeString(track, "{\"version\":1,\"data\":{\"segments\":[[{\"dimension\":\"minecraft:overworld\",\"x\":1,\"z\":2}]]}}");
+            rejects(() -> store.loadTrack("instance"), "track point missing y");
+            Track invalidTrack = new Track();
+            invalidTrack.segments.add(List.of(new Track.Point("minecraft:overworld", 1, Double.NaN, 2, 0)));
+            rejects(() -> store.saveTrack("other", invalidTrack), "nonfinite track point");
+            rejects(() -> store.saveGroups("other", List.of(new WaypointManager.Group())), "group without name");
+
+            WorldProfile first = store.createProfile("first", "server");
+            WorldProfile second = store.createProfile("second", null);
+            second.bindings.add("server");
+            rejects(store::saveProfiles, "duplicate profile binding");
+            second.bindings.clear();
+            store.saveProfiles();
+            check(new WorldDataStore(root).profiles().get(0).id.equals(first.id), "valid profiles survive reload");
+            Files.writeString(root.resolve("profiles.json"), "{\"version\":1,\"data\":[{\"bindings\":[],\"instances\":[]}]}");
+            rejects(() -> new WorldDataStore(root).profiles(), "profile missing id");
+            StorageTransactionVerification.run(root.resolve("transactions"));
             System.out.println("Waypoint validation verification passed.");
         } finally {
             try (var paths = Files.walk(root)) {
