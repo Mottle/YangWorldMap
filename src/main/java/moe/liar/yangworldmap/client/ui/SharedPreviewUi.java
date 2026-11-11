@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 final class SharedPreviewUi {
+    private static final Gson GSON=new Gson();
     private static final String ID="yangworldmap:shared_preview";
     private static final BindingSchema SCHEMA=BindingSchema.builder().value("details",String.class,false)
             .value("group",String.class,true).value("newGroup",String.class,true).value("groups",java.util.List.class,false).value("status",String.class,false).action("save").action("view").build();
@@ -27,8 +28,11 @@ final class SharedPreviewUi {
         event.registerDefinition(b.build(),SCHEMA); event.registerPreview(ID,() -> bindings(new Waypoint(),false));
     }
     static void open(Waypoint waypoint){MapUi.openDocument(ID,bindings(waypoint,true));}
-    private static BindingContext bindings(Waypoint source,boolean live){
-        Waypoint copy=new Gson().fromJson(new Gson().toJson(source),Waypoint.class); copy.id=UUID.randomUUID().toString();
+    static BindingContext bindings(Waypoint source,boolean live){
+        return bindings(source,live,() -> { if(Minecraft.getInstance().screen!=null) Minecraft.getInstance().screen.onClose(); });
+    }
+    static BindingContext bindings(Waypoint source,boolean live,Runnable dismiss){
+        Waypoint copy=GSON.fromJson(GSON.toJson(source),Waypoint.class); copy.id=UUID.randomUUID().toString();
         String[] group={copy.group}, newGroup={""}, status={""};
         String instance=live?MapClient.get().instanceId():null;
         return BindingContext.builder(SCHEMA).value("details",String.class,() -> copy.name+"\n"+copy.dimension+"  X "+copy.x+" Y "+(copy.y==null?"?":copy.y)+" Z "+copy.z)
@@ -36,7 +40,7 @@ final class SharedPreviewUi {
                 .value("newGroup",String.class,MutableValue.of(() -> newGroup[0],v -> newGroup[0]=v))
                 .value("groups",java.util.List.class,() -> { var names=new java.util.TreeSet<String>(); names.add(""); if (copy.group != null) names.add(copy.group); if(live && MapClient.get()!=null) { MapClient.get().groups().forEach(g -> { if(g.name!=null) names.add(g.name); }); MapClient.get().waypoints().forEach(p -> { if(p.group!=null) names.add(p.group); }); } return java.util.List.copyOf(names); })
                 .value("status",String.class,() -> status[0])
-                .action("save",a -> { if(!live)return; copy.group=newGroup[0] == null || newGroup[0].isBlank() ? group[0] : newGroup[0].trim(); var c=MapClient.get(); if(!java.util.Objects.equals(instance,c.instanceId()) || c.readOnly()) { status[0]=t("save_failed").getString(); return; } boolean saved=c.saveWaypoint(copy); if(c.waypoints().contains(copy) && copy.group!=null && !copy.group.isBlank() && c.groups().stream().noneMatch(g -> copy.group.equals(g.name))) { c.groups().add(new moe.liar.yangworldmap.core.WaypointManager.Group(copy.group)); c.markGroupsChanged(); c.saveJourney(); } if(saved) { if(Minecraft.getInstance().screen!=null) Minecraft.getInstance().screen.onClose(); } else status[0]=t("save_failed").getString(); })
+                .action("save",a -> { if(!live)return; var c=MapClient.get(); if(instance==null || !java.util.Objects.equals(instance,c.instanceId()) || !c.active() || c.readOnly()) { status[0]=t("save_failed").getString(); return; } Waypoint submission=GSON.fromJson(GSON.toJson(copy),Waypoint.class); submission.group=newGroup[0] == null || newGroup[0].isBlank() ? group[0] : newGroup[0].trim(); var result=c.acceptWaypoint(submission); if(result==MapClient.SaveResult.SAVED) dismiss.run(); else status[0]=t("save_failed").getString(); })
                 .action("view",a -> { if(live) MapUi.viewLocation(copy); }).build();
     }
 }

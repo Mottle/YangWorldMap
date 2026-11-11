@@ -26,6 +26,7 @@ public final class WaypointEditor {
     private static final BindingSchema SCHEMA = schema();
     private static final String CONFIRM = "yangworldmap:waypoint_unsaved";
     private static final BindingSchema CONFIRM_SCHEMA = BindingSchema.builder().action("save").action("discard").action("cancel").build();
+    private static final com.google.gson.Gson GSON = new com.google.gson.Gson();
     private static Session active;
 
     private static final class Session {
@@ -36,14 +37,27 @@ public final class WaypointEditor {
         WindowHostScreen screen;
         Session(Waypoint p, Function<Waypoint, Boolean> save) {
             draft = new WaypointDraft(p); this.save = save;
-            original = new com.google.gson.Gson().toJson(draft);
+            original = GSON.toJson(draft);
         }
-        boolean dirty() { return !original.equals(new com.google.gson.Gson().toJson(draft)); }
+        boolean dirty() { return !original.equals(GSON.toJson(draft)); }
         boolean save() {
+            Waypoint point;
             try {
-                if (Boolean.TRUE.equals(save.apply(draft.build()))) return true;
+                point = draft.build();
+            } catch (WaypointDraft.ValidationException ex) {
+                error[0] = Component.translatable(ex.getMessage()).getString();
+                return false;
+            } catch (RuntimeException ex) {
+                moe.liar.yangworldmap.YangWorldMap.LOGGER.error("Unexpected waypoint draft failure", ex);
                 error[0] = text("save_failed").getString();
-            } catch (RuntimeException ex) { String message=ex.getMessage(); error[0] = message!=null && message.startsWith("yangworldmap.ui.error.") ? Component.translatable(message).getString() : String.valueOf(message); }
+                return false;
+            }
+            try {
+                if (Boolean.TRUE.equals(save.apply(point))) return true;
+            } catch (RuntimeException ex) {
+                moe.liar.yangworldmap.YangWorldMap.LOGGER.error("Unexpected waypoint save failure", ex);
+            }
+            error[0] = text("save_failed").getString();
             return false;
         }
     }
@@ -68,14 +82,7 @@ public final class WaypointEditor {
         Session session = new Session(point, p -> {
             MapClient client = MapClient.get();
             if (!java.util.Objects.equals(instance, client.instanceId()) || client.readOnly()) return false;
-            boolean saved = Boolean.TRUE.equals(save.apply(p));
-            if (client.waypoints().contains(p) && p.group != null && !p.group.isBlank()
-                    && client.groups().stream().noneMatch(g -> p.group.equals(g.name))) {
-                client.groups().add(new moe.liar.yangworldmap.core.WaypointManager.Group(p.group));
-                client.markGroupsChanged();
-                client.saveJourney();
-            }
-            return saved;
+            return Boolean.TRUE.equals(save.apply(p));
         });
         session.screen = Ui.open(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID), context(session, currentPosition, true));
         if (session.screen != null) session.screen.pauseGame(false);
@@ -145,13 +152,15 @@ public final class WaypointEditor {
         b.value("newGroup", String.class, MutableValue.of(() -> d.newGroup, v -> d.newGroup = v));
         Supplier<String> distance = () -> {
             Coordinates.Position p = position.get();
-            if (p == null || !java.util.Objects.equals(p.dimension(), d.dimension)) return text("distance_unavailable").getString();
+            if (p == null || d.x == null || d.z == null || !java.util.Objects.equals(p.dimension(), d.dimension)) return text("distance_unavailable").getString();
+            double dx, dz;
             try {
-                double dx = Double.parseDouble(d.x) - p.x(), dz = Double.parseDouble(d.z) - p.z();
-                double angle = (Math.toDegrees(Math.atan2(dx, -dz)) + 360) % 360;
-                MapClient c = MapClient.get();
-                return Component.translatable("yangworldmap.ui.distance_direction_layer", String.format(java.util.Locale.ROOT,"%.1f",Math.hypot(dx,dz)), String.format(java.util.Locale.ROOT,"%.0f",angle), c == null ? "—" : c.layer()).getString();
-            } catch (RuntimeException ex) { return text("distance_unavailable").getString(); }
+                dx = Double.parseDouble(d.x) - p.x(); dz = Double.parseDouble(d.z) - p.z();
+                if (!Double.isFinite(dx) || !Double.isFinite(dz)) return text("distance_unavailable").getString();
+            } catch (NumberFormatException ex) { return text("distance_unavailable").getString(); }
+            double angle = (Math.toDegrees(Math.atan2(dx, -dz)) + 360) % 360;
+            MapClient c = MapClient.get();
+            return Component.translatable("yangworldmap.ui.distance_direction_layer", String.format(java.util.Locale.ROOT,"%.1f",Math.hypot(dx,dz)), String.format(java.util.Locale.ROOT,"%.0f",angle), c == null ? "—" : c.layer()).getString();
         };
         b.value("distance", String.class, distance::get);
         b.value("footer", String.class, () -> error[0].isEmpty() ? distance.get() : "⚠ " + error[0]);

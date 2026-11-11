@@ -6,6 +6,10 @@ import java.util.Set;
 
 /** A detached edit buffer. A failed validation never mutates the stored point. */
 public final class WaypointDraft {
+    public static final class ValidationException extends IllegalArgumentException {
+        ValidationException(String key) { super(key); }
+        ValidationException(String key, Throwable cause) { super(key, cause); }
+    }
     private static final Set<String> TYPES = Set.of("normal", "temporary", "death", "portal");
     private static final Set<String> Y_SOURCES = Set.of("manual", "player", "map", "unknown");
     private final Waypoint original;
@@ -31,22 +35,22 @@ public final class WaypointDraft {
         result.name = required(name, "name");
         result.dimension = required(dimension, "dimension");
         if (!result.dimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"))
-            throw new IllegalArgumentException("yangworldmap.ui.error.dimension");
+            throw new ValidationException("yangworldmap.ui.error.dimension");
         result.x = number(x, "X"); result.z = number(z, "Z");
         result.y = y == null || y.isBlank() ? null : number(y, "Y");
         if (color == null || !color.matches("(?i)#?[0-9a-f]{6}"))
-            throw new IllegalArgumentException("yangworldmap.ui.error.color");
+            throw new ValidationException("yangworldmap.ui.error.color");
         result.color = Integer.parseInt(color.startsWith("#") ? color.substring(1) : color, 16);
         result.icon = Objects.toString(icon, ""); result.group = newGroup == null || newGroup.isBlank() ? Objects.toString(group, "").trim() : newGroup.trim();
         result.note = Objects.toString(note, "");
-        if (!TYPES.contains(type)) throw new IllegalArgumentException("yangworldmap.ui.error.type");
+        if (type == null || !TYPES.contains(type)) throw new ValidationException("yangworldmap.ui.error.type");
         // The height source follows the Y field: blank is unknown, a typed height without a known source is manual.
-        String source = Y_SOURCES.contains(ySource) ? ySource : "manual";
+        String source = ySource != null && Y_SOURCES.contains(ySource) ? ySource : "manual";
         if (result.y == null) source = "unknown";
         else if ("unknown".equals(source)) source = "manual";
         result.type = type; result.ySource = source;
         try { result.layer = layer == null || layer.isBlank() ? null : Integer.valueOf(layer.trim()); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException("yangworldmap.ui.error.layer", e); }
+        catch (NumberFormatException e) { throw new ValidationException("yangworldmap.ui.error.layer", e); }
         result.enabled = enabled; result.globalVisible = globalVisible;
         result.minimapVisible = minimapVisible; result.worldVisible = worldVisible;
         result.beam = beam; result.processed = processed;
@@ -60,7 +64,7 @@ public final class WaypointDraft {
     }
 
     private static String required(String value, String field) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException("yangworldmap.ui.error.required");
+        if (value == null || value.isBlank()) throw new ValidationException("yangworldmap.ui.error.required");
         return value.trim();
     }
 
@@ -70,7 +74,7 @@ public final class WaypointDraft {
             if (!Double.isFinite(number)) throw new NumberFormatException();
             return number;
         } catch (NullPointerException | NumberFormatException e) {
-            throw new IllegalArgumentException("yangworldmap.ui.error.coordinate", e);
+            throw new ValidationException("yangworldmap.ui.error.coordinate", e);
         }
     }
 

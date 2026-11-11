@@ -1,0 +1,117 @@
+package moe.liar.yangworldmap.client.ui;
+
+import dev.fallacy.lib.ui.binding.ActionContext;
+import dev.fallacy.lib.ui.binding.BindingContext;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.core.MapInstance;
+import moe.liar.yangworldmap.core.Waypoint;
+import moe.liar.yangworldmap.storage.WaypointExchange;
+
+/** Invoked on the client thread by the opt-in world smoke driver. */
+public final class WaypointMutationSmoke {
+    private WaypointMutationSmoke() {}
+
+    private static Field field(String name) throws ReflectiveOperationException {
+        Field field = MapClient.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+    private static void invoke(BindingContext context, String action) {
+        context.invoke(action, new ActionContext(action, "click", null));
+    }
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new IllegalStateException(message);
+    }
+    private static void feedback(BindingContext context) {
+        require(context.read("status", String.class).contains(net.minecraft.network.chat.Component.translatable("yangworldmap.ui.save_failed").getString()), "Missing failure feedback");
+    }
+
+    public static void run() throws Exception {
+        if (!Boolean.getBoolean("yangworldmap.worldSmoke")) throw new IllegalStateException("World smoke is disabled");
+        MapClient client = MapClient.get();
+        require(client.active() && !client.dataReadOnly(), "Waypoint smoke requires an active writable world");
+        String[] names = {"instance", "points", "groups", "activeJourney", "dataError", "terrainReady", "waypointRevision"};
+        Field[] fields = new Field[names.length];
+        Object[] saved = new Object[names.length];
+        for (int i = 0; i < names.length; i++) { fields[i] = field(names[i]); saved[i] = fields[i].get(client); }
+        MapInstance fixture = new MapInstance();
+        Path dir = client.root().resolve("instances").resolve(fixture.id);
+        Path importFile = Files.createTempFile("ywm-waypoint-smoke-", ".json");
+        try {
+            fields[0].set(client, fixture);
+            fields[1].set(client, new ArrayList<Waypoint>());
+            fields[2].set(client, new ArrayList<>());
+            fields[3].set(client, null);
+            fields[4].set(client, null);
+            Waypoint existing = new Waypoint(); existing.name = "Smoke existing";
+            client.waypoints().add(existing);
+            Waypoint incoming = new Waypoint(); incoming.name = "Smoke import"; incoming.x = 71;
+            try (var writer = Files.newBufferedWriter(importFile)) { WaypointExchange.exportJson(List.of(incoming), writer); }
+
+            for (String operation : List.of("delete", "import", "importUnique")) {
+                for (String condition : List.of("instance", "readonly", "inactive")) {
+                    BindingContext[] dialog = {null};
+                    BindingContext manager = WaypointManagerUi.bindings(true, (id, binding) -> dialog[0] = binding, () -> {});
+                    if (operation.equals("delete")) invoke(manager, "selectAll");
+                    else manager.write("path", importFile.toString());
+                    invoke(manager, operation.equals("delete") ? "delete" : "import");
+                    require(dialog[0] != null, "Confirmation did not open: " + operation);
+                    List<Waypoint> original = client.waypoints();
+                    List<Waypoint> other = new ArrayList<>();
+                    Waypoint otherPoint = new Waypoint(); otherPoint.id = existing.id; other.add(otherPoint);
+                    if (condition.equals("instance")) { fields[0].set(client, new MapInstance()); fields[1].set(client, other); }
+                    if (condition.equals("readonly")) fields[4].set(client, "smoke read only");
+                    if (condition.equals("inactive")) fields[5].set(client, false);
+                    invoke(dialog[0], operation.equals("delete") ? "confirm" : operation.equals("import") ? "all" : "unique");
+                    require(original.size() == 1 && original.get(0) == existing && existing.deletedAt == 0 && other.size() == 1 && otherPoint.deletedAt == 0, "Stale confirmation mutated waypoints: " + operation + " " + condition);
+                    feedback(manager);
+                    fields[0].set(client, fixture); fields[1].set(client, original); fields[4].set(client, null); fields[5].set(client, true);
+                }
+            }
+
+            // An unwritable waypoint destination forces acceptWaypoint to retain its first submission.
+            Files.createDirectories(dir.resolve("waypoints.json"));
+            Waypoint source = new Waypoint(); source.name = "Smoke shared";
+            int[] dismissed = {0};
+            BindingContext preview = SharedPreviewUi.bindings(source, true, () -> dismissed[0]++);
+            preview.write("newGroup", "first group"); invoke(preview, "save");
+            require(client.waypoints().size() == 2 && dismissed[0] == 0, "Expected accepted pending submission");
+            Waypoint retained = client.waypoints().get(1);
+            String id = retained.id;
+            require(Objects.equals(retained.group, "first group"), "Initial group missing");
+            feedback(preview);
+            preview.write("newGroup", "second group");
+            fields[4].set(client, "smoke read only"); invoke(preview, "save");
+            require(client.waypoints().get(1) == retained && Objects.equals(retained.group, "first group"), "Rejected retry mutated retained waypoint");
+            feedback(preview);
+            fields[4].set(client, null);
+            fields[5].set(client, false); invoke(preview, "save");
+            require(client.waypoints().get(1) == retained && Objects.equals(retained.group, "first group"), "Inactive retry mutated retained waypoint");
+            feedback(preview);
+            fields[5].set(client, true);
+            fields[0].set(client, new MapInstance()); invoke(preview, "save");
+            require(client.waypoints().get(1) == retained && Objects.equals(retained.group, "first group"), "Instance switch mutated retained waypoint");
+            feedback(preview);
+            fields[0].set(client, fixture);
+            invoke(preview, "save");
+            Waypoint retried = client.waypoints().get(1);
+            require(retried != retained && Objects.equals(retried.id, id) && Objects.equals(retried.group, "second group") && Objects.equals(retained.group, "first group") && client.waypoints().size() == 2, "Pending retry did not replace an independent copy with the same ID");
+            Files.delete(dir.resolve("waypoints.json"));
+            invoke(preview, "save");
+            require(dismissed[0] == 1 && client.waypoints().size() == 2 && Objects.equals(client.waypoints().get(1).id, id), "Successful retry duplicated or failed to save waypoint");
+        } finally {
+            for (int i = 0; i < fields.length; i++) fields[i].set(client, saved[i]);
+            Files.deleteIfExists(importFile);
+            if (Files.exists(dir)) try (var paths = Files.walk(dir)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+}

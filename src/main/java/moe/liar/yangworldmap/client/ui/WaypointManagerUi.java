@@ -41,13 +41,13 @@ final class WaypointManagerUi {
                 .add(Ui.label("message").at(1,1).size(52,4).text(t("delete_confirm")))
                 .add(Ui.button("confirm").at(1,8).size(20,5).text(t("delete")).action("confirm"))
                 .add(Ui.button("cancel").at(23,8).size(20,5).text(t("cancel")).action("cancel")).build(), CONFIRM_SCHEMA);
-        event.registerPreview(CONFIRM, () -> confirm(() -> {}));
+        event.registerPreview(CONFIRM, () -> confirm(() -> {}, () -> {}));
         event.registerDefinition(Ui.window(IMPORT).title(t("import_preview")).cellSize(6).contentSize(70,22)
                 .add(Ui.label("summary").at(1,1).size(68,8).bind("text","summary"))
                 .add(Ui.button("unique").at(1,12).size(21,5).text(t("skip_duplicates")).action("unique"))
                 .add(Ui.button("all").at(24,12).size(21,5).text(t("include_duplicates")).action("all"))
                 .add(Ui.button("cancel").at(47,12).size(21,5).text(t("cancel")).action("cancel")).build(), IMPORT_SCHEMA);
-        event.registerPreview(IMPORT, () -> importConfirmation("Preview", ignored -> {}));
+        event.registerPreview(IMPORT, () -> importConfirmation("Preview", ignored -> {}, () -> {}));
     }
     static void open() {
         MapClient c = MapClient.get();
@@ -89,17 +89,20 @@ final class WaypointManagerUi {
         return metres < 1000 ? Math.round(metres)+" m" : String.format(Locale.ROOT,"%.1f km",metres/1000);
     }
     private static void close() { if (Minecraft.getInstance().screen != null) Minecraft.getInstance().screen.onClose(); }
-    private static BindingContext confirm(Runnable apply) {
-        return BindingContext.builder(CONFIRM_SCHEMA).action("confirm", a -> { apply.run(); close(); })
-                .action("cancel", a -> close()).build();
+    private static BindingContext confirm(Runnable apply, Runnable dismiss) {
+        return BindingContext.builder(CONFIRM_SCHEMA).action("confirm", a -> { apply.run(); dismiss.run(); })
+                .action("cancel", a -> dismiss.run()).build();
     }
-    private static BindingContext importConfirmation(String summary, java.util.function.Consumer<Boolean> apply) {
+    private static BindingContext importConfirmation(String summary, java.util.function.Consumer<Boolean> apply, Runnable dismiss) {
         return BindingContext.builder(IMPORT_SCHEMA).value("summary",String.class,() -> summary)
-                .action("unique",a -> { apply.accept(false); close(); })
-                .action("all",a -> { apply.accept(true); close(); }).action("cancel",a -> close()).build();
+                .action("unique",a -> { apply.accept(false); dismiss.run(); })
+                .action("all",a -> { apply.accept(true); dismiss.run(); }).action("cancel",a -> dismiss.run()).build();
     }
     private static UiDocument document() { return BundledLayouts.load("waypoints"); }
     private static BindingContext bindings(boolean live) {
+        return bindings(live, MapUi::openDocument, WaypointManagerUi::close);
+    }
+    static BindingContext bindings(boolean live, java.util.function.BiConsumer<String, BindingContext> open, Runnable dismiss) {
         class State implements ItemSource<Waypoint> {
             String query="", group="", filter="", selected, message="", path="";
             boolean trash, fileOpen;
@@ -153,6 +156,11 @@ final class WaypointManagerUi {
                 refresh();
             }
             void groups() { MapClient.get().markGroupsChanged(); MapClient.get().saveJourney(); revision++; }
+            boolean writable(MapClient client, String instance) {
+                if (client == MapClient.get() && instance != null && Objects.equals(instance, client.instanceId()) && client.active() && !client.dataReadOnly()) return true;
+                message=t("save_failed").getString();
+                return false;
+            }
             BindingContext context;
             void menu(String id, dev.fallacy.lib.ui.binding.ActionContext action) {
                 switch(id) {
@@ -180,7 +188,7 @@ final class WaypointManagerUi {
                 .action("clear",a -> { s.checked.clear(); s.revision++; })
                 .action("edit",a -> { if(a.value()!=null && !Objects.toString(a.value(),"").isEmpty()) s.selected=Objects.toString(a.value(),""); Waypoint p=s.selected(); if(p!=null && !s.trash) MapUi.editWaypoint(p); })
                 .action("add",a -> { if (!live || !MapClient.get().active() || MapClient.get().dataReadOnly()) return; var c=MapClient.get(); var pos=c.currentPosition(); Waypoint p=c.newWaypoint(pos.x(),null,pos.z(),pos.dimension(),"unknown"); p.name=Component.translatable("yangworldmap.ui.default_waypoint",c.waypoints().size()+1).getString(); MapUi.editWaypoint(p); })
-                .action("navigate",a -> { Waypoint p=s.selected(); if(live && p!=null && !s.trash && MapClient.get().enabled("navigation.enabled")) MapClient.get().navigateViaPortal(p); })
+                .action("navigate",a -> { Waypoint p=s.selected(); if(live && p!=null && !s.trash) { var c=MapClient.get(); s.message=!c.active() ? t("select_world").getString() : !c.enabled("navigation.enabled") ? t("disabled").getString() : c.navigateViaPortal(p) ? "" : t("exploration.portal_route_missing").getString(); } })
                 .action("permanent",a -> { if(live) { s.message=MapClient.get().saveTemporaryTarget() ? "" : t("save_failed_retry").getString(); s.refresh(); } })
                 .action("retry",a -> { if(live) s.persist(); })
                 .action("processed",a -> { Waypoint p=s.selected(); if(live && p!=null && !s.trash && "death".equals(p.type) && !MapClient.get().dataReadOnly()) { p.processed=!p.processed; p.updatedAt=System.currentTimeMillis(); s.persist(); } })
@@ -188,7 +196,7 @@ final class WaypointManagerUi {
                 .action("toggle",a -> { if(!live || s.trash || MapClient.get().readOnly() || s.checked.isEmpty()) return; long now=System.currentTimeMillis(); boolean show=s.cache.stream().filter(p -> s.checked.contains(p.id)).noneMatch(p -> p.enabled); s.cache.stream().filter(p -> s.checked.contains(p.id)).forEach(p -> { p.enabled=show; p.updatedAt=now; }); s.persist(); })
                 .action("toggleGroup",a -> { if(!live || MapClient.get().readOnly() || s.filter.isEmpty()) return; var c=MapClient.get(); var g=c.groups().stream().filter(x -> Objects.equals(x.name,s.filter)).findFirst().orElse(null); if(g==null) { g=new WaypointManager.Group(s.filter); c.groups().add(g); } g.enabled=!g.enabled; s.groups(); })
                 .action("delete",a -> { if(live && s.trash) { if(!MapClient.get().dataReadOnly() && !s.checked.isEmpty()) { new WaypointManager(MapClient.get().waypoints()).restore(s.checked,System.currentTimeMillis()); s.checked.clear(); s.selected=null; s.persist(); } return; }
-                    if(!live || MapClient.get().dataReadOnly() || s.checked.isEmpty()) return; Set<String> ids=Set.copyOf(s.checked); MapUi.openDocument(CONFIRM,confirm(() -> { new WaypointManager(MapClient.get().waypoints()).delete(ids,System.currentTimeMillis()); s.deleted.clear(); s.deleted.addAll(ids); s.checked.clear(); s.selected=null; s.persist(); })); })
+                    if(!live || s.checked.isEmpty()) return; var client=MapClient.get(); String instance=client.instanceId(); if(!s.writable(client,instance)) return; Set<String> ids=Set.copyOf(s.checked); open.accept(CONFIRM,confirm(() -> { if(!s.writable(client,instance)) return; new WaypointManager(client.waypoints()).delete(ids,System.currentTimeMillis()); s.deleted.clear(); s.deleted.addAll(ids); s.checked.clear(); s.selected=null; s.persist(); },dismiss)); })
                 .action("undo",a -> { if(!live || MapClient.get().dataReadOnly() || s.deleted.isEmpty()) return; new WaypointManager(MapClient.get().waypoints()).restore(s.deleted,System.currentTimeMillis()); s.deleted.clear(); s.persist(); })
                 .action("restore",a -> { if(!live || MapClient.get().dataReadOnly() || !s.trash || s.checked.isEmpty()) return; new WaypointManager(MapClient.get().waypoints()).restore(s.checked,System.currentTimeMillis()); s.checked.clear(); s.selected=null; s.persist(); })
                 .action("move",a -> { if(!live || MapClient.get().dataReadOnly() || s.trash || s.checked.isEmpty() || s.group.isBlank()) return; new WaypointManager(MapClient.get().waypoints()).move(s.checked,s.group.trim(),System.currentTimeMillis()); s.persist(); })
@@ -199,23 +207,24 @@ final class WaypointManagerUi {
                         var points=new WaypointManager(MapClient.get().waypoints()).active(); if(csv) WaypointExchange.exportCsv(points,out); else WaypointExchange.exportJson(points,out);
                     } s.message=t("export_done").getString();
                 } catch(Exception e) { s.message=t("export_failed").getString()+": "+Objects.toString(e.getMessage(),""); } })
-                .action("import",a -> { if(!live || MapClient.get().readOnly() || s.path.isBlank()) return; try {
+                .action("import",a -> { if(!live || s.path.isBlank()) return; var client=MapClient.get(); String instance=client.instanceId(); if(!s.writable(client,instance)) return; try {
                     boolean csv=s.path.toLowerCase(Locale.ROOT).endsWith(".csv");
                     if (!csv && !s.path.toLowerCase(Locale.ROOT).endsWith(".json")) throw new java.io.IOException(t("invalid_file_type").getString());
                     WaypointExchange.Preview preview;
                     try(var in=java.nio.file.Files.newBufferedReader(java.nio.file.Path.of(s.path),java.nio.charset.StandardCharsets.UTF_8)) {
-                        preview=WaypointExchange.preview(csv ? WaypointExchange.importCsv(in) : WaypointExchange.importJson(in),MapClient.get().waypoints());
+                        preview=WaypointExchange.preview(csv ? WaypointExchange.importCsv(in) : WaypointExchange.importJson(in),client.waypoints());
                     }
                     String names=preview.points().stream().limit(5).map(p -> Objects.toString(p.name,"")).collect(java.util.stream.Collectors.joining("、"));
                     String summary=Component.translatable("yangworldmap.ui.import_summary",preview.points().size(),preview.duplicateRows().size()).getString()+"\n"+names;
-                    MapUi.openDocument(IMPORT,importConfirmation(summary,include -> {
+                    open.accept(IMPORT,importConfirmation(summary,include -> {
+                        if(!s.writable(client,instance)) return;
                         try {
-                            var latest=WaypointExchange.preview(preview.points(),MapClient.get().waypoints());
+                            var latest=WaypointExchange.preview(preview.points(),client.waypoints());
                             Set<Integer> duplicate=new HashSet<>(latest.duplicateRows());
                             var rows=java.util.stream.IntStream.range(0,latest.points().size()).filter(i -> include || !duplicate.contains(i)).boxed().toList();
-                            WaypointExchange.append(latest,rows,MapClient.get().waypoints()); s.persist();
+                            WaypointExchange.append(latest,rows,client.waypoints()); s.persist();
                         } catch(Exception e) { s.message=t("import_failed").getString()+": "+Objects.toString(e.getMessage(),""); }
-                    }));
+                    },dismiss));
                 } catch(Exception e) { s.message=t("import_failed").getString()+": "+Objects.toString(e.getMessage(),""); } })
                 .build();
         s.context=context;
