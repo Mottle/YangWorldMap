@@ -12,6 +12,9 @@ import java.util.Objects;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.core.MapInstance;
 import moe.liar.yangworldmap.core.Waypoint;
+import moe.liar.yangworldmap.core.WaypointManager;
+import moe.liar.yangworldmap.client.exploration.ExplorationUi;
+import moe.liar.yangworldmap.client.render.MapViewState;
 import moe.liar.yangworldmap.storage.WaypointExchange;
 
 /** Invoked on the client thread by the opt-in world smoke driver. */
@@ -54,6 +57,47 @@ public final class WaypointMutationSmoke {
             client.waypoints().add(existing);
             Waypoint incoming = new Waypoint(); incoming.name = "Smoke import"; incoming.x = 71;
             try (var writer = Files.newBufferedWriter(importFile)) { WaypointExchange.exportJson(List.of(incoming), writer); }
+
+            Waypoint[] draft = {null}; int[] portalOpens = {0}; BindingContext[] confirmation = {null};
+            BindingContext controls = WaypointManagerUi.bindings(true, (id, binding) -> confirmation[0] = binding, () -> {},
+                    point -> draft[0] = point, () -> portalOpens[0]++);
+            invoke(controls, "add");
+            var position = client.currentPosition();
+            require(draft[0] != null && Objects.equals(draft[0].y, position.y()) && Objects.equals(draft[0].ySource, "player")
+                    && draft[0].x == position.x() && draft[0].z == position.z(), "New waypoint did not use the player's position");
+            require(Objects.equals(controls.read("selectionHint", String.class), net.minecraft.network.chat.Component.translatable("yangworldmap.ui.multi_select_hint").getString()), "Missing multi-select hint");
+            invoke(controls, "selectAll"); invoke(controls, "delete");
+            require(confirmation[0] != null && Objects.equals(confirmation[0].read("message", String.class), net.minecraft.network.chat.Component.translatable("yangworldmap.ui.delete_confirm").getString()), "Missing recycle bin confirmation");
+            invoke(controls, "clear"); confirmation[0] = null; invoke(controls, "delete");
+            require(confirmation[0] == null, "Clear selection left a waypoint selected for deletion");
+            invoke(controls, "trash");
+            require(Objects.equals(controls.read("selectionHint", String.class), net.minecraft.network.chat.Component.translatable("yangworldmap.ui.trash_hint").getString()), "Missing recycle bin retention hint");
+            invoke(controls, "trash");
+            long now = System.currentTimeMillis();
+            Waypoint expired = new Waypoint(); expired.deletedAt = now - WaypointManager.TRASH_RETENTION;
+            Waypoint recent = new Waypoint(); recent.deletedAt = now - WaypointManager.TRASH_RETENTION + 1;
+            List<Waypoint> trash = new ArrayList<>(List.of(expired, recent));
+            require(new WaypointManager(trash).purge(now) == 1 && trash.equals(List.of(recent)), "Recycle bin retention boundary failed");
+
+            Object oldEnabled = client.settings().localValue(fixture.id, "navigation.enabled");
+            try {
+                client.settings().setWorld(fixture.id, "navigation.enabled", true);
+                require(client.enabled("navigation.enabled"), "Smoke navigation is disabled by policy");
+                existing.dimension = Objects.equals(client.dimension(), "minecraft:the_nether") ? "minecraft:overworld" : "minecraft:the_nether";
+                controls.invoke("select", new ActionContext("select", "select", existing.id));
+                invoke(controls, "navigate");
+                require(!controls.read("portalHidden", Boolean.class) && controls.read("status", String.class).contains(net.minecraft.network.chat.Component.translatable("yangworldmap.ui.exploration.portal_route_missing").getString()), "Missing portal navigation recovery");
+                controls.write("query", "Smoke");
+                require(!controls.read("portalHidden", Boolean.class) && controls.read("status", String.class).contains(net.minecraft.network.chat.Component.translatable("yangworldmap.ui.exploration.portal_route_missing").getString()), "Refresh erased portal recovery");
+                invoke(controls, "portals"); require(portalOpens[0] == 1, "Portal entry did not open");
+                var method = ExplorationUi.class.getDeclaredMethod("bindings", MapViewState.class, boolean.class, String.class);
+                method.setAccessible(true);
+                BindingContext exploration = (BindingContext) method.invoke(null, new MapViewState(), false, "portal");
+                require(Objects.equals(exploration.read("page", String.class), "portal") && !exploration.read("hide_portal", Boolean.class), "Portal page did not open directly");
+            } finally {
+                if (oldEnabled == null) client.settings().resetWorld(fixture.id, "navigation.enabled");
+                else client.settings().setWorld(fixture.id, "navigation.enabled", oldEnabled);
+            }
 
             for (String operation : List.of("delete", "import", "importUnique")) {
                 for (String condition : List.of("instance", "readonly", "inactive")) {

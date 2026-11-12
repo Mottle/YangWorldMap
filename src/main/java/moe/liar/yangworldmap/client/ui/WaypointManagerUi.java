@@ -6,6 +6,8 @@ import dev.fallacy.lib.ui.api.UiNode;
 import dev.fallacy.lib.ui.binding.*;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.client.exploration.ExplorationUi;
+import moe.liar.yangworldmap.client.render.MapViewState;
 import moe.liar.yangworldmap.core.Waypoint;
 import moe.liar.yangworldmap.core.WaypointManager;
 import moe.liar.yangworldmap.storage.WaypointExchange;
@@ -16,15 +18,16 @@ import net.minecraft.network.chat.Component;
 final class WaypointManagerUi {
     private static final String ID = "yangworldmap:waypoints", CONFIRM = "yangworldmap:waypoint_delete";
     private static final String TABLE = "waypoint_rows", TREE = "waypoint_groups", ALL_GROUPS = "__ywm_all_groups__";
-    private static final BindingSchema CONFIRM_SCHEMA = BindingSchema.builder().action("confirm").action("cancel").build();
+    private static final BindingSchema CONFIRM_SCHEMA = BindingSchema.builder().value("message", String.class, false).action("confirm").action("cancel").build();
     private static final String IMPORT = "yangworldmap:waypoint_import_confirm";
     private static final BindingSchema IMPORT_SCHEMA = BindingSchema.builder().value("summary",String.class,false)
             .action("unique").action("all").action("cancel").build();
     private static final BindingSchema SCHEMA = BindingSchema.builder()
             .value("query", String.class, true).value("group", String.class, true)
             .value("status", String.class, false).value("trashLabel", String.class, false).value("path",String.class,true)
+            .value("selectionHint", String.class, false).value("portalHidden", Boolean.class, false)
             .action("select").action("selectGroup").action("edit").action("navigate").action("add").action("processed").action("archive").action("permanent").action("retry")
-            .action("delete").action("undo").action("move").action("toggle")
+            .action("delete").action("undo").action("move").action("toggle").action("portals")
             .action("toggleGroup").action("trash").action("restore").action("selectAll").action("clear").action("import").action("export").action("menu")
             .value("moveTargets", List.class, false).value("deleteLabel", String.class, false).value("fileHidden", Boolean.class, false)
             .collection(TABLE, Waypoint.class, "id").field(TABLE, "id", String.class)
@@ -37,10 +40,10 @@ final class WaypointManagerUi {
     static void register(RegisterUiEvent event) {
         event.registerDefinition(document(), SCHEMA);
         event.registerPreview(ID, () -> bindings(false));
-        event.registerDefinition(Ui.window(CONFIRM).title(t("delete")).cellSize(6).contentSize(54,16)
-                .add(Ui.label("message").at(1,1).size(52,4).text(t("delete_confirm")))
-                .add(Ui.button("confirm").at(1,8).size(20,5).text(t("delete")).action("confirm"))
-                .add(Ui.button("cancel").at(23,8).size(20,5).text(t("cancel")).action("cancel")).build(), CONFIRM_SCHEMA);
+        event.registerDefinition(Ui.window(CONFIRM).title(t("delete")).cellSize(6).contentSize(54,24)
+                .add(Ui.node("message","fallacy:text_block").at(1,1).size(52,13).bind("text","message"))
+                .add(Ui.button("confirm").at(1,17).size(20,5).text(t("delete")).action("confirm"))
+                .add(Ui.button("cancel").at(23,17).size(20,5).text(t("cancel")).action("cancel")).build(), CONFIRM_SCHEMA);
         event.registerPreview(CONFIRM, () -> confirm(() -> {}, () -> {}));
         event.registerDefinition(Ui.window(IMPORT).title(t("import_preview")).cellSize(6).contentSize(70,22)
                 .add(Ui.label("summary").at(1,1).size(68,8).bind("text","summary"))
@@ -83,14 +86,15 @@ final class WaypointManagerUi {
         var window = Minecraft.getInstance().getWindow();
         return com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_CONTROL)
                 || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_CONTROL)
-                || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SUPER);
+                || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SUPER)
+                || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SUPER);
     }
     private static String distance(double metres) {
         return metres < 1000 ? Math.round(metres)+" m" : String.format(Locale.ROOT,"%.1f km",metres/1000);
     }
     private static void close() { if (Minecraft.getInstance().screen != null) Minecraft.getInstance().screen.onClose(); }
     private static BindingContext confirm(Runnable apply, Runnable dismiss) {
-        return BindingContext.builder(CONFIRM_SCHEMA).action("confirm", a -> { apply.run(); dismiss.run(); })
+        return BindingContext.builder(CONFIRM_SCHEMA).value("message",String.class,() -> t("delete_confirm").getString()).action("confirm", a -> { apply.run(); dismiss.run(); })
                 .action("cancel", a -> dismiss.run()).build();
     }
     private static BindingContext importConfirmation(String summary, java.util.function.Consumer<Boolean> apply, Runnable dismiss) {
@@ -103,9 +107,13 @@ final class WaypointManagerUi {
         return bindings(live, MapUi::openDocument, WaypointManagerUi::close);
     }
     static BindingContext bindings(boolean live, java.util.function.BiConsumer<String, BindingContext> open, Runnable dismiss) {
+        return bindings(live, open, dismiss, MapUi::editWaypoint, () -> ExplorationUi.openPortals(MapUi.viewState()));
+    }
+    static BindingContext bindings(boolean live, java.util.function.BiConsumer<String, BindingContext> open, Runnable dismiss,
+                                   java.util.function.Consumer<Waypoint> edit, Runnable portals) {
         class State implements ItemSource<Waypoint> {
             String query="", group="", filter="", selected, message="", path="";
-            boolean trash, fileOpen;
+            boolean trash, fileOpen, portalNeeded;
             long revision;
             long observed = Long.MIN_VALUE;
             final Set<String> checked=new LinkedHashSet<>(), deleted=new LinkedHashSet<>();
@@ -174,21 +182,24 @@ final class WaypointManagerUi {
                 .value("query",String.class,MutableValue.of(() -> s.query,v -> { String next=Objects.toString(v,""); if (!next.equals(s.query)) { s.query=next; s.refresh(); } }))
                 .value("group",String.class,MutableValue.of(() -> s.group,v -> s.group=Objects.toString(v,"")))
                 .value("path",String.class,MutableValue.of(() -> s.path,v -> s.path=Objects.toString(v,"")))
-                .value("status",String.class,() -> (s.message.isEmpty() ? "" : s.message+"  ·  ")+Component.translatable("yangworldmap.ui.selection_count",s.checked.size(),s.cache.size()).getString()+(s.trash ? "  ·  "+t("trash_hint").getString() : ""))
+                .value("status",String.class,() -> (s.message.isEmpty() ? "" : s.message+"  ·  ")+Component.translatable("yangworldmap.ui.selection_count",s.checked.size(),s.cache.size()).getString())
+                .value("selectionHint",String.class,() -> t(s.trash ? "trash_hint" : "multi_select_hint").getString())
+                .value("portalHidden",Boolean.class,() -> !s.portalNeeded)
                 .value("trashLabel",String.class,() -> t(s.trash ? "back_to_waypoints" : "recycle_bin").getString())
                 .value("deleteLabel",String.class,() -> t(s.trash ? "restore" : "delete").getString())
                 // A click selects one row; Ctrl/Cmd-click adds or removes rows for batch actions.
-                .action("select",a -> { String id=Objects.toString(a.value(),""); s.selected=id; if(controlDown()) { if(!s.checked.add(id)) s.checked.remove(id); } else { s.checked.clear(); s.checked.add(id); } s.revision++; })
+                .action("select",a -> { String id=Objects.toString(a.value(),""); s.selected=id; s.portalNeeded=false; if(controlDown()) { if(!s.checked.add(id)) s.checked.remove(id); } else { s.checked.clear(); s.checked.add(id); } s.revision++; })
                 .value("fileHidden",Boolean.class,() -> !s.fileOpen)
                 .value("moveTargets",List.class,() -> s.roots().stream().filter(g -> !g.equals(ALL_GROUPS)).map(g -> Map.<String,Object>of("value",g,"label",UiLabels.group(g))).toList())
                 .action("menu",a -> { String id=a.value() instanceof Map<?,?> m ? Objects.toString(m.get("id"),"") : Objects.toString(a.value(),""); s.menu(id,a); })
-                .action("selectGroup",a -> { String g=Objects.toString(a.value(),""); s.filter=g.equals(ALL_GROUPS) ? "" : g; if(!s.filter.isEmpty()) s.group=s.filter; s.checked.clear(); s.selected=null; s.refresh(); })
-                .action("trash",a -> { s.trash=!s.trash; s.checked.clear(); s.selected=null; s.refresh(); })
+                .action("selectGroup",a -> { String g=Objects.toString(a.value(),""); s.filter=g.equals(ALL_GROUPS) ? "" : g; if(!s.filter.isEmpty()) s.group=s.filter; s.checked.clear(); s.selected=null; s.portalNeeded=false; s.refresh(); })
+                .action("trash",a -> { s.trash=!s.trash; s.checked.clear(); s.selected=null; s.portalNeeded=false; s.refresh(); })
                 .action("selectAll",a -> { s.cache.forEach(p -> s.checked.add(p.id)); s.revision++; })
                 .action("clear",a -> { s.checked.clear(); s.revision++; })
-                .action("edit",a -> { if(a.value()!=null && !Objects.toString(a.value(),"").isEmpty()) s.selected=Objects.toString(a.value(),""); Waypoint p=s.selected(); if(p!=null && !s.trash) MapUi.editWaypoint(p); })
-                .action("add",a -> { if (!live || !MapClient.get().active() || MapClient.get().dataReadOnly()) return; var c=MapClient.get(); var pos=c.currentPosition(); Waypoint p=c.newWaypoint(pos.x(),null,pos.z(),pos.dimension(),"unknown"); p.name=Component.translatable("yangworldmap.ui.default_waypoint",c.waypoints().size()+1).getString(); MapUi.editWaypoint(p); })
-                .action("navigate",a -> { Waypoint p=s.selected(); if(live && p!=null && !s.trash) { var c=MapClient.get(); s.message=!c.active() ? t("select_world").getString() : !c.enabled("navigation.enabled") ? t("disabled").getString() : c.navigateViaPortal(p) ? "" : t("exploration.portal_route_missing").getString(); } })
+                .action("edit",a -> { if(a.value()!=null && !Objects.toString(a.value(),"").isEmpty()) s.selected=Objects.toString(a.value(),""); Waypoint p=s.selected(); if(p!=null && !s.trash) edit.accept(p); })
+                .action("add",a -> { if (!live || !MapClient.get().active() || MapClient.get().dataReadOnly()) return; var c=MapClient.get(); var pos=c.currentPosition(); Waypoint p=c.newWaypoint(pos.x(),pos.y(),pos.z(),pos.dimension(),"player"); p.name=Component.translatable("yangworldmap.ui.default_waypoint",c.waypoints().size()+1).getString(); edit.accept(p); })
+                .action("navigate",a -> { Waypoint p=s.selected(); s.portalNeeded=false; if(live && p!=null && !s.trash) { var c=MapClient.get(); if (!c.active()) s.message=t("select_world").getString(); else if (!c.enabled("navigation.enabled")) s.message=t("disabled").getString(); else if (c.navigateViaPortal(p)) s.message=""; else { s.portalNeeded=!Objects.equals(c.dimension(),p.dimension); s.message=t("exploration.portal_route_missing").getString(); } } })
+                .action("portals",a -> { if (s.portalNeeded) portals.run(); })
                 .action("permanent",a -> { if(live) { s.message=MapClient.get().saveTemporaryTarget() ? "" : t("save_failed_retry").getString(); s.refresh(); } })
                 .action("retry",a -> { if(live) s.persist(); })
                 .action("processed",a -> { Waypoint p=s.selected(); if(live && p!=null && !s.trash && "death".equals(p.type) && !MapClient.get().dataReadOnly()) { p.processed=!p.processed; p.updatedAt=System.currentTimeMillis(); s.persist(); } })

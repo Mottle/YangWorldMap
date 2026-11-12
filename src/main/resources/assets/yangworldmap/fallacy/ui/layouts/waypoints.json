@@ -21,7 +21,7 @@
     "anchor": "center",
     "initialSize": [
       420,
-      214
+      310
     ],
     "draggable": true,
     "resizable": true,
@@ -39,10 +39,10 @@
       "column": 0,
       "row": 0,
       "columnSpan": 420,
-      "rowSpan": 214
+      "rowSpan": 310
     },
     "props": {
-      "showScrollbar": false
+      "showScrollbar": true
     },
     "children": [
       {
@@ -50,7 +50,7 @@
         "type": "fallacy:column",
         "layout": {
           "columnSpan": 420,
-          "rowSpan": 214,
+          "rowSpan": 310,
           "column": 0,
           "row": 0
         },
@@ -130,6 +130,69 @@
                 }
               }
             ]
+          },
+          {
+            "id": "selection_controls",
+            "type": "fallacy:row",
+            "layout": {
+              "columnSpan": 404,
+              "rowSpan": 20
+            },
+            "props": {
+              "gap": 4,
+              "shrink": 0
+            },
+            "children": [
+              {
+                "id": "select_all",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 76,
+                  "rowSpan": 20
+                },
+                "props": {
+                  "text": {
+                    "translate": "yangworldmap.ui.select_all"
+                  }
+                },
+                "events": {
+                  "activate": "selectAll"
+                }
+              },
+              {
+                "id": "clear_selection",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 92,
+                  "rowSpan": 20
+                },
+                "props": {
+                  "text": {
+                    "translate": "yangworldmap.ui.clear_selection"
+                  }
+                },
+                "events": {
+                  "activate": "clear"
+                }
+              }
+            ]
+          },
+          {
+            "id": "selection_hint",
+            "type": "fallacy:text_block",
+            "layout": {
+              "columnSpan": 404,
+              "rowSpan": 32
+            },
+            "props": {
+              "shrink": 0
+            },
+            "bindings": {
+              "text": {
+                "source": "selectionHint",
+                "mode": "read"
+              }
+            }
           },
           {
             "id": "body",
@@ -367,6 +430,42 @@
             ]
           },
           {
+            "id": "portal_row",
+            "type": "fallacy:row",
+            "layout": {
+              "columnSpan": 404,
+              "rowSpan": 20
+            },
+            "props": {
+              "gap": 4,
+              "shrink": 0
+            },
+            "bindings": {
+              "collapsed": {
+                "source": "portalHidden",
+                "mode": "read"
+              }
+            },
+            "children": [
+              {
+                "id": "open_portals",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 130,
+                  "rowSpan": 20
+                },
+                "props": {
+                  "text": {
+                    "translate": "yangworldmap.ui.link_portals"
+                  }
+                },
+                "events": {
+                  "activate": "portals"
+                }
+              }
+            ]
+          },
+          {
             "id": "file_row",
             "type": "fallacy:row",
             "layout": {
@@ -445,7 +544,7 @@
             "type": "fallacy:row",
             "layout": {
               "columnSpan": 404,
-              "rowSpan": 16
+              "rowSpan": 40
             },
             "props": {
               "gap": 4,
@@ -454,10 +553,10 @@
             "children": [
               {
                 "id": "status",
-                "type": "fallacy:label",
+                "type": "fallacy:text_block",
                 "layout": {
                   "columnSpan": 200,
-                  "rowSpan": 16
+                  "rowSpan": 40
                 },
                 "props": {
                   "grow": 1,
