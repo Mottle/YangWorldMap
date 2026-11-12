@@ -601,5 +601,11 @@
   "yangworldmap.ui.exploration.track_recording": "记录轨迹",
   "yangworldmap.ui.exploration.export_hint": "坐标为方块坐标；导出 PNG 保存在地图数据目录的 exports 文件夹",
   "yangworldmap.setting.minimap.showFrame": "显示边框",
-  "yangworldmap.setting.minimap.showNorth": "显示北方标记"
+  "yangworldmap.setting.minimap.showNorth": "显示北方标记",
+  "yangworldmap.setting.minimap.autoSize": "根据窗口自动调整大小",
+  "yangworldmap.setting.minimap.enlargeMode": "临时放大方式",
+  "yangworldmap.ui.hud_preset_none": "不使用预设",
+  "yangworldmap.ui.hud_global_overridden": "当前世界的覆盖设置优先于所有世界设置",
+  "yangworldmap.ui.hud_enlarge_detail": "看清细节",
+  "yangworldmap.ui.hud_enlarge_area": "扩大视野"
 }

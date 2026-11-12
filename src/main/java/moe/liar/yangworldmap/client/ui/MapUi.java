@@ -28,6 +28,8 @@ public final class MapUi {
     private static HudHost.HudHandle navigationHud;
     private static String hudSignature = "";
     private static String navSignature = "";
+    private static final int INFORMATION_SHRINK_TICKS = 40;
+    private static int informationBand, informationBandShrink;
     private static String scaleCacheKey = "";
     private static long scaleCacheAt;
     private static Double targetScale;
@@ -219,7 +221,7 @@ public final class MapUi {
         MapClient c=MapClient.get(); if(c==null) return "";
         if(!c.active()) return c.recordingStatus();
         var p=c.currentPosition(); String info="";
-        if(p!=null && c.enabled("minimap.showCoordinates") && c.enabled("player.showCoordinates") && !c.enabled("privacy.hideCoordinates")) info=String.format("%.0f %.0f %.0f",p.x(),p.y()==null?0:p.y(),p.z());
+        String coordinates=p!=null && c.enabled("minimap.showCoordinates") && c.enabled("player.showCoordinates") && !c.enabled("privacy.hideCoordinates") ? String.format("%.0f %s %.0f",p.x(),p.y()==null?"?":String.format(java.util.Locale.ROOT,"%.0f",p.y()),p.z()) : "";
         var mc=net.minecraft.client.Minecraft.getInstance();
         if(c.enabled("minimap.showDirection") && c.enabled("player.showDirection") && !c.enabled("privacy.hideCoordinates") && mc.player!=null) info+=(info.isEmpty()?"":" · ")+mc.player.getDirection().getName().toUpperCase(java.util.Locale.ROOT);
         if(c.enabled("minimap.showDimension")) info+=(info.isEmpty()?"":" · ")+UiLabels.dimension(c.dimension());
@@ -231,11 +233,12 @@ public final class MapUi {
             if(!biome.isEmpty()) info += (info.isEmpty()?"":" · ")+UiLabels.biome(biome);
         }
         Waypoint target=c.navigation().target();
+        String targetLine="";
         if(target!=null && p!=null) {
             String height=c.enabled("privacy.hideCoordinates") || !c.enabled("player.showCoordinates") || target.y==null || p.y()==null ? "" : String.format(" · ΔY %.0f",target.y-p.y());
-            info += "\n" + (java.util.Objects.equals(target.dimension,p.dimension()) ? target.name+String.format(" · %.0f m",Math.hypot(target.x-p.x(),target.z-p.z()))+height : target.name+" · "+UiLabels.dimension(target.dimension));
+            targetLine=java.util.Objects.equals(target.dimension,p.dimension()) ? target.name+String.format(" · %.0f m",Math.hypot(target.x-p.x(),target.z-p.z()))+height : target.name+" · "+UiLabels.dimension(target.dimension);
         }
-        return info;
+        return java.util.stream.Stream.of(coordinates,info,targetLine).filter(line -> !line.isEmpty()).collect(java.util.stream.Collectors.joining("\n"));
     }
     private static BindingContext navBindings(boolean live) {
         return BindingContext.builder(NAV_SCHEMA).value("opacity",Double.class,() -> hudOpacity(live)).value("target", String.class, () -> {
@@ -363,27 +366,31 @@ public final class MapUi {
         int candidate = c.settings().integer(usePreset?preset+"size":"minimap.size", instance, c.dimension());
         var sizeLimit=c.settings().effective("minimap.size",instance,c.dimension());
         var window=net.minecraft.client.Minecraft.getInstance().getWindow();
-        int size=minimapSize(candidate,moe.liar.yangworldmap.client.MapKeys.ENLARGE.isDown(),sizeLimit.locked(),
-                ((Number)sizeLimit.value()).intValue(),sizeLimit.min()==null?null:((Number)sizeLimit.min()).intValue(),
-                sizeLimit.max()==null?null:((Number)sizeLimit.max()).intValue(),sizeLimit.allowed(),window.getGuiScaledWidth(),window.getGuiScaledHeight());
+        boolean autoSize=c.settings().bool("minimap.autoSize",instance,c.dimension());
+        boolean enlarged=moe.liar.yangworldmap.client.MapKeys.ENLARGE.isDown();
+        String information=hudInformation();
+        var fit=MinimapSizing.fit(candidate,autoSize,enlarged,sizeLimit,window.getGuiScaledWidth(),window.getGuiScaledHeight(),information);
+        int size=fit.size();
+        int infoHeight=reservedInformationHeight(fit.informationHeight(),Math.max(0,window.getGuiScaledHeight()-8-size));
         String anchor = c.settings().text(usePreset?preset+"position":"minimap.position", instance, c.dimension());
         if("custom".equals(anchor) && minimap==null) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); }
         String chat=c.settings().text("minimap.chatVisibility",instance,c.dimension());
-        String signature=size+":"+anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat;
+        String placement=anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat;
+        String signature=size+":"+infoHeight+":"+placement;
         if(minimap!=null && !signature.equals(hudSignature)) { minimap.close(); minimap=null; }
         if (visible && minimap == null) {
             int x = 4, y = 4;
             if ("custom".equals(anchor)) { anchor = "top_left"; x = STATE.hudX; y = STATE.hudY; }
-            UiDocument configured = Ui.hud(MINIMAP).cellSize(1).contentSize(size, size+24).anchor(anchor, x, y)
+            UiDocument configured = Ui.hud(MINIMAP).cellSize(1).contentSize(size, size+infoHeight).anchor(anchor, x, y)
                     .add(Ui.node("minimap", "yangworldmap:minimap_view").at(0, 0).size(size, size))
-                    .add(Ui.node("information","yangworldmap:minimap_info").at(0,size).size(size,24).bind("text","information").bind("opacity","opacity")).build();
+                    .add(Ui.node("information","yangworldmap:minimap_info").at(0,size).size(size,infoHeight).bind("text","information").bind("opacity","opacity")).build();
             minimap = UiClientIntegration.hud().show(SLOT, configured, hudBindings(true));
             hudSignature=signature;
             if (minimap != null) minimap.setVisibility(HudHost.HudVisibility.of(!"hide".equals(chat), false,
                     !c.settings().bool("minimap.hideWithDebug", instance, c.dimension()), true));
         }
         boolean showNav = !visible && c.navigation().target() != null && c.settings().bool("navigation.enabled", instance, c.dimension());
-        if(navigationHud!=null && !signature.equals(navSignature)){navigationHud.close();navigationHud=null;}
+        if(navigationHud!=null && !placement.equals(navSignature)){navigationHud.close();navigationHud=null;}
         if (!showNav && navigationHud != null) { navigationHud.close(); navigationHud = null; }
         if (showNav && navigationHud == null) {
             String navAnchor = "custom".equals(anchor) ? "top_left" : anchor;
@@ -391,25 +398,21 @@ public final class MapUi {
             UiDocument doc = Ui.hud(NAV).cellSize(1).contentSize(200,24).anchor(navAnchor,nx,ny)
                     .add(Ui.label("target").at(0,0).size(200,24).bind("text","target").bind("opacity","opacity")).build();
             navigationHud = UiClientIntegration.hud().show(SLOT,doc,navBindings(true));
-            navSignature=signature;
+            navSignature=placement;
             if(navigationHud!=null) navigationHud.setVisibility(HudHost.HudVisibility.of(!"hide".equals(chat),false,
                     !c.settings().bool("minimap.hideWithDebug",instance,c.dimension()),true));
         }
     }
-    public static int minimapSize(int candidate, boolean enlarged, boolean locked, int value, Integer min, Integer max,
-                           java.util.List<?> allowed, int width, int height) {
-        long size=enlarged ? (long)candidate*2 : candidate;
-        if(locked) size=value;
-        else {
-            if(min!=null) size=Math.max(size,min);
-            if(max!=null) size=Math.min(size,max);
-            if(!allowed.isEmpty()) {
-                boolean found=false; for(Object entry:allowed) if(entry instanceof Number n && n.longValue()==size) { found=true; break; }
-                if(!found) size=((Number)allowed.get(0)).longValue();
-            }
-        }
-        return (int)Math.max(0,Math.min(size,Math.max(0,Math.min(width-8,height-32))));
+    /**
+     * The information band grows at once but shrinks only after it stays smaller for a while, so text that
+     * wraps back and forth at a line boundary does not rebuild the HUD every few ticks.
+     */
+    private static int reservedInformationHeight(int needed, int available) {
+        if(needed>informationBand || informationBand>available) { informationBand=needed; informationBandShrink=0; }
+        else if(needed<informationBand && ++informationBandShrink>=INFORMATION_SHRINK_TICKS) { informationBand=needed; informationBandShrink=0; }
+        else if(needed==informationBand) informationBandShrink=0;
+        return informationBand;
     }
-    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } }
+    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; }
     public static void refreshHud() { disconnect(); }
 }

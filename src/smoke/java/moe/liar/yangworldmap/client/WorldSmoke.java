@@ -321,7 +321,11 @@ public final class WorldSmoke {
                     capture(mc, "world-map-iso-far.png", "iso-far-done");
                 }
                 case "iso-far-done" -> { mc.setScreen(null); next("hud-editor-open"); }
-                case "hud-editor-open" -> { moe.liar.yangworldmap.client.ui.MapUi.openHudEditor(); frames=0; next("hud-editor-render"); }
+                case "hud-editor-open" -> {
+                    moe.liar.yangworldmap.client.ui.HudExperienceSmoke.run();
+                    results.add("HUD editor scope, active preset and shared sizing behavior verified");
+                    moe.liar.yangworldmap.client.ui.MapUi.openHudEditor(); frames=0; next("hud-editor-render");
+                }
                 case "hud-editor-render" -> {
                     if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:hud_editor")==null) return;
                     if (++frames < 60) return;

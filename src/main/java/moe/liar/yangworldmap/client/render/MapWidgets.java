@@ -527,9 +527,10 @@ public final class MapWidgets {
                 pos=new Coordinates.Position(interpolated.x,interpolated.y,interpolated.z,d);
             }
             MapViewState view=state(c);
-            String activePreset=text(m,"minimap.preset.active",d); boolean usePreset=!activePreset.equals("none");
+            String activePreset=view.hudPreviewSetting==null?text(m,"minimap.preset.active",d):(String)view.hudPreviewSetting.apply("minimap.preset.active"); boolean usePreset=!activePreset.equals("none");
             String preset="minimap.preset."+activePreset+".";
-            int coverage=integer(m,usePreset?preset+"coverage":"minimap.coverage",d);
+            String coverageKey=usePreset?preset+"coverage":"minimap.coverage";
+            int coverage=view.hudPreviewSetting==null?integer(m,coverageKey,d):((Number)view.hudPreviewSetting.apply(coverageKey)).intValue();
             if (usePreset) {
                 var limit=m.settings().effective("minimap.coverage",instance(m),d);
                 if (limit.locked()) coverage=((Number)limit.value()).intValue();
@@ -539,15 +540,21 @@ public final class MapWidgets {
                     if (!limit.allowed().isEmpty() && !limit.allowed().contains(coverage)) coverage=((Number)limit.allowed().get(0)).intValue();
                 }
             }
-            if(MapKeys.ENLARGE.isDown()) {
+            String enlargeMode=view.hudPreviewSetting==null?text(m,"minimap.enlargeMode",d):(String)view.hudPreviewSetting.apply("minimap.enlargeMode");
+            if(MapKeys.ENLARGE.isDown() && "area".equals(enlargeMode)) {
                 coverage=Math.min(8192,coverage*2);
                 var limit=m.settings().effective("minimap.coverage",instance(m),d);
                 if(limit.locked()) coverage=((Number)limit.value()).intValue();
-                else if(limit.max()!=null) coverage=Math.min(coverage,((Number)limit.max()).intValue());
+                else {
+                    if(limit.min()!=null) coverage=Math.max(coverage,((Number)limit.min()).intValue());
+                    if(limit.max()!=null) coverage=Math.min(coverage,((Number)limit.max()).intValue());
+                    if(!limit.allowed().isEmpty() && !limit.allowed().contains(coverage)) coverage=((Number)limit.allowed().get(0)).intValue();
+                }
             }
             double zoom=Math.min(b.width(),b.height())/(double)Math.max(1,coverage);
-            boolean circle="circle".equals(text(m,usePreset?preset+"shape":"minimap.shape",d));
-            boolean rotating=bool(m,usePreset?preset+"rotate":"minimap.rotate",d);
+            String shapeKey=usePreset?preset+"shape":"minimap.shape", rotateKey=usePreset?preset+"rotate":"minimap.rotate";
+            boolean circle="circle".equals(view.hudPreviewSetting==null?text(m,shapeKey,d):view.hudPreviewSetting.apply(shapeKey));
+            boolean rotating=view.hudPreviewSetting==null?bool(m,rotateKey,d):(Boolean)view.hudPreviewSetting.apply(rotateKey);
             if (usePreset) {
                 var rotation=m.settings().effective("minimap.rotate",instance(m),d);
                 if (rotation.locked()) rotating=(Boolean)rotation.value();
@@ -638,9 +645,9 @@ public final class MapWidgets {
             Object raw=c.isBound("text")?c.bound("text",c.property("text")):c.property("text");
             String text=raw==null?"":raw.toString(); if(text.isBlank()) return;
             UiRenderContext r=c.render(); PixelRect b=c.bounds(); int y=b.y()+1;
-            for(String line:text.split("\n")) {
-                if(y+r.fontHeight()>b.bottom()) break;
-                Component t=Component.literal(line); var seq=r.ellipsize(t,Math.max(1,b.width()-6)).getVisualOrderText(); int w=r.textWidth(seq);
+            for(var seq:Minecraft.getInstance().font.split(Component.literal(text),Math.max(1,b.width()-6))) {
+                if(y+r.fontHeight()>b.bottom()) return;
+                int w=r.textWidth(seq);
                 int x=b.x()+Math.max(0,(b.width()-w)/2);
                 r.fill(x-3,y-1,w+6,r.fontHeight()+2,0x90000000);
                 r.text(seq,x,y,0xffffffff,true); y+=r.fontHeight()+3;
@@ -649,22 +656,31 @@ public final class MapWidgets {
     }
     /** Layout editor surface: shows the real minimap at the draft position; drag moves it, the wheel resizes it. */
     private static final class Preview implements WidgetType {
-        private static final int INFO=24, MARGIN=4, SNAP=6, ACCENT=0xfff2b33d;
+        private static final int MARGIN=4, SNAP=6, ACCENT=0xfff2b33d;
         private final Minimap minimap=new Minimap();
         public String id(){return "yangworldmap:hud_preview";} public LayoutKind layoutKind(){return LayoutKind.LEAF;}
         public void unmounted(WidgetContext c) { minimap.unmounted(c); }
         private double scale(WidgetContext c) {var window=Minecraft.getInstance().getWindow(); return Math.max(.01,Math.min(c.bounds().width()/(double)Math.max(1,window.getGuiScaledWidth()),c.bounds().height()/(double)Math.max(1,window.getGuiScaledHeight())));}
         private static int screenW(){return Minecraft.getInstance().getWindow().getGuiScaledWidth();}
         private static int screenH(){return Minecraft.getInstance().getWindow().getGuiScaledHeight();}
+        private static String information(MapViewState s) {
+            return s.hudPreviewInfo==null ? "" : java.util.Objects.toString(s.hudPreviewInfo.get(), "");
+        }
+        private static int informationHeight(MapViewState s) {
+            if(s.hudPreviewInfoHeight>=0) return s.hudPreviewInfoHeight;
+            int side=Math.max(0,ir(s.hudPreviewSize));
+            return Math.min(Math.max(0,screenH()-8-side),moe.liar.yangworldmap.client.ui.MinimapSizing.informationHeight(information(s),side));
+        }
         /** Minimap plus its information band, in preview pixels. */
         private PixelRect frame(WidgetContext c) {
             PixelRect b=c.bounds(); MapViewState s=state(c); double scale=scale(c);
-            int side=Math.max(4,ir(s.hudPreviewSize*scale)), height=side+ir(INFO*scale);
+            int side=Math.max(4,ir(s.hudPreviewSize*scale)), height=side+ir(informationHeight(s)*scale);
             int x=Math.max(b.x(),Math.min(b.right()-side,b.x()+ir(s.hudX*scale))), y=Math.max(b.y(),Math.min(b.bottom()-height,b.y()+ir(s.hudY*scale)));
             return new PixelRect(x,y,Math.min(side,b.width()),Math.min(height,b.height()));
         }
         public void render(WidgetContext c) {
             PixelRect b=c.bounds(); MapViewState s=state(c); var r=c.render(); r.fill(b,0x30000000);
+            if(s.hudPreviewRefresh!=null) s.hudPreviewRefresh.run();
             PixelRect f=frame(c); int side=f.width(); PixelRect map=new PixelRect(f.x(),f.y(),side,Math.min(side,f.height()));
             boolean dragging=c.state("hud.grab") instanceof double[];
             int[] guides=c.state("hud.guides") instanceof int[] g ? g : null;
@@ -676,8 +692,20 @@ public final class MapWidgets {
             r.fill(map,0x80202226);
             MapClient m=MapClient.get();
             if(m!=null && m.terrain()!=null && m.currentPosition()!=null) minimap.draw(c,map,Math.max(0,Math.min(1,s.hudPreviewOpacity)));
-            String[] info=s.hudPreviewInfo==null ? new String[0] : s.hudPreviewInfo.get().split("\n");
-            for(int i=0;i<info.length && i<2;i++) if(!info[i].isEmpty()) r.text(info[i],f.x()+2,f.y()+side+2+i*10,0xffffffff,true);
+            String info=information(s); int bandHeight=Math.max(0,f.height()-side);
+            if(!info.isBlank() && bandHeight>0) {
+                int logicalSide=Math.max(1,ir(s.hudPreviewSize));
+                int logicalHeight=informationHeight(s), y=f.y()+side+1;
+                r.pushClip(new PixelRect(f.x(),f.y()+side,f.width(),bandHeight));
+                r.pushTransform((float)scale(c),f.x(),f.y()+side);
+                for(var line:Minecraft.getInstance().font.split(Component.literal(info),Math.max(1,logicalSide-6))) {
+                    if(y+r.fontHeight()>f.y()+side+logicalHeight) break;
+                    int width=r.textWidth(line), x=f.x()+Math.max(0,(logicalSide-width)/2);
+                    r.fill(x-3,y-1,width+6,r.fontHeight()+2,0x90000000);
+                    r.text(line,x,y,0xffffffff,true); y+=r.fontHeight()+3;
+                }
+                r.popTransform(); r.popClip();
+            }
             boolean hover=f.contains(c.mouseX(),c.mouseY());
             r.outline(f,1,dragging||hover?ACCENT:0x99ffffff);
             r.text(Math.round(s.hudPreviewSize)+" px",f.x()+3,f.y()+3,0xffffffff,true);
@@ -692,7 +720,7 @@ public final class MapWidgets {
         public void pointerCancelled(WidgetContext c){ c.putState("hud.grab",null); c.putState("hud.guides",null); }
         public boolean mouseDragged(WidgetContext c,MouseButtonEvent e,double dx,double dy){
             if(e.button()!=0 || !(c.state("hud.grab") instanceof double[] grab)) return false;
-            MapViewState s=state(c); double scale=scale(c); int side=ir(s.hudPreviewSize), height=side+INFO;
+            MapViewState s=state(c); double scale=scale(c); int side=ir(s.hudPreviewSize), height=side+informationHeight(s);
             int x=ir((e.x()-c.bounds().x())/scale-grab[0]), y=ir((e.y()-c.bounds().y())/scale-grab[1]);
             int maxX=Math.max(0,screenW()-side), maxY=Math.max(0,screenH()-height);
             int gx=-1, gy=-1;

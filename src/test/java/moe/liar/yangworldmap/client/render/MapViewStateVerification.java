@@ -33,10 +33,10 @@ public final class MapViewStateVerification {
             near((rx-rz)*2*s.zoom,48); near((rx+rz)*s.zoom,-16);
         }
         var none=java.util.List.of();
-        check(moe.liar.yangworldmap.client.ui.MapUi.minimapSize(100,true,false,100,null,150,none,800,600)==150,"enlargement must respect maximum");
-        check(moe.liar.yangworldmap.client.ui.MapUi.minimapSize(100,true,true,120,null,null,none,800,600)==120,"enlargement must respect locked size");
-        check(moe.liar.yangworldmap.client.ui.MapUi.minimapSize(100,true,false,100,null,null,java.util.List.of(100,150),800,600)==100,"enlargement must respect allowed sizes");
-        check(moe.liar.yangworldmap.client.ui.MapUi.minimapSize(100,true,false,100,null,150,none,100,100)==68,"screen fit applies after policy");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,false,100,null,150,none,800,600)==150,"enlargement must respect maximum");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,true,120,null,null,none,800,600)==120,"enlargement must respect locked size");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,false,100,null,null,java.util.List.of(100,150),800,600)==100,"enlargement must respect allowed sizes");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,false,100,null,150,none,100,100)==68,"screen fit applies after policy");
         Object first=new Object(), second=new Object();
         int[] closes={0};
         s.openContextMenu(first,()->{closes[0]++; s.contextMenuClosed(first);});

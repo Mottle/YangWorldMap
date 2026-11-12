@@ -14,20 +14,25 @@ import java.util.Map;
 final class HudEditorUi {
     private static final String ID="yangworldmap:hud_editor";
     private static final BindingSchema SCHEMA=BindingSchema.builder().value("size",Double.class,true).value("opacity",Double.class,true)
-            .value("preset",String.class,true).value("status",String.class,false)
+            .value("preset",String.class,true).value("scope",String.class,true).value("autoSize",Boolean.class,true).value("enlargeMode",String.class,true).value("status",String.class,false)
             .action("save").action("close").action("reset").action("topLeft").action("topRight").action("bottomLeft").action("bottomRight").build();
     private HudEditorUi() {}
     private static Component t(String key){return Component.translatable("yangworldmap.ui."+key);}
     private static Ui.NodeBuilder pinned(String id,String type,int width,int height){return Ui.node(id,type).size(width,height).property("position","absolute");}
     /** Full-screen transparent canvas: the preview maps 1:1 to the real HUD, controls float in a docked panel. */
     static void register(RegisterUiEvent event){
-        var panel=Ui.column("controls").size(300,124).property("padding",6).property("gap",4).property("alignment","stretch")
+        var panel=Ui.column("controls").size(300,172).property("padding",6).property("gap",4).property("alignment","stretch")
                 .property("paint",Map.of("type","color","color","#E0161B22"))
                 .child(Ui.row("header").size(288,20).property("gap",4)
                         .child(Ui.label("title").size(60,20).text(t("hud_editor")))
-                        .child(Ui.node("preset","fallacy:dropdown").size(100,20).property("options",List.of(Map.of("value","corner","label",Map.of("translate","yangworldmap.ui.hud_preset_corner")),Map.of("value","large","label",Map.of("translate","yangworldmap.ui.hud_preset_large")))).bind("value","preset","write"))
+                        .child(Ui.node("preset","fallacy:dropdown").size(100,20).property("options",List.of(Map.of("value","none","label",Map.of("translate","yangworldmap.ui.hud_preset_none")),Map.of("value","corner","label",Map.of("translate","yangworldmap.ui.hud_preset_corner")),Map.of("value","large","label",Map.of("translate","yangworldmap.ui.hud_preset_large")))).bind("value","preset","write"))
                         .child(Ui.button("reset").size(56,20).text(t("restore_default")).action("reset"))
                         .child(Ui.button("close").size(60,20).text(t("close")).action("close")))
+                .child(Ui.row("scope_row").size(288,20).property("gap",4)
+                        .child(Ui.node("scope","fallacy:dropdown").size(200,20).property("options",List.of(Map.of("value","world","label",Map.of("translate","yangworldmap.ui.world_scope")),Map.of("value","global","label",Map.of("translate","yangworldmap.ui.global_scope")))).bind("value","scope","write")))
+                .child(Ui.row("sizing_options").size(288,20).property("gap",4)
+                        .child(Ui.node("auto_size","fallacy:toggle").size(140,20).property("text",Component.translatable("yangworldmap.setting.minimap.autoSize")).bind("value","autoSize","write"))
+                        .child(Ui.node("enlarge_mode","fallacy:dropdown").size(144,20).property("options",List.of(Map.of("value","detail","label",Map.of("translate","yangworldmap.ui.hud_enlarge_detail")),Map.of("value","area","label",Map.of("translate","yangworldmap.ui.hud_enlarge_area")))).bind("value","enlargeMode","write")))
                 .child(Ui.row("size_row").size(288,14).property("gap",4)
                         .child(Ui.label("size_label").size(60,14).text(t("size")))
                         .child(Ui.slider("size").size(224,14).property("min",32).property("max",1024).property("step",1).property("numberType","integer").bind("value","size","write")))
@@ -43,7 +48,7 @@ final class HudEditorUi {
                 .child(Ui.label("status").size(288,24).bind("text","status"));
         var content=Ui.column("editor_content").size(320,200).property("widthPercent",100).property("heightPercent",100).property("alignment","stretch")
                 .child(pinned("preview","yangworldmap:hud_preview",320,200).property("left",0).property("right",0).property("top",0).property("bottom",0))
-                .child(pinned("dock","fallacy:row",320,124).property("left",0).property("right",0).property("bottom",40).property("justifyContent","center").child(panel));
+                .child(pinned("dock","fallacy:row",320,172).property("left",0).property("right",0).property("bottom",40).property("justifyContent","center").child(panel));
         var document=Ui.window(ID).title(t("hud_editor")).cellSize(1).viewportSized(true).minSize(1,1).contentSize(320,200)
                 .window(new WindowOptions("center",0,0,0,0,0,0,true,false,false,true,false,false,false,1,1,WindowOptions.Chrome.NONE))
                 .root(Ui.node("root","fallacy:scroll_panel").size(320,200).property("showScrollbar",false).child(content).build()).build();
@@ -53,33 +58,107 @@ final class HudEditorUi {
         if(Minecraft.getInstance().screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host){var window=host.window(ID);if(window!=null)host.closeWindow(window);}
     }
     static void open(MapViewState state){MapUi.openDocument(ID,bindings(state,true));}
-    private static BindingContext bindings(MapViewState state,boolean live){
-        class Draft {
-            double size=160,opacity=1;String preset="corner",anchor="top_left",status="";MapViewState preview=new MapViewState();
-            int width(){return Minecraft.getInstance().getWindow().getGuiScaledWidth();} int height(){return Minecraft.getInstance().getWindow().getGuiScaledHeight();}
-            int side(){return Math.max(0,Math.min((int)size,Math.min(width()-8,height()-32)));}
-            void clamp(){preview.hudPreviewSize=size;preview.hudPreviewOpacity=opacity;preview.hudX=Math.max(0,Math.min(Math.max(0,width()-side()),preview.hudX));preview.hudY=Math.max(0,Math.min(Math.max(0,height()-side()-24),preview.hudY));}
-            void place(){int maxX=Math.max(0,width()-side()-4),maxY=Math.max(0,height()-side()-28);switch(anchor){case "top_left"->preview.setHudPosition(4,4);case "top_right"->preview.setHudPosition(maxX,4);case "bottom_left"->preview.setHudPosition(4,maxY);case "bottom_right"->preview.setHudPosition(maxX,maxY);default->clamp();}clamp();}
-            void load(){if(!live)return;var c=MapClient.get();String p="minimap.preset."+preset+".";size=c.settings().integer(p+"size",c.instanceId(),c.dimension());opacity=c.settings().decimal("minimap.opacity",c.instanceId(),c.dimension());anchor=c.settings().text(p+"position",c.instanceId(),c.dimension());preview.setHudPosition(c.settings().integer(p+"x",c.instanceId(),c.dimension()),c.settings().integer(p+"y",c.instanceId(),c.dimension()));place();}
-            String message(){String base=status.isEmpty()?t("hud_editor_hint").getString():status;boolean overlap=preview.hudX+side()>width()-120&&preview.hudY<60;return base+(overlap?" · "+t("hud_overlap_warning").getString():"");}
+    static final class Draft {
+        final moe.liar.yangworldmap.config.MapSettings settings;
+        final String instance, dimension;
+        final MapViewState preview = new MapViewState();
+        String scope="global", preset="none", anchor="top_left", status="";
+        boolean presetChanged, autoSize; String enlargeMode="detail";
+        double size=160, opacity=1;
+        int width=320, height=200;
+        /** Stored values as loaded, so saving writes only what the user changed. */
+        private final Map<String,Object> loaded=new java.util.HashMap<>();
+        /** Information text sampled once per frame; sizing below reuses it. */
+        private String information="";
+        private String fitKey; private MinimapSizing.Fit fit=new MinimapSizing.Fit(0,0);
+        private String overriddenKey; private boolean overridden;
+        Draft(moe.liar.yangworldmap.config.MapSettings settings, String instance, String dimension) {
+            this.settings=settings; this.instance=instance; this.dimension=dimension;
+            if(settings!=null) preview.hudPreviewSetting=this::previewSetting;
         }
-        Draft d=new Draft();d.preview.hudPreviewResize=v->{d.size=v;d.place();};d.preview.hudPreviewInfo=live?MapUi::hudInformation:()->"0 64 0 · NORTH";if(live){String active=MapClient.get().settings().text("minimap.preset.active",MapClient.get().instanceId(),MapClient.get().dimension());d.preset=active.equals("large")?"large":"corner";d.load();}
+        String scopeInstance(){return scope.equals("world")?instance:null;}
+        String prefix(){return preset.equals("none")?"minimap.":"minimap.preset."+preset+".";}
+        String offsets(){return preset.equals("none")?"minimap.preset.corner.":prefix();}
+        /** The scope's own value before server limits, so a policy cap is never saved as the user's preference. */
+        Object read(String key){return settings.effective(key,scopeInstance(),dimension).requested();}
+        private Object remember(String key){Object value=read(key);loaded.put(key,value);return value;}
+        Object previewSetting(String key){
+            var policy=settings.effective(key,instance,dimension);
+            if(policy.locked())return policy.value();
+            Object value=switch(key){case "minimap.preset.active"->preset;case "minimap.enlargeMode"->enlargeMode;case "minimap.autoSize"->autoSize;default->read(key);};
+            return !policy.allowed().isEmpty()&&!policy.allowed().contains(value)?policy.allowed().get(0):value;
+        }
+        void refreshInformation(){information=java.util.Objects.toString(preview.hudPreviewInfo.get(),"");}
+        void load(){
+            refreshInformation();
+            if(settings==null){place();return;}
+            loaded.clear();
+            preset=(String)remember("minimap.preset.active"); autoSize=(Boolean)remember("minimap.autoSize"); enlargeMode=(String)remember("minimap.enlargeMode"); presetChanged=false; loadFields();
+        }
+        void loadFields(){
+            if(settings!=null){size=((Number)remember(prefix()+"size")).doubleValue(); opacity=((Number)remember("minimap.opacity")).doubleValue();
+                anchor=(String)remember(prefix()+"position"); preview.setHudPosition(((Number)remember(offsets()+"x")).intValue(),((Number)remember(offsets()+"y")).intValue());}
+            place();
+        }
+        void selectPreset(String value){if(!List.of("none","corner","large").contains(value)||value.equals(preset))return;preset=value;presetChanged=true;loadFields();}
+        /** Side and information band, recomputed only when an input changes. */
+        private MinimapSizing.Fit fit(){
+            if(settings==null)return new MinimapSizing.Fit(MinimapSizing.size((int)size,false,false,(int)size,null,null,List.of(),width,height,0),0);
+            boolean enlarged=moe.liar.yangworldmap.client.MapKeys.ENLARGE.isDown();
+            boolean automatic=(Boolean)previewSetting("minimap.autoSize");
+            String key=(int)size+":"+automatic+":"+enlarged+":"+width+":"+height+":"+settings.revision()+":"+information;
+            if(!key.equals(fitKey)){fitKey=key;fit=MinimapSizing.fit((int)size,automatic,enlarged,settings.effective("minimap.size",instance,dimension),width,height,information);}
+            return fit;
+        }
+        int side(){return fit().size();}
+        int infoHeight(){return fit().informationHeight();}
+        void manualSize(double value){size=value;autoSize=false;place();}
+        void reset(){var r=settings==null?null:settings.registry();size=r==null?160:((Number)r.get(prefix()+"size").defaultValue()).doubleValue();opacity=r==null?1:((Number)r.get("minimap.opacity").defaultValue()).doubleValue();anchor=r==null?"top_left":String.valueOf(r.get(prefix()+"position").defaultValue());autoSize=r!=null&&(Boolean)r.get("minimap.autoSize").defaultValue();enlargeMode=r==null?"detail":(String)r.get("minimap.enlargeMode").defaultValue();place();status="";}
+        void clamp(){var f=fit();int side=f.size(); preview.hudPreviewSize=side;preview.hudPreviewInfoHeight=f.informationHeight();preview.hudPreviewOpacity=opacity;preview.hudX=Math.max(0,Math.min(Math.max(0,width-side),preview.hudX));preview.hudY=Math.max(0,Math.min(Math.max(0,height-side-f.informationHeight()),preview.hudY));}
+        void place(){var f=fit();int side=f.size(),maxX=Math.max(0,width-side-4),maxY=Math.max(0,height-side-f.informationHeight()-4);switch(anchor){case "top_left"->preview.setHudPosition(4,4);case "top_right"->preview.setHudPosition(maxX,4);case "bottom_left"->preview.setHudPosition(4,maxY);case "bottom_right"->preview.setHudPosition(maxX,maxY);default->{}}clamp();}
+        /** Every value the editor controls; offsets matter only for a custom position. */
+        Map<String,Object> values(){var values=new java.util.LinkedHashMap<String,Object>();values.put(prefix()+"size",(int)size);values.put(prefix()+"position",anchor);if(anchor.equals("custom")){values.put(offsets()+"x",preview.hudX);values.put(offsets()+"y",preview.hudY);}values.put("minimap.opacity",opacity);values.put("minimap.autoSize",autoSize);values.put("minimap.enlargeMode",enlargeMode);return values;}
+        private boolean unchanged(String key,Object value){
+            if(!loaded.containsKey(key))return false;
+            var definition=settings.registry().get(key);
+            return java.util.Objects.equals(definition.normalize(loaded.get(key)),definition.normalize(value));
+        }
+        /** Only the values that differ from what was loaded, plus an explicit preset choice. */
+        Map<String,Object> edits(){var edits=values();edits.entrySet().removeIf(e->unchanged(e.getKey(),e.getValue()));if(presetChanged)edits.put("minimap.preset.active",preset);return edits;}
+        boolean overridden(){
+            if(settings==null||instance==null||!scope.equals("global"))return false;
+            String key=settings.revision()+":"+preset+":"+anchor;
+            if(!key.equals(overriddenKey)){overriddenKey=key;var world=settings.worldValues(instance);overridden=values().keySet().stream().anyMatch(world::containsKey)||world.containsKey("minimap.preset.active");}
+            return overridden;
+        }
+        void save(){
+            clamp();var changes=edits();
+            changes.entrySet().removeIf(e->{var effective=settings.effective(e.getKey(),instance,dimension);return effective.locked()&&java.util.Objects.equals(effective.value(),e.getValue());});
+            if(!changes.isEmpty())settings.saveEdits(scopeInstance(),instance,dimension,changes);
+            loaded.putAll(changes);presetChanged=false;
+        }
+    }
+    private static BindingContext bindings(MapViewState state,boolean live){
+        var c=live?MapClient.get():null;
+        Draft d=new Draft(live?c.settings():null,live?c.instanceId():null,live?c.dimension():null);
+        var mc=Minecraft.getInstance();if(mc!=null){var window=mc.getWindow();d.width=window.getGuiScaledWidth();d.height=window.getGuiScaledHeight();}
+        d.preview.hudPreviewInfo=live?MapUi::hudInformation:()->"0 64 0 · NORTH";
+        d.preview.hudPreviewRefresh=()->{var current=Minecraft.getInstance();if(current!=null){var w=current.getWindow();d.width=w.getGuiScaledWidth();d.height=w.getGuiScaledHeight();}d.refreshInformation();d.place();};
+        d.preview.hudPreviewResize=d::manualSize;d.load();
         return BindingContext.builder(SCHEMA).service(MapViewState.class,d.preview)
             .listener("preview",dev.fallacy.lib.ui.event.UiEventType.POINTER_DRAG,e->{d.anchor="custom";d.clamp();})
-            .value("size",Double.class,MutableValue.of(()->d.size,v->{d.size=v;d.place();}))
+            .value("size",Double.class,MutableValue.of(()->d.size,d::manualSize))
+            .value("autoSize",Boolean.class,MutableValue.of(()->d.autoSize,v->{d.autoSize=v;d.place();}))
+            .value("enlargeMode",String.class,MutableValue.of(()->d.enlargeMode,v->{if(List.of("detail","area").contains(v)){d.enlargeMode=v;d.place();}}))
             .value("opacity",Double.class,MutableValue.of(()->d.opacity,v->{d.opacity=v;d.clamp();}))
-            .value("preset",String.class,MutableValue.of(()->d.preset,v->{if(!v.equals(d.preset)&&(v.equals("corner")||v.equals("large"))){d.preset=v;d.load();}}))
-            .value("status",String.class,d::message)
+            .value("preset",String.class,MutableValue.of(()->d.preset,d::selectPreset))
+            .value("scope",String.class,MutableValue.of(()->d.scope,v->{if((v.equals("global")||v.equals("world")&&d.instance!=null)&&!v.equals(d.scope)){d.scope=v;d.status="";d.load();}}))
+            .value("status",String.class,()->(d.status.isEmpty()?t("hud_editor_hint").getString():d.status)+(d.overridden()?" · "+t("hud_global_overridden").getString(): "")+(d.preview.hudX+d.side()>d.width-120&&d.preview.hudY<60?" · "+t("hud_overlap_warning").getString():""))
             .action("close",a->{if(live)close();})
-            .action("reset",a->{var r=live?MapClient.get().settings().registry():null;String p="minimap.preset."+d.preset+".";
-                d.size=r==null?160:((Number)r.get(p+"size").defaultValue()).doubleValue();d.opacity=r==null?1:((Number)r.get("minimap.opacity").defaultValue()).doubleValue();
-                d.anchor=r==null?"top_left":String.valueOf(r.get(p+"position").defaultValue());if(d.anchor.equals("custom"))d.anchor="top_left";d.place();d.status="";})
+            .action("reset",a->d.reset())
             .action("topLeft",a->{d.anchor="top_left";d.place();}).action("topRight",a->{d.anchor="top_right";d.place();})
             .action("bottomLeft",a->{d.anchor="bottom_left";d.place();}).action("bottomRight",a->{d.anchor="bottom_right";d.place();})
-            .action("save",a->{if(!live)return;try{var c=MapClient.get();var settings=c.settings();String p="minimap.preset."+d.preset+".";d.clamp();
-                for(String key:List.of(p+"size",p+"position",p+"x",p+"y","minimap.opacity","minimap.preset.active"))if(settings.effective(key,c.instanceId(),c.dimension()).locked())throw new IllegalStateException("Setting locked by server: "+key);
-                settings.registry().get(p+"size").normalize((int)d.size);settings.registry().get("minimap.opacity").normalize(d.opacity);
-                settings.setGlobal(p+"size",(int)d.size);settings.setGlobal("minimap.opacity",d.opacity);settings.setGlobal(p+"position",d.anchor);settings.setGlobal(p+"x",d.preview.hudX);settings.setGlobal(p+"y",d.preview.hudY);settings.setGlobal("minimap.preset.active",d.preset);settings.save();state.setHudPosition(d.preview.hudX,d.preview.hudY);d.status=t("saved").getString();MapUi.refreshHud();
-            }catch(RuntimeException e){d.status=String.valueOf(e.getMessage());}}).build();
+            .action("save",a->{if(!live)return;try{d.save();if(!d.overridden())state.setHudPosition(d.preview.hudX,d.preview.hudY);d.status=t("saved").getString();MapUi.refreshHud();}
+                catch(RuntimeException e){String key=String.valueOf(e.getMessage());d.status=c.settings().registry().containsKey(key)?t("setting_locked").getString()+": "+Component.translatable("yangworldmap.setting."+key).getString():key;}}).build();
     }
 }

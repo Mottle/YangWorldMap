@@ -77,7 +77,7 @@
             "type": "fallacy:row",
             "layout": {
               "columnSpan": 320,
-              "rowSpan": 124
+              "rowSpan": 172
             },
             "props": {
               "position": "absolute",
@@ -92,7 +92,7 @@
                 "type": "fallacy:column",
                 "layout": {
                   "columnSpan": 300,
-                  "rowSpan": 124
+                  "rowSpan": 172
                 },
                 "props": {
                   "alignment": "stretch",
@@ -144,6 +144,12 @@
                         "props": {
                           "options": [
                             {
+                              "value": "none",
+                              "label": {
+                                "translate": "yangworldmap.ui.hud_preset_none"
+                              }
+                            },
+                            {
                               "value": "corner",
                               "label": {
                                 "translate": "yangworldmap.ui.hud_preset_corner"
@@ -188,6 +194,111 @@
                         },
                         "events": {
                           "activate": "close"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "scope_row",
+                    "type": "fallacy:row",
+                    "layout": {
+                      "columnSpan": 288,
+                      "rowSpan": 20
+                    },
+                    "props": {
+                      "gap": 4
+                    },
+                    "children": [
+                      {
+                        "id": "scope",
+                        "type": "fallacy:dropdown",
+                        "layout": {
+                          "columnSpan": 200,
+                          "rowSpan": 20
+                        },
+                        "bindings": {
+                          "value": {
+                            "source": "scope",
+                            "mode": "write"
+                          }
+                        },
+                        "props": {
+                          "options": [
+                            {
+                              "value": "world",
+                              "label": {
+                                "translate": "yangworldmap.ui.world_scope"
+                              }
+                            },
+                            {
+                              "value": "global",
+                              "label": {
+                                "translate": "yangworldmap.ui.global_scope"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "sizing_options",
+                    "type": "fallacy:row",
+                    "layout": {
+                      "columnSpan": 288,
+                      "rowSpan": 20
+                    },
+                    "props": {
+                      "gap": 4
+                    },
+                    "children": [
+                      {
+                        "id": "auto_size",
+                        "type": "fallacy:toggle",
+                        "layout": {
+                          "columnSpan": 140,
+                          "rowSpan": 20
+                        },
+                        "props": {
+                          "text": {
+                            "translate": "yangworldmap.setting.minimap.autoSize"
+                          }
+                        },
+                        "bindings": {
+                          "value": {
+                            "source": "autoSize",
+                            "mode": "write"
+                          }
+                        }
+                      },
+                      {
+                        "id": "enlarge_mode",
+                        "type": "fallacy:dropdown",
+                        "layout": {
+                          "columnSpan": 144,
+                          "rowSpan": 20
+                        },
+                        "props": {
+                          "options": [
+                            {
+                              "value": "detail",
+                              "label": {
+                                "translate": "yangworldmap.ui.hud_enlarge_detail"
+                              }
+                            },
+                            {
+                              "value": "area",
+                              "label": {
+                                "translate": "yangworldmap.ui.hud_enlarge_area"
+                              }
+                            }
+                          ]
+                        },
+                        "bindings": {
+                          "value": {
+                            "source": "enlargeMode",
+                            "mode": "write"
+                          }
                         }
                       }
                     ]

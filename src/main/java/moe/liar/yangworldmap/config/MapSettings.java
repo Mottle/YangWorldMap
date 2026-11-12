@@ -102,6 +102,15 @@ public final class MapSettings {
         });
     }
 
+    /** Save a group of local overrides as one transaction, checking policy in the active world. */
+    public synchronized void saveEdits(String scopeInstance, String policyInstance, String dimension, Map<String, Object> edits) {
+        for (String key : edits.keySet()) {
+            if (effective(key, policyInstance, dimension).locked()) throw new IllegalStateException(key);
+            definition(key).normalize(edits.get(key));
+        }
+        transaction(() -> edits.forEach((key, value) -> setLocal(scopeInstance, key, value)));
+    }
+
     /** Persist only preset entries that are not forced by the current server policy. */
     public synchronized void savePreset(String preset, String instance, String dimension) {
         transaction(() -> {
@@ -432,11 +441,12 @@ public final class MapSettings {
     private static Map<String, SettingDefinition> createRegistry() {
         Map<String, SettingDefinition> m = new LinkedHashMap<>();
         add(m,"minimap", true, "enabled", "showCoordinates", "showBiome", "hideWithDebug", "showTargetArrow", "showFrame", "showNorth");
-        add(m,"minimap", false, "showDirection", "showDimension", "showTime", "showLight", "showConvertedCoordinates", "showAllWaypointArrows", "rotate", "syncMapType");
+        add(m,"minimap", false, "autoSize", "showDirection", "showDimension", "showTime", "showLight", "showConvertedCoordinates", "showAllWaypointArrows", "rotate", "syncMapType");
         integer(m,"minimap.size",160,32,1024); integer(m,"minimap.coverage",128,16,4096); decimal(m,"minimap.opacity",1,0,1);
         choice(m,"minimap.position","top_left","top_left","top_right","bottom_left","bottom_right","custom");
         choice(m,"minimap.shape","square","square","circle"); choice(m,"minimap.mapType","auto","auto","surface","cave");
         choice(m,"minimap.chatVisibility","show","show","hide","fade");
+        choice(m,"minimap.enlargeMode","detail","detail","area");
         choice(m,"minimap.preset.active","none","none","corner","large");
         for (String name : List.of("corner", "large")) {
             integer(m,"minimap.preset."+name+".size",name.equals("corner") ? 160 : 320,32,1024);

@@ -39,6 +39,11 @@ public final class MapViewState {
     /** Editor hooks: the preview reports wheel resizes and reads the live information line. */
     public java.util.function.IntConsumer hudPreviewResize;
     public java.util.function.Supplier<String> hudPreviewInfo = () -> "";
+    /** Non-null only in the editor; values already include the current server policy. */
+    public java.util.function.Function<String,Object> hudPreviewSetting;
+    public Runnable hudPreviewRefresh;
+    /** Information band height the editor already computed for this frame; negative when not provided. */
+    public int hudPreviewInfoHeight = -1;
     /** Cursor values are null when unavailable; status is outside, unknown, recorded or disabled. */
     public Double cursorX, cursorY, cursorZ;
     public String cursorDimension, cursorStatus = "outside";

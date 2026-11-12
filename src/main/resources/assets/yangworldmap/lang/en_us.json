@@ -601,5 +601,11 @@
   "yangworldmap.ui.exploration.track_recording": "Record track",
   "yangworldmap.ui.exploration.export_hint": "Block coordinates; PNGs are saved to the exports folder of the map data directory",
   "yangworldmap.setting.minimap.showFrame": "Show frame",
-  "yangworldmap.setting.minimap.showNorth": "Show north marker"
+  "yangworldmap.setting.minimap.showNorth": "Show north marker",
+  "yangworldmap.setting.minimap.autoSize": "Fit minimap size to window",
+  "yangworldmap.setting.minimap.enlargeMode": "Temporary enlargement mode",
+  "yangworldmap.ui.hud_preset_none": "No preset",
+  "yangworldmap.ui.hud_global_overridden": "This world’s overrides take priority over global settings",
+  "yangworldmap.ui.hud_enlarge_detail": "Show detail",
+  "yangworldmap.ui.hud_enlarge_area": "Show wider area"
 }
