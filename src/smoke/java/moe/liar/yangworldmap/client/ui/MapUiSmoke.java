@@ -151,14 +151,24 @@ public final class MapUiSmoke {
         double oldX = state.centerX, oldZ = state.centerZ, oldZoom = state.zoom;
         boolean oldFollowing = state.following, oldIso = state.isometric, oldSidebar = bindings.read("sidebar", Boolean.class);
         String oldDimension = state.dimension, oldMode = state.mode, oldSearch = bindings.read("search", String.class);
-        int oldLayer = state.layer;
+        int oldLayer = state.layer, oldPlayerLayer=map.layer(); boolean oldFixedLayer=map.fixedLayer();
         Waypoint oldSelected = state.selectedWaypoint, oldTarget = map.navigation().target();
         Object oldSmooth = map.settings().localValue(map.instanceId(), "worldmap.smoothZoom");
         Waypoint first = null, second = null;
         Route route = null;
         try {
+            var menu=Objects.requireNonNull(window.view().definition("more_menu"));
+            if(!(menu.props().get("items") instanceof java.util.List<?> items) || items.stream().noneMatch(item -> item instanceof java.util.Map<?,?> row && "portals".equals(row.get("id"))))
+                throw new IllegalStateException("Map menu must expose portal links");
             map.settings().setWorld(map.instanceId(), "worldmap.smoothZoom", true);
             var player = Objects.requireNonNull(map.currentPosition(), "player position");
+            bindings.invoke("follow",new ActionContext("follow","click",null));
+            double followX=state.centerX, followZ=state.centerZ;
+            double followZoom=state.targetZoom();
+            if(!host.mouseScrolled(x,y,0,1) || !state.following || state.targetZoom()==followZoom)
+                throw new IllegalStateException("Wheel must zoom while preserving player follow");
+            state.advanceZoom();
+            if(state.centerX!=followX || state.centerZ!=followZ) throw new IllegalStateException("Following zoom moved the player center");
             state.center(player.x() + 10000, player.z() + 10000);
             state.setZoom(2);
             double beforeZoom = state.targetZoom();
@@ -204,6 +214,19 @@ public final class MapUiSmoke {
                 throw new IllegalStateException("Popup navigation did not use its captured coordinates or close");
 
             policyTransitions(host,map,bindings,x,y);
+            bindings.write("dimension",map.dimension());
+            if(state.setMode("cave")) {
+                state.setLayer(Math.max(0,map.layer()));
+                if(!map.fixedLayer() || !"cave".equals(state.mode)) throw new IllegalStateException("Manual cave layer must fix height in cave mode");
+                if(state.dimensionMetadata()!=null && bindings.read("layerStatus",String.class).isBlank()) throw new IllegalStateException("Cave layer must display its Y range and follow state");
+                int localLayer=map.layer(); boolean fixed=map.fixedLayer();
+                bindings.write("dimension","minecraft:the_nether".equals(map.dimension())?"minecraft:overworld":"minecraft:the_nether");
+                state.setLayer(0); state.followHeight();
+                if(map.layer()!=localLayer || map.fixedLayer()!=fixed) throw new IllegalStateException("Remote height controls changed the player dimension");
+                bindings.write("dimension",map.dimension());
+                state.followHeight();
+                if(!map.fixedLayer() && !"auto".equals(state.mode)) throw new IllegalStateException("Height follow must return to auto mode");
+            }
             lockedMode(map,bindings,false);
             bindings.write("mode", "isometric");
             if (!state.isometric) throw new IllegalStateException("Isometric unavailable: " + state.isometricDisabledReason());
@@ -238,6 +261,11 @@ public final class MapUiSmoke {
             bindings.write("search", name);
             window.view().relayout();
             window.view().tick();
+            var table=Objects.requireNonNull(window.view().screenBounds("results"));
+            host.mouseMoved(table.x()+10,table.y()+17);
+            if(!first.id.equals(state.hoveredWaypointId)) throw new IllegalStateException("Sidebar hover did not highlight the first waypoint");
+            host.mouseMoved(x,y);
+            if(state.hoveredWaypointId!=null) throw new IllegalStateException("Sidebar hover highlight remained after pointer leave");
             window.view().requestFocus("results");
             host.keyPressed(new net.minecraft.client.input.KeyEvent(269, 0, 0));
             if (!second.id.equals(TableView082.selected(window.view(), "results")) || state.selectedWaypoint != second)
@@ -297,6 +325,7 @@ public final class MapUiSmoke {
             state.setZoom(oldZoom);
             state.centerX = oldX; state.centerZ = oldZ; state.following = oldFollowing; state.selectedWaypoint = oldSelected;
             state.setMode(oldMode); state.layer = oldLayer;
+            if(oldFixedLayer) map.setLayer(oldPlayerLayer); else map.followLayer();
         }
     }
 }

@@ -40,10 +40,14 @@ public final class ExplorationUi {
         event.registerPreview(ID, () -> bindings(new MapViewState(), false));
     }
     public static void open(MapViewState state) { Ui.open(ID, bindings(Objects.requireNonNull(state), true)); }
+    public static void openPortals(MapViewState state) { Ui.open(ID, bindings(Objects.requireNonNull(state), true, "portal")); }
     private static BindingContext bindings(MapViewState view, boolean live) {
+        return bindings(view, live, "measure");
+    }
+    private static BindingContext bindings(MapViewState view, boolean live, String initialPage) {
         class State {
             String name = "", minX = "0", minZ = "0", maxX = "255", maxZ = "255", status = "";
-            String pointId="", routeId="", page="measure"; int routePoint = -1;
+            String pointId="", routeId="", page=initialPage; int routePoint = -1;
             String portal;
             String snapshotInstance;
             List<Path> snapshots = List.of();

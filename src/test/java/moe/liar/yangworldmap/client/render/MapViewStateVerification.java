@@ -16,6 +16,9 @@ public final class MapViewStateVerification {
         s.zoomAround(8,100,200,30,-20,true);
         s.follow(); s.advanceZoom();
         check(s.following && s.targetZoom()==s.zoom,"follow must cancel anchored animation");
+        s.centerX=15; s.centerZ=25; s.zoomFollowing(4,true); s.advanceZoom();
+        check(s.following && s.targetZoom()==4,"following zoom must keep following and target the requested scale");
+        near(s.centerX,15); near(s.centerZ,25);
 
         s.centerX=10; s.centerZ=-5; s.zoom=2;
         for(int orientation=0;orientation<4;orientation++) {

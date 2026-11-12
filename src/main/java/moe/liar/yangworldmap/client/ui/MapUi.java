@@ -44,6 +44,7 @@ public final class MapUi {
             .value("modeSwitchEnabled",Boolean.class,false).value("mode",String.class,true)
             .value("isometric",Boolean.class,false).value("layersVisible",Boolean.class,false)
             .value("layersHidden",Boolean.class,false)
+            .value("layerStatus",String.class,false).value("followStatus",String.class,false)
             .action("follow").action("menu").action("searchCommit").action("rotateLeft").action("rotateRight")
             .action("layerUp").action("layerDown").action("followLayer").action("help")
             .action("selectResult").action("editResult").action("targetResult").action("sidebar")
@@ -102,6 +103,7 @@ public final class MapUi {
             }
         }
         Results results=new Results();results.refresh();
+        TableView082.HoverRows hoverRows=new TableView082.HoverRows();
         TreeSource<String> groups = new TreeSource<>() {
             public long version(){return results.version();}
             public java.util.List<String> roots(){var names=new java.util.TreeSet<String>(); names.add("\u0001all"); if(live){MapClient.get().groups().forEach(g->{if(g.name!=null&&!g.name.isBlank())names.add(g.name);}); MapClient.get().waypoints().forEach(p->{if(p.deletedAt==0&&p.group!=null&&!p.group.isBlank())names.add(p.group);});} return java.util.List.copyOf(names);}
@@ -128,6 +130,8 @@ public final class MapUi {
                     }
                 })
                 .listener("canvas", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> { if(live && moe.liar.yangworldmap.client.MapKeys.matches("jump",e.original()) && e.original().hasControlDown()) { e.view().requestFocus("search"); e.preventDefault(); } })
+                .listener("results", dev.fallacy.lib.ui.event.UiEventType.POINTER_MOVE, e -> { if(live) STATE.hoveredWaypointId=TableView082.rowAt(e.view(),"results",e.x(),e.y(),results,hoverRows); })
+                .listener("results", dev.fallacy.lib.ui.event.UiEventType.POINTER_LEAVE, e -> { if(live) STATE.hoveredWaypointId=null; })
                 .value("status", String.class, () -> {
                     MapClient c = live ? MapClient.get() : null;
                     if (c == null) return "Preview";
@@ -167,11 +171,13 @@ public final class MapUi {
                 .value("isometric",Boolean.class,()->view.isometric)
                 .value("layersVisible",Boolean.class,()->!view.isometric&&!"surface".equals(view.mode))
                 .value("layersHidden",Boolean.class,()->view.isometric||"surface".equals(view.mode))
+                .value("followStatus",String.class,()->text(view.following?"following_player":"free_browsing").getString())
+                .value("layerStatus",String.class,()->layerStatus(view,live))
                 .value("help",Boolean.class,() -> view.showHelp)
-                .value("helpText",String.class,() -> !live ? "Help" : java.util.stream.Stream.of("help","follow","jump","rotate_left","rotate_right","layer_up","layer_down","zoom_in","zoom_out")
-                        .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n")))
+                .value("helpText",String.class,() -> !live ? "Help" : text("help_intro").getString()+"\n\n"+java.util.stream.Stream.of("map","create","manager","enlarge","range_up","range_down","hide","mode","preset","instant","layout","names","follow","help","rotate_left","rotate_right","layer_up","layer_down","zoom_in","zoom_out","pan_left","pan_right","pan_up","pan_down")
+                        .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n"))+"\n"+Component.translatable("yangworldmap.ui.help_jump_ctrl",moe.liar.yangworldmap.client.MapKeys.get("jump").getTranslatedKeyMessage()).getString())
                 .action("selectResult",a -> {if(!live)return;String id=java.util.Objects.toString(a.value(),"");results.items().stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().ifPresent(p -> results.select(p,a.view()));})
-                .action("targetResult",a -> {Waypoint p=results.selected();if(live&&p!=null)MapClient.get().navigateTo(p);})
+                .action("targetResult",a -> {Waypoint p=results.selected();if(live&&p!=null)STATE.navigateTo(p);})
                 .action("editResult",a -> {Waypoint p=results.selected();if(live&&p!=null){if(MapClient.get().readOnly())message[0]=MapClient.get().readOnlyReason();else editWaypoint(p);}})
                 .action("menu",a -> { if(live && a.value() instanceof java.util.Map<?,?> chosen) menu(java.util.Objects.toString(chosen.get("id"),""),message); })
                 .action("searchCommit",a -> {
@@ -182,17 +188,28 @@ public final class MapUi {
                     results.items().stream().findFirst().ifPresent(p -> results.select(p,a.view()));
                     TableView082.scrollToStart(a.view(),"results");
                 })
-                .action("sidebar",a -> { if(live) sidebarOpen=!sidebarOpen; else previewSidebar[0]=!previewSidebar[0]; })
+                .action("sidebar",a -> { if(live) { sidebarOpen=!sidebarOpen; STATE.hoveredWaypointId=null; } else previewSidebar[0]=!previewSidebar[0]; })
                 .action("closeMap",a -> {if(live)closeMap();})
                 .action("selectGroup",a -> {String selected=java.util.Objects.toString(a.value(),"");group[0]=selected.equals("\u0001all")?"":selected;results.refresh();})
                 .action("toggleGroup",a -> {if(live&&!group[0].isEmpty()){STATE.setGroupVisible(group[0],!STATE.groupVisibility.getOrDefault(group[0],true));results.refresh();}})
-                .action("follow", a -> { if (live) { STATE.setDimension(MapClient.get().dimension()); STATE.follow(); } })
+                .action("follow", a -> { if (live) STATE.followPlayer(); })
                 .action("rotateLeft",a -> { if(live && STATE.isometric) STATE.rotate(-1); })
                 .action("rotateRight",a -> { if(live && STATE.isometric) STATE.rotate(1); })
                 .action("layerUp",a -> { if(live) STATE.setLayer(Math.max(0,STATE.layer+1)); })
                 .action("layerDown",a -> { if(live) STATE.setLayer(Math.max(0,STATE.layer-1)); })
-                .action("followLayer",a -> { if(live) { MapClient.get().followLayer(); if(STATE.dimension==null || STATE.dimension.equals(MapClient.get().dimension())) STATE.layer=MapClient.get().layer(); } })
+                .action("followLayer",a -> { if(live) STATE.followHeight(); })
                 .action("help",a -> {if(live) toggleHelp(); else view.showHelp=!view.showHelp;}).build();
+    }
+    private static String layerStatus(MapViewState view, boolean live) {
+        MapClient c=live?MapClient.get():null;
+        if(c==null || view.displayedLayer()<0) return "";
+        var metadata=view.dimensionMetadata(); if(metadata==null) return "";
+        String d=view.dimension==null?c.dimension():view.dimension;
+        int height=c.settings().integer("cave.layerHeight",c.instanceId(),d);
+        int low=Math.max(metadata.minY()+view.layer*height,c.settings().integer("cave.minY",c.instanceId(),d));
+        int high=Math.min(Math.min(metadata.maxY(),c.settings().integer("cave.maxY",c.instanceId(),d)),metadata.minY()+(view.layer+1)*height-1);
+        boolean following=java.util.Objects.equals(d,c.dimension()) && !c.fixedLayer();
+        return Component.translatable("yangworldmap.ui.cave_layer_status",low,high,text(following?"layer_following":"layer_fixed")).getString();
     }
     private static double hudOpacity(boolean live) {
         if (!live) return 1.0;
@@ -262,6 +279,7 @@ public final class MapUi {
         items.add(java.util.Map.of("separator",true));
         items.add(java.util.Map.of("id","profiles","label",text("profiles").getString()));
         items.add(java.util.Map.of("id","tools","label",text("tools").getString()));
+        items.add(java.util.Map.of("id","portals","label",text("portals").getString()));
         items.add(java.util.Map.of("id","hud","label",text("minimap_layout").getString()));
         items.add(java.util.Map.of("id","settings","label",text("settings").getString()));
         if(client!=null && client.administrator()) items.add(java.util.Map.of("id","policy","label",text("policy").getString()));
@@ -275,6 +293,7 @@ public final class MapUi {
             case "saveTarget" -> { if(!MapClient.get().saveTemporaryTarget()) message[0]=java.util.Objects.toString(MapClient.get().readOnlyReason(),text("save_failed").getString()); }
             case "profiles" -> openProfiles();
             case "tools" -> ExplorationUi.open(STATE);
+            case "portals" -> ExplorationUi.openPortals(STATE);
             case "hud" -> openHudEditor();
             case "settings" -> openSettings();
             case "policy" -> PolicyUi.open();

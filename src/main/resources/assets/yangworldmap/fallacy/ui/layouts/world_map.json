@@ -510,10 +510,10 @@
             },
             "props": {
               "position": "absolute",
-              "widthPercent": 65.0,
+              "widthPercent": 50.0,
               "maxWidth": 360,
               "alignment": "stretch",
-              "right": 44,
+              "right": 148,
               "top": 38,
               "bottom": 36,
               "maxHeight": 210,
@@ -597,7 +597,7 @@
             "props": {
               "position": "absolute",
               "left": 8,
-              "right": 44,
+              "right": 148,
               "bottom": 8,
               "alignment": "stretch",
               "paint": {
@@ -632,8 +632,8 @@
             "id": "map_controls",
             "type": "fallacy:column",
             "layout": {
-              "columnSpan": 28,
-              "rowSpan": 104
+              "columnSpan": 132,
+              "rowSpan": 112
             },
             "props": {
               "position": "absolute",
@@ -648,8 +648,8 @@
                 "id": "layer_controls",
                 "type": "fallacy:column",
                 "layout": {
-                  "columnSpan": 28,
-                  "rowSpan": 74
+                  "columnSpan": 132,
+                  "rowSpan": 50
                 },
                 "props": {
                   "gap": 4
@@ -665,6 +665,18 @@
                   }
                 },
                 "children": [
+                  {
+                    "id": "layer_status",
+                    "type": "fallacy:text_block",
+                    "layout": { "columnSpan": 132, "rowSpan": 24 },
+                    "bindings": { "text": { "source": "layerStatus", "mode": "read" } }
+                  },
+                  {
+                    "id": "layer_buttons",
+                    "type": "fallacy:row",
+                    "layout": { "columnSpan": 132, "rowSpan": 22 },
+                    "props": { "gap": 4 },
+                    "children": [
                   {
                     "id": "layer_up",
                     "type": "fallacy:button",
@@ -703,7 +715,7 @@
                     "id": "follow_layer",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 28,
+                      "columnSpan": 64,
                       "rowSpan": 22
                     },
                     "props": {
@@ -718,7 +730,15 @@
                       "activate": "followLayer"
                     }
                   }
+                    ]
+                  }
                 ]
+              },
+              {
+                "id": "follow_status",
+                "type": "fallacy:text_block",
+                "layout": { "columnSpan": 132, "rowSpan": 24 },
+                "bindings": { "text": { "source": "followStatus", "mode": "read" } }
               },
               {
                 "id": "follow",

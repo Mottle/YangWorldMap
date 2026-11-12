@@ -93,6 +93,10 @@ public final class MapWidgets {
         return shown;
     }
     private static void dot(UiRenderContext r, double x, double y, int size, int color) { r.fill(ir(x)-size/2, ir(y)-size/2, size, size, color(color)); }
+    private static void waypointMarker(UiRenderContext r, Waypoint w, double x, double y, int size) {
+        if(w.icon==null || w.icon.isBlank()) dot(r,x,y,size,w.color);
+        else r.text(w.icon,ir(x)-Minecraft.getInstance().font.width(w.icon)/2,ir(y)-4,color(w.color),true);
+    }
     private static void radarMarker(UiRenderContext r, MapClient m, RadarContact contact, double x, double y, String dimension) {
         var position=m.currentPosition();
         double difference=position.y()==null?0:contact.y()-position.y();
@@ -235,19 +239,22 @@ public final class MapWidgets {
         Waypoint target=target(m,d);
         for(Waypoint w:shownPoints(m,s,d,false)) {
             double[] p=point(b,s,w.x,w.z,w.y); if(!b.contains(p[0],p[1])) continue;
-            dot(r,p[0],p[1],w==target?7:5,w.color);
-            if(w==target || MapKeys.NAMES.isDown() || bool(m,"waypoint.showAllNames",d) || Math.hypot(c.mouseX()-p[0],c.mouseY()-p[1])<8) {
+            boolean selected=s.selectedWaypoint!=null && Objects.equals(w.id,s.selectedWaypoint.id);
+            boolean hovered=Objects.equals(w.id,s.hoveredWaypointId);
+            if(selected || hovered) { r.outline(new PixelRect(ir(p[0])-8,ir(p[1])-8,17,17),1,selected?0xffffd45a:0xff70dfff); }
+            waypointMarker(r,w,p[0],p[1],w==target?7:5);
+            if(selected || hovered || w==target || MapKeys.NAMES.isDown() || bool(m,"waypoint.showAllNames",d) || Math.hypot(c.mouseX()-p[0],c.mouseY()-p[1])<8) {
                 String label=w.name; int width=Minecraft.getInstance().font.width(label);
                 if(width>120) { while(label.length()>1 && Minecraft.getInstance().font.width(label+"…")>120) label=label.substring(0,label.length()-1); label+="…"; width=Minecraft.getInstance().font.width(label); }
                 int lx=ir(p[0])+5,ly=ir(p[1])-4; PixelRect box=new PixelRect(lx,ly,width+2,10);
                 boolean collision=false; for(PixelRect other:labels) if(box.x()<other.right() && box.right()>other.x() && box.y()<other.bottom() && box.bottom()>other.y()) {collision=true;break;}
-                if(!collision || w==target) { labels.add(box); r.text(label,lx,ly,0xffffffff,true); }
+                if(!collision || w==target || selected || hovered) { labels.add(box); r.text(label,lx,ly,0xffffffff,true); }
             }
         }
         if(Objects.equals(d,m.dimension())) {
             if(s.showRadar) for(RadarContact contact:m.radar(c.delta())) { double[] p=point(b,s,contact.x(),contact.z(),contact.y()); if(b.contains(p[0],p[1])) { radarMarker(r,m,contact,p[0],p[1],d); if(Math.hypot(c.mouseX()-p[0],c.mouseY()-p[1])<7) {var player=m.currentPosition(); String label=(radarNames(m,d,contact.category())?contact.name()+"  ":"")+contact.type(); if(player!=null) label+="  "+Math.round(Math.hypot(contact.x()-player.x(),contact.z()-player.z()))+"m"+(player.y()==null?"":String.format(java.util.Locale.ROOT,"  %+.0f",contact.y()-player.y())); r.text(label,ir(p[0])+5,ir(p[1])-4,0xffffffff,true); } } }
             if(s.showTeam && bool(m,"player.teamPositions",d)) for(var contact:m.teamPositions()) if(Objects.equals(d,contact.dimension()) && contact.expiresAt()>System.currentTimeMillis()) {double[] p=point(b,s,contact.x(),contact.z(),contact.y());if(b.contains(p[0],p[1])) {dot(r,p[0],p[1],5,0xff70d0ff);if(radarNames(m,d,"player")) r.text(contact.name(),ir(p[0])+5,ir(p[1])-4,0xffffffff,true);}}
-            Coordinates.Position pos=m.currentPosition(); if(pos!=null && bool(m,"worldmap.showPlayer",d)) { double[] p=point(b,s,pos.x(),pos.z(),pos.y()); dot(r,p[0],p[1],6,0xffffffff); }
+            Coordinates.Position pos=m.currentPosition(); if(pos!=null && bool(m,"worldmap.showPlayer",d)) { double[] p=point(b,s,pos.x(),pos.z(),pos.y()); double yaw=Minecraft.getInstance().player==null?0:Minecraft.getInstance().player.getViewYRot(c.delta()); if(s.isometric) { double a=Math.toRadians(yaw); double[] v=rotate(-Math.sin(a),Math.cos(a),s.orientation); double dx=2*(v[0]-v[1]),dy=v[0]+v[1]; yaw=Math.toDegrees(Math.atan2(-dx,dy)); } playerArrow(r,p[0],p[1],yaw); }
         }
     }
     private static double[] pick(WidgetContext c, MapClient m, MapViewState s, double x, double y) {
@@ -433,7 +440,7 @@ public final class MapWidgets {
                     int offset=(int)(y-menu.y())-MENU_HEADER; if(offset<0) return true; int item=offset/MENU_ROW; MenuContext target=(MenuContext)c.state("map.menuContext"); Waypoint selected=target.waypoint();
                     if(selected!=null) { String[] actions=menuActions(c); boolean personal=m.waypoints().contains(selected); if(item>=0 && item<actions.length) switch(actions[item]) {case "edit" -> {if(personal)m.editWaypoint(selected);} case "navigate" -> s.navigateTo(selected); case "hide" -> {if(personal){selected.globalVisible=false;m.saveWaypoint(selected);}} case "delete" -> {if(personal)m.deleteWaypoint(selected);} case "share" -> m.share(selected); default -> {}} }
                     else switch(item) {
-                        case 0 -> m.createWaypoint(target.x(),target.y(),target.z(),target.dimension(),target.y()==null?"unknown":"map"); case 1 -> m.temporaryTarget(target.x(),target.y(),target.z(),target.dimension());
+                        case 0 -> m.createWaypoint(target.x(),target.y(),target.z(),target.dimension(),target.y()==null?"unknown":"map"); case 1 -> { Waypoint p=m.newWaypoint(target.x(),target.y(),target.z(),target.dimension(),"map"); p.name=Component.translatable("yangworldmap.client.temporary_target").getString(); p.type="temporary"; s.navigateTo(p); }
                         case 2 -> Minecraft.getInstance().keyboardHandler.setClipboard(String.format(java.util.Locale.ROOT,"%d %s %d",floor(target.x()),target.y()==null?"?":Integer.toString(floor(target.y())),floor(target.z())));
                         case 3 -> m.share(m.newWaypoint(target.x(),target.y(),target.z(),target.dimension(),"map"));
                         case 4 -> m.terrain().retryRegion(target.dimension(),target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer(),Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512));
@@ -475,7 +482,9 @@ public final class MapWidgets {
             else s.center(s.centerX-dx/s.zoom,s.centerZ-dy/s.zoom); return true;
         }
         public boolean mouseScrolled(WidgetContext c,double x,double y,double sx,double sy) {
-            MapClient m=MapClient.get(); if(m==null || sy==0) return false; MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric); if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false; double[] before=pick(c,m,s,x,y);
+            MapClient m=MapClient.get(); if(m==null || sy==0) return false; MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric); if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false;
+            if(s.following) { s.zoomFollowing(s.targetZoom()*Math.pow(1.2,sy),bool(m,"worldmap.smoothZoom",dim(s,m))); return true; }
+            double[] before=pick(c,m,s,x,y);
             if(before==null && s.isometric) {
                 before=isometricZoomFallback(s,x-cx(c.bounds()),y-cy(c.bounds()));
             }
@@ -497,7 +506,7 @@ public final class MapWidgets {
             else if(MapKeys.matches("pan_up",e)) s.center(s.centerX,s.centerZ-step);
             else if(MapKeys.matches("zoom_in",e)) s.setZoom(s.zoom*1.2);
             else if(MapKeys.matches("zoom_out",e)) s.setZoom(s.zoom/1.2);
-            else if(MapKeys.matches("follow",e)) s.follow();
+            else if(MapKeys.matches("follow",e)) s.followPlayer();
             else if(MapKeys.matches("help",e)) {moe.liar.yangworldmap.client.ui.MapUi.toggleHelp();}
             else if(MapKeys.matches("jump",e) && e.hasControlDown()) c.fire("jump",null);
             else if(MapKeys.matches("rotate_left",e) && s.isometric) s.rotate(-1);
@@ -603,7 +612,7 @@ public final class MapWidgets {
                     line(r,ax,ay,ax-ux*8+uy*4,ay-uy*8-ux*4,w.color);
                     continue;
                 }
-                dot(r,cx(b)+px,cy(b)+py,w==target?7:5,w.color);
+                waypointMarker(r,w,cx(b)+px,cy(b)+py,w==target?7:5);
                 if(w.y!=null && pos.y()!=null && Math.abs(w.y-pos.y())>4) {
                     int direction=w.y>pos.y()?-1:1;
                     line(r,cx(b)+px+5,cy(b)+py,cx(b)+px+5,cy(b)+py+direction*4,w.color);

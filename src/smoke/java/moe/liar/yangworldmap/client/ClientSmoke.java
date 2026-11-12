@@ -106,7 +106,8 @@ final class ClientSmoke {
         String closeHit = view.nodeAt(closeX, closeY);
         if (!"help_close".equals(closeHit)) throw new IllegalStateException("Help close center hit " + closeHit + " at " + closeX + "," + closeY);
         PixelRect follow = bounds(view, "follow");
-        double gapX = follow.x() + follow.width() / 2.0, gapY = follow.y() - 40;
+        PixelRect controls = bounds(view, "map_controls");
+        double gapX = follow.x() + follow.width() / 2.0, gapY = controls.y() - 8;
         if (gapX < viewport.x() || gapX >= viewport.right() || gapY < viewport.y() || gapY >= viewport.bottom())
             throw new IllegalStateException("Point above follow outside viewport: " + gapX + "," + gapY + " in " + viewport);
         String gapHit = view.nodeAt(gapX, gapY);

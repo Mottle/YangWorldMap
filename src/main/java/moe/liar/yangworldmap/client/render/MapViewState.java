@@ -48,6 +48,7 @@ public final class MapViewState {
     public Double cursorX, cursorY, cursorZ;
     public String cursorDimension, cursorStatus = "outside";
     public String hover = "", status = "";
+    public String hoveredWaypointId;
     public Waypoint selectedWaypoint;
     public final List<Route> routes = new ArrayList<>();
 
@@ -55,6 +56,19 @@ public final class MapViewState {
         if (Double.isFinite(x) && Double.isFinite(z)) { zoomAt=0; centerX = x; centerZ = z; following = false; }
     }
     public void follow() { zoomAt=0; following = true; }
+    public void followPlayer() {
+        MapClient m=MapClient.get();
+        if(m==null || m.dimension()==null) return;
+        setDimension(m.dimension());
+        var pos=m.currentPosition();
+        if(pos!=null) { centerX=pos.x(); centerZ=pos.z(); }
+        follow();
+    }
+    public void zoomFollowing(double target, boolean smooth) {
+        target=Math.max(.125,Math.min(32,target));
+        if(!smooth) { setZoom(target); return; }
+        zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime();
+    }
     public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(0.125, Math.min(32, value)); zoomAt=0; } }
     public void setDimension(String value) {
         if (java.util.Objects.equals(dimension,value)) return;
@@ -96,6 +110,8 @@ public final class MapViewState {
                 m.settings().bool("cave.enabled",m.instanceId(),d),m.settings().bool("mapType.caveEnabled",m.instanceId(),d));
     }
     public void setLayer(int value) {
+        // Prefer showing the chosen layer in cave mode; if policy keeps another mode, still fix the layer as before.
+        if(value>=0 && !"cave".equals(mode)) setMode("cave");
         int previous=layer;
         layer=Math.max(-1,value); MapClient m=MapClient.get();
         if(layer>=0 && m!=null && (dimension==null || dimension.equals(m.dimension()))) { m.setLayer(layer); layer=m.layer(); }
@@ -109,6 +125,14 @@ public final class MapViewState {
             }
         }
         if(layer!=previous) closeContextMenu();
+    }
+    public void followHeight() {
+        MapClient m=MapClient.get();
+        if(m==null || (dimension!=null && !dimension.equals(m.dimension()))) return;
+        // Release a fixed layer even when policy forbids switching back to automatic mode.
+        if(!"auto".equals(mode)) setMode("auto");
+        m.followLayer();
+        synchronize();
     }
     public int displayedLayer() { return isometric || "surface".equals(mode) ? -1 : layer; }
     public moe.liar.yangworldmap.terrain.TerrainEngine.DimensionMetadata dimensionMetadata() {
@@ -172,7 +196,7 @@ public final class MapViewState {
         if(zoomAt==0) return;
         double t=Math.min(1,(System.nanoTime()-zoomAt)/100_000_000.0);
         zoom=zoomStart*Math.pow(zoomTarget/zoomStart,t);
-        centerX=zoomAnchorX-zoomScreenX/zoom; centerZ=zoomAnchorZ-zoomScreenY/zoom;
+        if(!following) { centerX=zoomAnchorX-zoomScreenX/zoom; centerZ=zoomAnchorZ-zoomScreenY/zoom; }
         if(t>=1) zoomAt=0;
     }
     public void rotate(int steps) { orientation = Math.floorMod(orientation + steps, 4); }
@@ -181,6 +205,12 @@ public final class MapViewState {
     public void toggleMinimapPreset() { minimapPreset = "corner".equals(minimapPreset) ? "large" : "corner"; useMinimapPreset = true; }
     public void setHudPosition(int x, int y) { hudX = x; hudY = y; }
     public void setGroupVisible(String group, boolean visible) { groupVisibility.put(group,visible); }
-    public void navigateTo(Waypoint waypoint) { MapClient m=MapClient.get(); if(m!=null) m.navigateTo(waypoint); }
+    public void navigateTo(Waypoint waypoint) {
+        MapClient m=MapClient.get();
+        if(m==null || waypoint==null || m.navigateViaPortal(waypoint)) return;
+        // Only a missing portal link deserves this hint; disabled or inactive navigation fails silently as before.
+        if(m.active() && m.enabled("navigation.enabled") && waypoint.deletedAt==0 && !java.util.Objects.equals(waypoint.dimension,m.dimension()))
+            m.notify("yangworldmap.ui.exploration.portal_route_missing", "", "warning");
+    }
     public void clearTarget() { MapClient m=MapClient.get(); if(m!=null) m.cancelNavigation(); }
 }

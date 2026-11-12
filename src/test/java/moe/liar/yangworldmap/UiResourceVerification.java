@@ -84,7 +84,27 @@ public final class UiResourceVerification {
                 var status=findAbsolute(layout,"status_bar",0,0);
                 if(!contains(new dev.fallacy.lib.ui.layout.GridRect(0,0,width,height),help) || !contains(help,close)
                         || overlaps(help,controls) || overlaps(help,status))throw new AssertionError("Help must fit and keep its close control clear: "+width+" "+help+" "+close);
-                if(controls.rowSpan()!=(layers?104:22))throw new AssertionError("Hidden layer controls retain pointer-blocking space: "+controls);
+                var follow=findAbsolute(layout,"follow",0,0);
+                var followStatus=findAbsolute(layout,"follow_status",0,0);
+                var layerControls=findAbsolute(layout,"layer_controls",0,0);
+                if(!contains(controls,follow) || !contains(controls,followStatus))
+                    throw new AssertionError("Follow controls must fit their parent: "+controls);
+                if(layers && (layerControls==null || !contains(controls,layerControls)))
+                    throw new AssertionError("Visible layer controls must fit their parent: "+controls);
+                if(layers) {
+                    var layerStatus=findAbsolute(layout,"layer_status",0,0);
+                    var buttons=findAbsolute(layout,"layer_buttons",0,0);
+                    if(!contains(layerControls,layerStatus) || !contains(layerControls,buttons))
+                        throw new AssertionError("Layer status and buttons must fit their parent: "+layerControls);
+                    for(String id:List.of("layer_up","layer_down","follow_layer")) {
+                        var button=findAbsolute(layout,id,0,0);
+                        if(!contains(buttons,button) || button.columnSpan()<28 || button.rowSpan()<22)
+                            throw new AssertionError("Layer button clipped: "+id+" "+button);
+                    }
+                }
+                int top=layers?layerControls.row():followStatus.row();
+                if(controls.row()!=top || controls.row()+controls.rowSpan()!=follow.row()+follow.rowSpan())
+                    throw new AssertionError("Collapsed controls must not reserve pointer-blocking space: "+controls);
             }
             if(document.id().equals("yangworldmap:waypoints") || document.id().equals("yangworldmap:settings")) {
                 for(int width:List.of(280,304,411)) for(int height:List.of(170,210)) {
