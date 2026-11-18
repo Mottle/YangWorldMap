@@ -258,6 +258,13 @@ public final class CoreVerification {
         check(settings.bool("radar.enabled","world","minecraft:overworld"),"Reset invalidates cached world overrides");
         var beforePreview=settings.effective("radar.enabled","world","minecraft:overworld");settings.previewPreset("fair_play","world","minecraft:overworld");
         check(settings.effective("radar.enabled","world","minecraft:overworld")==beforePreview,"Preset preview does not pollute effective setting cache");
+        settings.setWorld("world","radar.enabled",true);
+        var globalPreview=settings.previewPreset("fair_play",null,"world","minecraft:overworld").stream()
+                .filter(change->change.key().equals("radar.enabled")).findFirst().orElseThrow();
+        check(Boolean.FALSE.equals(globalPreview.after())&&Boolean.TRUE.equals(globalPreview.effective().value()),
+                "Global preset preview shows the world override while displaying the proposed global value");
+        check(settings.localValue(null,"radar.enabled")==null,"Preview leaves global values untouched");
+        settings.resetWorld("world","radar.enabled");
         policy.rules.add(rule("waypoint.beams","default",true)); settings.setGlobal("waypoint.beams",false);
         settings.setGlobal("radar.verticalRange",30); settings.setWorld("world","radar.verticalRange",20);
         ServerPolicy.Rule limit=rule("radar.verticalRange","limit",null); limit.max=8; policy.rules.add(limit);

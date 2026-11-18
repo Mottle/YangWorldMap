@@ -4,7 +4,6 @@ import dev.fallacy.lib.ui.Ui;
 import dev.fallacy.lib.ui.binding.*;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import dev.fallacy.lib.ui.widget.*;
-import dev.fallacy.lib.ui.configurable.*;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.config.*;
 import java.util.*;
@@ -26,12 +25,6 @@ final class SettingsUi {
         .collection(CATEGORIES,String.class,"key").field(CATEGORIES,"key",String.class).field(CATEGORIES,"label",String.class)
         .action("scope").action("apply").action("reset").action("resetSelected").action("previewPreset").action("applyPreset")
         .action("entityToggle").action("minimapLayout").action("selectCategory").build();
-    @UiConfigurable public static final class ValueTemplates {
-        @UiProperty(group="settings") public boolean enabled;
-        @UiProperty(group="settings") @UiRange(min=-30_000_000,max=30_000_000) public int integer;
-        @UiProperty(group="settings") @UiRange(min=-30_000_000,max=30_000_000) public double decimal;
-        @UiProperty(group="settings") public String text="";
-    }
     private static Component t(String key){return Component.translatable("yangworldmap.ui."+key);}
     static void register(RegisterUiEvent event){
         event.registerDefinition(BundledLayouts.load("settings"),SCHEMA);event.registerPreview(ID,()->bindings(false));
@@ -55,11 +48,13 @@ final class SettingsUi {
         class State implements InspectorProperties {
             String query="", category="minimap", preset="standard", entity="", info="", preview="", selectedKey=""; boolean world;
             Map<String,Object> staged=new LinkedHashMap<>();
+            String stagedWorld;
             final Map<String,String> names=new LinkedHashMap<>();
             MapClient client(){return live?MapClient.get():null;}
+            boolean syncWorld(){String current=world&&live?client().instanceId():null;if(Objects.equals(stagedWorld,current))return false;staged.clear();stagedWorld=current;info="";return true;}
             Map<String,SettingDefinition> registry(){return live?client().settings().registry():Map.of("minimap.enabled",new SettingDefinition("minimap.enabled",true,"minimap",null,null,List.of()));}
             String label(String key){String fallback=key.substring(key.indexOf('.')+1).replace('.', ' ').replaceAll("([a-z])([A-Z])","$1 $2");return Component.translatableWithFallback("yangworldmap.setting."+key,fallback).getString();}
-            Map<String,Object> values(){Map<String,Object> values=new LinkedHashMap<>();names.clear();for(var d:registry().values())if(matches(d)){
+            Map<String,Object> values(){syncWorld();Map<String,Object> values=new LinkedHashMap<>();names.clear();for(var d:registry().values())if(matches(d)){
                 String name=label(d.key());if(names.containsKey(name))name=name+" ("+d.key()+")";names.put(name,d.key());
                 Object value=staged.containsKey(d.key())?staged.get(d.key()):live?client().settings().effective(d.key(),world?client().instanceId():null,client().dimension()).requested():d.defaultValue();values.put(name,value);
             }return values;}
@@ -85,24 +80,49 @@ final class SettingsUi {
             }return specs;}
             @Override public boolean writable(String target,String property){String key=names.get(property);return !live||key!=null&&!client().settings().effective(key,client().instanceId(),client().dimension()).locked();}
             /** Edits take effect immediately, like vanilla options; there is no separate apply step. */
-            void write(Map value){boolean changed=false;for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))&&!Objects.equals(current(key),e.getValue())){staged.put(key,e.getValue());changed=true;}}if(changed&&live)apply();}
-            Object current(String key){return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,world?client().instanceId():null,client().dimension()).requested():registry().get(key).defaultValue();}
-            void apply(){var c=client();if(c==null)return;Map<String,Object> before=new LinkedHashMap<>();try{for(var entry:staged.entrySet()){
-                if(c.settings().effective(entry.getKey(),c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(entry.getKey()));
-                if(world&&c.instanceId()==null)throw new IllegalStateException("Select a world first");
-                before.put(entry.getKey(),world?c.settings().worldValues(c.instanceId()).get(entry.getKey()):c.settings().globalValues().get(entry.getKey()));
-                if(world)c.settings().setWorld(c.instanceId(),entry.getKey(),entry.getValue());else c.settings().setGlobal(entry.getKey(),entry.getValue());
-            }c.settings().save();staged.clear();info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){for(var e:before.entrySet())restore(c,e.getKey(),e.getValue());info=ex.getMessage();}}
-            void restore(MapClient c,String key,Object value){if(value==null){if(world)c.settings().resetWorld(c.instanceId(),key);else c.settings().resetGlobal(key);}else if(world)c.settings().setWorld(c.instanceId(),key,value);else c.settings().setGlobal(key,value);}
-            void resetSelected(){var c=client();if(c==null||!registry().containsKey(selectedKey))return;try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());if(c.settings().effective(selectedKey,c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(selectedKey));c.settings().saveEdit(world?c.instanceId():null,c.dimension(),selectedKey,null,true);staged.remove(selectedKey);info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
-            void reset(){var c=client();if(c==null)return;Map<String,Object> before=new LinkedHashMap<>();try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());for(var d:registry().values())if(category.equals(d.category())&&!c.settings().effective(d.key(),c.instanceId(),c.dimension()).locked()){
-                before.put(d.key(),world?c.settings().worldValues(c.instanceId()).get(d.key()):c.settings().globalValues().get(d.key()));if(world)c.settings().resetWorld(c.instanceId(),d.key());else c.settings().resetGlobal(d.key());
-            }c.settings().save();staged.clear();info=t("saved").getString()+(query.isBlank()?" · "+categoryLabel():"");MapUi.refreshHud();}catch(RuntimeException ex){for(var e:before.entrySet())restore(c,e.getKey(),e.getValue());info=Objects.toString(ex.getMessage(),"");}}
+            void write(Map value){if(syncWorld())return;boolean changed=false;for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))&&!Objects.equals(current(key),e.getValue())){staged.put(key,e.getValue());changed=true;}}if(changed&&live)apply();}
+            Object current(String key){syncWorld();return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,world?client().instanceId():null,client().dimension()).requested():registry().get(key).defaultValue();}
+            void apply(){ save(staged); }
+            boolean save(Map<String,Object> edits){
+                var c=client();
+                if(c==null)return false;
+                syncWorld();
+                try {
+                    if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());
+                    c.settings().saveEdits(world?c.instanceId():null,c.instanceId(),c.dimension(),edits);
+                } catch(RuntimeException ex) {
+                    String message=Objects.toString(ex.getMessage(),"");
+                    info=registry().containsKey(message)?t("setting_locked").getString()+": "+label(message):message;
+                    return false;
+                }
+                if(edits==staged)staged.clear();else staged.keySet().removeAll(edits.keySet());
+                info=t("saved").getString();
+                MapUi.refreshHud();
+                return true;
+            }
+            void resetSelected(){var c=client();if(c==null||!registry().containsKey(selectedKey))return;syncWorld();try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());if(c.settings().effective(selectedKey,c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(selectedKey));c.settings().saveEdit(world?c.instanceId():null,c.instanceId(),c.dimension(),selectedKey,null,true);staged.remove(selectedKey);info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
+            void reset(){var c=client();if(c==null)return;syncWorld();try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());var keys=registry().values().stream().filter(d->category.equals(d.category())).map(SettingDefinition::key).toList();c.settings().saveResets(world?c.instanceId():null,c.instanceId(),c.dimension(),keys);staged.clear();info=t("saved").getString()+(query.isBlank()?" · "+categoryLabel():"");MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
+
         }
         State s=new State();
-        Runnable preview=()->{if(!live)return;var c=s.client();if(s.world&&c.instanceId()==null){s.info=t("select_world").getString();return;}String preset=s.preset,instance=s.world?c.instanceId():null,dimension=c.dimension();boolean world=s.world;var changes=c.settings().previewPreset(preset,instance,dimension);MapUi.openDocument(PREVIEW,presetPreview(changes,()->{var current=c.settings().previewPreset(preset,instance,dimension);if(world!=s.world||!Objects.equals(instance,world?c.instanceId():null)||!Objects.equals(dimension,c.dimension())||!current.equals(changes)||current.stream().anyMatch(p->p.effective().locked()))return t("preset_changed_or_locked").getString();var pending=new LinkedHashMap<>(s.staged);s.staged.clear();for(var p:current)s.staged.put(p.key(),p.after());s.apply();boolean success=s.staged.isEmpty();s.staged.clear();s.staged.putAll(pending);if(success)for(var p:current)s.staged.remove(p.key());return success?"":Objects.toString(s.info,t("save_failed").getString());}));};
-        // Discover typed annotation metadata once; registry metadata supplies per-world ranges and choices.
-        UiConfigurables.inspect(new ValueTemplates()).properties();
+        Runnable preview=()->{
+            if(!live)return;
+            var c=s.client();
+            boolean world=s.world;
+            String preset=s.preset, policyInstance=c.instanceId(), dimension=c.dimension();
+            if(world&&policyInstance==null){s.info=t("select_world").getString();return;}
+            String instance=world?policyInstance:null;
+            var changes=c.settings().previewPreset(preset,instance,policyInstance,dimension);
+            MapUi.openDocument(PREVIEW,presetPreview(changes,()->{
+                String conflict=t("preset_changed_or_locked").getString();
+                if(world!=s.world||!Objects.equals(policyInstance,c.instanceId())||!Objects.equals(dimension,c.dimension()))return conflict;
+                var current=c.settings().previewPreset(preset,instance,policyInstance,dimension);
+                if(!current.equals(changes)||current.stream().anyMatch(p->p.effective().locked()))return conflict;
+                var edits=new LinkedHashMap<String,Object>();
+                for(var change:current)edits.put(change.key(),change.after());
+                return s.save(edits)?"":s.info;
+            }));
+        };
         TreeSource<String> categories=new TreeSource<>(){
             public long version(){return 0;}
             public List<String> roots(){return s.registry().values().stream().map(SettingDefinition::category).distinct().toList();}
@@ -124,7 +144,7 @@ final class SettingsUi {
             .value("settingKeys",List.class,()->s.registry().values().stream().filter(s::matches).map(d->Map.of("value",d.key(),"label",Component.literal(s.label(d.key())))).toList())
             .value("entity",String.class,MutableValue.of(()->s.entity,v->s.entity=v))
             .value("entities",List.class,()->BuiltInRegistries.ENTITY_TYPE.entrySet().stream().map(e->Map.of("value",e.getKey().identifier().toString(),"label",e.getValue().getDescription())).toList())
-            .action("scope",a->{s.world=!s.world;s.staged.clear();})
+            .action("scope",a->{s.world=!s.world;s.staged.clear();s.syncWorld();})
             .action("apply",a->s.apply()).action("reset",a->s.reset()).action("resetSelected",a->s.resetSelected())
             .action("previewPreset",a->preview.run())
             .action("minimapLayout",a->{if(live)MapUi.openHudEditor();})

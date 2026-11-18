@@ -92,7 +92,10 @@ public final class MapSettings {
 
     /** Persist a UI edit atomically with respect to the in-memory settings. */
     public synchronized void saveEdit(String instance, String dimension, String key, Object value, boolean reset) {
-        if (effective(key, instance, dimension).locked()) throw new IllegalStateException("Setting locked by server: " + key);
+        saveEdit(instance, instance, dimension, key, value, reset);
+    }
+    public synchronized void saveEdit(String instance, String policyInstance, String dimension, String key, Object value, boolean reset) {
+        if (effective(key, policyInstance, dimension).locked()) throw new IllegalStateException("Setting locked by server: " + key);
         transaction(() -> {
             if (instance == null) {
                 if (reset) resetGlobal(key); else setGlobal(key, value);
@@ -106,9 +109,15 @@ public final class MapSettings {
     public synchronized void saveEdits(String scopeInstance, String policyInstance, String dimension, Map<String, Object> edits) {
         for (String key : edits.keySet()) {
             if (effective(key, policyInstance, dimension).locked()) throw new IllegalStateException(key);
-            definition(key).normalize(edits.get(key));
         }
         transaction(() -> edits.forEach((key, value) -> setLocal(scopeInstance, key, value)));
+    }
+
+    /** Reset the requested keys in one transaction, leaving policy-locked keys alone. */
+    public synchronized void saveResets(String scopeInstance, String policyInstance, String dimension, Collection<String> keys) {
+        List<String> unlocked = new ArrayList<>();
+        for (String key : keys) if (!effective(key, policyInstance, dimension).locked()) unlocked.add(key);
+        transaction(() -> unlocked.forEach(key -> resetLocal(scopeInstance, key)));
     }
 
     /** Persist only preset entries that are not forced by the current server policy. */
@@ -321,6 +330,9 @@ public final class MapSettings {
 
     /** Preview local changes and their current effective result, including server control. */
     public synchronized List<PresetChange> previewPreset(String preset, String instance, String dimension) {
+        return previewPreset(preset, instance, instance, dimension);
+    }
+    public synchronized List<PresetChange> previewPreset(String preset, String instance, String policyInstance, String dimension) {
         Map<String, Object> values = preset(preset);
         List<PresetChange> changes = new ArrayList<>();
         for (var entry : values.entrySet()) {
@@ -330,7 +342,7 @@ public final class MapSettings {
                 if (instance == null) global.put(entry.getKey(), entry.getValue());
                 else worlds.computeIfAbsent(instance, ignored -> new LinkedHashMap<>()).put(entry.getKey(), entry.getValue());
                 Effective result;
-                try { result = evaluate(entry.getKey(), instance, dimension, player, permissions, operatorLevel); }
+                try { result = evaluate(entry.getKey(), policyInstance, dimension, player, permissions, operatorLevel); }
                 finally {
                     if (instance == null) { if (before == null) global.remove(entry.getKey()); else global.put(entry.getKey(), before); }
                     else { Map<String, Object> w = worlds.get(instance); if (before == null) w.remove(entry.getKey()); else w.put(entry.getKey(), before); if (w.isEmpty()) worlds.remove(instance); }

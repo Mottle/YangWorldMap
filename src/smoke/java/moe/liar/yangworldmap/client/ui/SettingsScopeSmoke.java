@@ -13,6 +13,7 @@ import java.util.Objects;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.ServerPolicy;
+import moe.liar.yangworldmap.core.MapInstance;
 import net.minecraft.network.chat.Component;
 
 /** Invoked on the client thread by the opt-in world smoke driver. */
@@ -50,6 +51,9 @@ public final class SettingsScopeSmoke {
         Field settingsField = MapClient.class.getDeclaredField("settings");
         settingsField.setAccessible(true);
         Object original = settingsField.get(client);
+        Field instanceField = MapClient.class.getDeclaredField("instance");
+        instanceField.setAccessible(true);
+        Object originalInstance = instanceField.get(client);
         try {
             MapSettings fixture = new MapSettings(dir);
             String world = client.instanceId();
@@ -88,6 +92,40 @@ public final class SettingsScopeSmoke {
             require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "World reset changed global values");
             require(ui.read("info", String.class).contains(category), "Reset feedback did not identify the category");
 
+            ui.write("query", "");
+            Field readOnly = MapSettings.class.getDeclaredField("readOnly");
+            readOnly.setAccessible(true);
+            readOnly.setBoolean(fixture, true);
+            edit(ui, "minimap.size", 340);
+            require(!fixture.worldValues(world).containsKey("minimap.size"), "Failed save changed world A");
+            require(Objects.equals(values(ui).get(label("minimap.size")), 340), "Failed edit was not retained for retry");
+            readOnly.setBoolean(fixture, false);
+            invoke(ui, "apply");
+            require(Objects.equals(fixture.worldValues(world).get("minimap.size"), 340), "Retry in world A did not save");
+
+            readOnly.setBoolean(fixture, true);
+            edit(ui, "minimap.size", 350);
+            require(Objects.equals(fixture.worldValues(world).get("minimap.size"), 340), "Failed save did not roll back world A");
+            MapInstance other = new MapInstance();
+            instanceField.set(client, other);
+            readOnly.setBoolean(fixture, false);
+            invoke(ui, "apply");
+            require(!fixture.worldValues(other.id).containsKey("minimap.size"), "Retry wrote world A's pending edit to world B");
+            require(Objects.equals(values(ui).get(label("minimap.size")), 220), "World B displayed world A's pending edit");
+            edit(ui, "minimap.coverage", 256);
+            require(Objects.equals(fixture.worldValues(other.id).get("minimap.coverage"), 256), "World B edit was not saved");
+            require(!fixture.worldValues(other.id).containsKey("minimap.size"), "World B edit included world A's pending edit");
+            require(Objects.equals(fixture.worldValues(world).get("minimap.size"), 340), "World B edit changed world A");
+            instanceField.set(client, originalInstance);
+            readOnly.setBoolean(fixture, true);
+            edit(ui, "minimap.size", 360);
+            instanceField.set(client, other);
+            readOnly.setBoolean(fixture, false);
+            edit(ui, "minimap.coverage", 300);
+            require(Objects.equals(fixture.worldValues(other.id).get("minimap.coverage"), 300), "Direct world B edit was not saved");
+            require(!fixture.worldValues(other.id).containsKey("minimap.size"), "Direct world B edit included world A's pending edit");
+            instanceField.set(client, originalInstance);
+
             ServerPolicy policy = new ServerPolicy();
             ServerPolicy.Rule rule = new ServerPolicy.Rule();
             rule.key = "minimap.size"; rule.mode = "force"; rule.value = 100; rule.dimension = client.dimension();
@@ -102,6 +140,7 @@ public final class SettingsScopeSmoke {
             invoke(ui, "reset");
             require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "Page reset bypassed current-world policy");
         } finally {
+            instanceField.set(client, originalInstance);
             settingsField.set(client, original);
             try { MapUi.refreshHud(); } finally {
                 try (var paths = Files.walk(dir)) {
