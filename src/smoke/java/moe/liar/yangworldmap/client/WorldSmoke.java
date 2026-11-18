@@ -35,6 +35,10 @@ public final class WorldSmoke {
     private static CompletableFuture<Void> serverWork;
     private static volatile boolean screenshotDone;
     private static String screenshotName;
+    private static String modeBeforeSurfacePreview;
+    private static final double[] TERRAIN_ZOOMS={.51,.49,.51,.24,.26};
+    private static int terrainZoomStep;
+    private static Object terrainLastFrame;
 
     private WorldSmoke() {}
 
@@ -218,6 +222,8 @@ public final class WorldSmoke {
                     if (++frames < 40) return;
                     if(Boolean.getBoolean("yangworldmap.fullscreenSmoke"))assertFullscreen(mc);
                     if (!(mc.screen instanceof WindowHostScreen host)) throw new IllegalStateException("Map host missing");
+                    moe.liar.yangworldmap.client.render.BackgroundZoomSmoke.run();
+                    results.add("production background kept both grid axes visible across continuous flat and isometric zoom");
                     moe.liar.yangworldmap.client.ui.MapUiSmoke.interactions(host);
                     results.add("map gestures, menu context, empty isometric zoom, search highlight after selecting the second row, edit and navigation verified");
                     moe.liar.yangworldmap.client.ui.WaypointMutationSmoke.run();
@@ -315,9 +321,8 @@ public final class WorldSmoke {
                 }
                 case "iso-far-render" -> {
                     if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Map disappeared during zoomed-out isometric test");
-                    if (++frames < 200) return;
-                    results.add("zoomed-out isometric after 200 frames: ready="+moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricReady(host.window("yangworldmap:world_map").view())
-                            +" "+moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricDiagnostics(host.window("yangworldmap:world_map").view()));
+                    if (!moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricReady(host.window("yangworldmap:world_map").view())) return;
+                    results.add("zoomed-out isometric ready: "+moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricDiagnostics(host.window("yangworldmap:world_map").view()));
                     capture(mc, "world-map-iso-far.png", "iso-far-done");
                 }
                 case "iso-far-done" -> { orientation=0; next("iso-follow-start"); }
@@ -334,9 +339,44 @@ public final class WorldSmoke {
                     else {
                         results.add("Isometric follow centered the player within 1 pixel after zoom: four rotations, two scales, button and F key");
                         moe.liar.yangworldmap.client.ui.MapUiSmoke.view(false,0);
-                        moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(2);
-                        mc.setScreen(null);next("hud-editor-open");
+                        var bindings=host.window("yangworldmap:world_map").bindings();
+                        modeBeforeSurfacePreview=bindings.read("mode",String.class);
+                        bindings.write("mode","surface");
+                        moe.liar.yangworldmap.client.ui.MapUiSmoke.followPlayer();
+                        terrainZoomStep=0;
+                        terrainLastFrame=moe.liar.yangworldmap.client.render.RenderSmokeProbe.flatTerrainFrame(host.window("yangworldmap:world_map").view());
+                        moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(TERRAIN_ZOOMS[0]);
+                        next("map-terrain-zoom");
                     }
+                }
+                case "map-terrain-zoom" -> {
+                    if(!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)
+                        throw new IllegalStateException("Map missing during terrain zoom");
+                    Object frame=moe.liar.yangworldmap.client.render.RenderSmokeProbe.flatTerrainFrame(host.window("yangworldmap:world_map").view());
+                    if(frame==null || frame==terrainLastFrame)return;
+                    boolean covered=moe.liar.yangworldmap.client.render.RenderSmokeProbe.flatTerrainCovered(frame,mc.player.getX(),mc.player.getZ());
+                    // Establish a recorded baseline across the player's surroundings before changing LOD.
+                    if(terrainZoomStep==0 && !covered)return;
+                    if(!covered)throw new IllegalStateException("Recorded terrain disappeared at zoom "
+                            +TERRAIN_ZOOMS[terrainZoomStep]);
+                    if(++terrainZoomStep<TERRAIN_ZOOMS.length) {
+                        terrainLastFrame=frame;
+                        moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(TERRAIN_ZOOMS[terrainZoomStep]);
+                    } else {
+                        results.add("recorded terrain pixels remained in submitted flat tiles across zoom LOD changes in both directions");
+                        moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(.5);
+                        next("map-surface-paper");
+                    }
+                }
+                case "map-surface-paper" -> {
+                    if(++frames<30)return;
+                    capture(mc,"world-map-surface.png","map-surface-done");
+                }
+                case "map-surface-done" -> {
+                    var host=(WindowHostScreen)mc.screen;
+                    host.window("yangworldmap:world_map").bindings().write("mode",modeBeforeSurfacePreview);
+                    moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(2);
+                    mc.setScreen(null);next("hud-editor-open");
                 }
                 case "hud-editor-open" -> {
                     moe.liar.yangworldmap.client.ui.SettingsScopeSmoke.run();

@@ -56,7 +56,7 @@ public final class MapWidgets {
     private static TerrainEngine.ViewRequest viewRequest(MapClient m,MapViewState s,String d,boolean minimap) {
         String mode=minimap?"color":s.colorLayer;
         if(!minimap && "color".equals(mode)) mode=bool(m,"layers.height",d)?"height":bool(m,"layers.biome",d)?"biome":bool(m,"layers.light",d)?"light":"color";
-        return new TerrainEngine.ViewRequest(text(m,"worldmap.colorMode",d),mode,bool(m,"worldmap.heightShading",d),!minimap && (s.unlitOverlay || bool(m,"layers.unlit",d)),!minimap && s.contours);
+        return new TerrainEngine.ViewRequest(text(m,"worldmap.colorMode",d),mode,bool(m,"worldmap.heightShading",d),!minimap && (s.unlitOverlay || bool(m,"layers.unlit",d)),!minimap && s.contours,!minimap && s.displayedLayer()<0);
     }
     private static final java.time.format.DateTimeFormatter RECORDED_TIME=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault());
     private static double cx(PixelRect b) { return b.x() + b.width() / 2.0; }
@@ -151,11 +151,13 @@ public final class MapWidgets {
         void touch(TerrainEngine owner,String dim,int layer,int x0,int z0,int x1,int z1) { terrain=owner; owner.touchRenderRegions(this,dim,layer,x0,z0,x1,z1); }
         public void close() { if(terrain!=null) { terrain.unpinTiles(tiles); terrain.releaseRenderRegions(this); } terrain=null; tiles=List.of(); }
     }
-    private static void tiles(UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String dimension, double x, double z, double zoom, int layer, double extent, FlatPins pins) {
+    private static void tiles(UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String dimension, double x, double z, double zoom, int layer, FlatPins pins) {
         int minX=floor(x-b.width()/2.0/zoom), minZ=floor(z-b.height()/2.0/zoom), maxX=floor(x+b.width()/2.0/zoom), maxZ=floor(z+b.height()/2.0/zoom);
         pins.touch(m.terrain(),dimension,layer,minX,minZ,maxX,maxZ);
         List<MapTile> tiles=m.terrain().tiles(dimension,minX,minZ,maxX,maxZ,zoom,layer,viewRequest(m,s,dimension,false));
         pins.hold(m.terrain(),tiles);
+        if(layer<0) UnexploredMapBackground.render(r,b,s);
+        else r.fill(b,0xff22252a);
         drawTiles(r,b,tiles,x,z,zoom);
     }
     private static void drawTiles(UiRenderContext r, PixelRect b, List<MapTile> tiles, double x, double z, double zoom) {
@@ -186,10 +188,13 @@ public final class MapWidgets {
         return new double[]{s.centerX+offset[0],s.centerZ+offset[1]};
     }
     static double[] project(PixelRect b, MapViewState s, double x, double z, double h) {
-        double[] p=rotate(x-s.centerX,z-s.centerZ,s.orientation);
+        return project(b,s,x,z,h,s.orientation);
+    }
+    static double[] project(PixelRect b, MapViewState s, double x, double z, double h, int orientation) {
+        double[] p=rotate(x-s.centerX,z-s.centerZ,orientation);
         return new double[]{cx(b)+(p[0]-p[1])*2*s.zoom,cy(b)+(p[0]+p[1]-(h-64)*2*s.heightScale)*s.zoom};
     }
-    private static double[] point(PixelRect b, MapViewState s, double x, double z, Double y) {
+    static double[] point(PixelRect b, MapViewState s, double x, double z, Double y) {
         return s.isometric ? project(b,s,x,z,y==null?64:y) : new double[]{cx(b)+(x-s.centerX)*s.zoom,cy(b)+(z-s.centerZ)*s.zoom};
     }
     private static Waypoint waypointAt(WidgetContext c,MapClient m,MapViewState s,double x,double y) {
@@ -401,17 +406,23 @@ public final class MapWidgets {
             }
             s.setHeightScale(m.settings().decimal("worldmap.isometric.heightScale",instance(m),d));
             Coordinates.Position pos=m.currentPosition(); if(s.following && pos!=null && Objects.equals(d,pos.dimension())) s.followPosition(pos.x(),pos.y(),pos.z());
-            PixelRect b=c.bounds(); UiRenderContext r=c.render(); r.pushClip(b); r.fill(b,0xff22252a);
+            PixelRect b=c.bounds(); UiRenderContext r=c.render(); r.pushClip(b);
             long now=System.nanoTime(); Object last=c.state("map.cursorSample");
             if(!b.contains(c.mouseX(),c.mouseY())) clearCursor(s,d,"outside");
             else if(!Objects.equals(s.cursorDimension,d) || !(last instanceof Long time) || now-time>=250_000_000L) {
                 updateCursor(c,m,s,d,c.mouseX(),c.mouseY()); c.putState("map.cursorSample",now);
             }
             if(s.isometric) {
+                if(c.state("map.flatPins") instanceof FlatPins pins) {pins.close();c.putState("map.flatPins",null);}
                 IsometricCache cache=(IsometricCache)c.state("map.isoCache");
                 if(cache==null) {cache=new IsometricCache();c.putState("map.isoCache",cache);}
                 cache.render(r,b,m.terrain(),instance(m),d,s,viewRequest(m,s,d,false));
-            } else { if(c.state("map.isoCache") instanceof IsometricCache cache) {cache.close();c.putState("map.isoCache",null);} FlatPins pins=(FlatPins)c.state("map.flatPins"); if(pins==null) {pins=new FlatPins();c.putState("map.flatPins",pins);} tiles(r,b,m,s,d,s.centerX,s.centerZ,s.zoom,s.displayedLayer(),Math.hypot(b.width(),b.height())/s.zoom,pins); }
+            } else {
+                if(c.state("map.isoCache") instanceof IsometricCache cache) {cache.close();c.putState("map.isoCache",null);}
+                FlatPins pins=(FlatPins)c.state("map.flatPins");
+                if(pins==null) {pins=new FlatPins();c.putState("map.flatPins",pins);}
+                tiles(r,b,m,s,d,s.centerX,s.centerZ,s.zoom,s.displayedLayer(),pins);
+            }
             overlays(c,m,s,d);
             int compassX=b.right()-22,compassY=b.y()+52; double[] north=s.isometric?rotate(0,-1,s.orientation):new double[]{0,-1};
             double vx=s.isometric?(north[0]-north[1])*2:north[0], vy=s.isometric?north[0]+north[1]:north[1], norm=Math.hypot(vx,vy);

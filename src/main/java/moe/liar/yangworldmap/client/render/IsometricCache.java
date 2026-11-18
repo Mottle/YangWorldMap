@@ -15,7 +15,7 @@ import net.minecraft.resources.Identifier;
 /** Screen-space tiles. All texture operations and cache bookkeeping run on the render thread. */
 final class IsometricCache implements AutoCloseable {
     private static final int SIZE=512, MAX_PENDING=8, UPLOADS_PER_FRAME=2;
-    private static final long BYTES=(long)SIZE*SIZE*4, FADE=150_000_000L;
+    private static final long BYTES=(long)SIZE*SIZE*4;
     private static final AtomicLong IDS=new AtomicLong();
     private static final ThreadPoolExecutor WORKER=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32),r->{Thread t=new Thread(r,"ywm-isometric");t.setDaemon(true);return t;});
@@ -25,6 +25,9 @@ final class IsometricCache implements AutoCloseable {
     private record Done(Key key,long generation,NativeImage image,Object account,boolean waiting) {}
     private static final class Tile { final Identifier id; final Object account; Tile(Identifier id,Object account){this.id=id;this.account=account;} }
     private final LinkedHashMap<Key,Tile> tiles=new LinkedHashMap<>(32,.75f,true);
+    private record Position(TerrainEngine terrain,String instance,String dimension,int orientation,double heightScale,TerrainEngine.ViewRequest request,int lod,int x,int y) {}
+    private final Map<Position,ArrayDeque<Key>> positions=new HashMap<>();
+    private final Map<Position,Integer> descendants=new HashMap<>();
     private final Set<Key> pending=new HashSet<>();
     private final Map<Key,FutureTask<Void>> tasks=new HashMap<>();
     private final moe.liar.yangworldmap.core.RetryBackoff<Key> retries=new moe.liar.yangworldmap.core.RetryBackoff<>(256,250_000_000L,4_000_000_000L);
@@ -33,7 +36,7 @@ final class IsometricCache implements AutoCloseable {
     private volatile long generation;
     private volatile boolean closed;
     private View active, old;
-    private long fadeAt;
+    private long terrainEpoch=Long.MIN_VALUE;
     private boolean frameReady;
     private static final org.slf4j.Logger LOG=com.mojang.logging.LogUtils.getLogger();
     private long incompleteSince, lastIncompleteLog;
@@ -76,26 +79,31 @@ final class IsometricCache implements AutoCloseable {
             else heights=new int[]{-64,320};
         }
         View want=new View(terrain,instance,dimension,Math.floorMod(s.orientation,4),s.heightScale,lod,request,heights[0],heights[1]);
-        if(!want.equals(active)) {
-            if(active!=null && active.terrain==terrain && Objects.equals(active.instance,instance) && Objects.equals(active.dimension,dimension)
-                    && active.orientation!=want.orientation) { old=active; fadeAt=0; }
-            else if(active!=null && (active.terrain!=terrain || !Objects.equals(active.instance,instance) || !Objects.equals(active.dimension,dimension))) {
-                old=null; fadeAt=0;
-                for(Tile tile:tiles.values()) release(tile); tiles.clear();
-            }
+        long epoch=terrain.terrainEpoch();
+        boolean contextChanged=active!=null && (active.terrain!=terrain || !Objects.equals(active.instance,instance)
+                || !Objects.equals(active.dimension,dimension) || terrainEpoch!=epoch);
+        if(!want.equals(active) || contextChanged) {
+            View displayed=old!=null ? old : active;
             synchronized(this) {
                 generation++; cancelTasks();
                 if(active!=null && active.terrain!=terrain) active.terrain.releaseRenderRegions(this);
-                if(active!=null && (active.terrain!=terrain || !Objects.equals(active.instance,instance) || !Objects.equals(active.dimension,dimension))) levels.clear();
+                if(contextChanged) levels.clear();
                 active=want;
             }
+            if(contextChanged) {
+                old=null;
+                for(Tile tile:tiles.values()) release(tile);
+                tiles.clear(); positions.clear(); descendants.clear();
+            } else if(displayed!=null && displayed.orientation!=want.orientation) old=displayed;
+            else old=null;
+            terrainEpoch=epoch;
         }
         Frame frame=new Frame();
         List<Key> visible=visible(active,bounds,s,frame);
-        for(Key key:visible) {
-            Tile tile=tiles.get(key);
-            if(tile!=null && pinned.add(tile.account)) GpuBudget.pin(tile.account);
-        }
+        List<Key> oldVisible=old==null ? List.of() : visible(old,bounds,s,frame);
+        List<Selection> plan=select(active,visible);
+        List<Selection> oldPlan=old==null ? List.of() : select(old,oldVisible);
+        pinPlans(plan,oldPlan);
         int uploaded=0;
         Done d;
         while((d=completed.poll())!=null) {
@@ -109,15 +117,26 @@ final class IsometricCache implements AutoCloseable {
             if(!d.key.equals(key(active,d.key.x,d.key.y,frame)) || frame.reasons.containsKey(d.key)) { discard(d); continue; }
             Object account=new Object();
             Key completedKey=d.key;
-            GpuBudget.register(account, 0, ()->{ Tile removed=tiles.remove(completedKey); if(removed!=null) release(removed); else GpuBudget.release(account); });
-            while(!GpuBudget.reserve(account,BYTES) && evictOne()) { }
-            if(!GpuBudget.reserve(account,BYTES)) { failures++; lastFailure="GPU reservation failed for "+d.key+" used="+GpuBudget.usedBytes(); GpuBudget.release(account); discard(d); retries.failed(d.key,System.nanoTime());continue; }
+            GpuBudget.register(account, 0, ()->{ Tile removed=removeTile(completedKey); if(removed!=null) release(removed); else GpuBudget.release(account); });
+            boolean reserved=GpuBudget.reserve(account,BYTES);
+            if(!reserved && old!=null) {
+                old=null; oldVisible=List.of(); oldPlan=List.of();
+                pinPlans(plan,oldPlan);
+                reserved=GpuBudget.reserve(account,BYTES);
+            }
+            while(!reserved && evictReplacement(d.key,plan,oldPlan)) {
+                plan=select(active,visible);
+                pinPlans(plan,oldPlan);
+                reserved=GpuBudget.reserve(account,BYTES);
+            }
+            if(!reserved) { failures++; lastFailure="GPU reservation failed for "+d.key+" used="+GpuBudget.usedBytes(); GpuBudget.release(account); discard(d); retries.failed(d.key,System.nanoTime());continue; }
             Identifier id=Identifier.fromNamespaceAndPath("yangworldmap","isometric/"+IDS.incrementAndGet());
             try {
                 Minecraft.getInstance().getTextureManager().register(id,new DynamicTexture(()->id.toString(),d.image));
                 CpuBudget.release(d.account);
-                Tile replaced=tiles.put(d.key,new Tile(id,account)); if(replaced!=null) release(replaced);
-                if(visible.contains(d.key) && pinned.add(account)) GpuBudget.pin(account);
+                Tile replaced=tiles.put(d.key,new Tile(id,account)); index(d.key); if(replaced!=null) release(replaced);
+                plan=select(active,visible);
+                pinPlans(plan,oldPlan);
                 uploaded++;
                 retries.succeeded(d.key);
             } catch(RuntimeException e) { failures++; lastFailure="GPU upload failed for "+d.key+": "+e; GpuBudget.release(account); discard(d); retries.failed(d.key,System.nanoTime()); }
@@ -131,11 +150,10 @@ final class IsometricCache implements AutoCloseable {
         waitingSince.entrySet().removeIf(e->{ if(waitingNow.contains(e.getKey())) return false; maxWaitNanos=Math.max(maxWaitNanos,now-e.getValue()); return true; });
         boolean ready=!visible.isEmpty();
         for(Key key:visible) if(frame.reasons.containsKey(key)) ready=false; else if(!tiles.containsKey(key)) { ready=false; schedule(key); }
-        if(old!=null && ready && fadeAt==0) fadeAt=System.nanoTime();
-        double progress=old==null ? 1 : fadeAt==0 ? 0 : Math.min(1,(System.nanoTime()-fadeAt)/(double)FADE);
-        if(old!=null) drawView(out,bounds,s,old,255,visible(old,bounds,s,frame),frame);
-        drawView(out,bounds,s,active,(int)Math.round(progress*255),visible,frame);
-        if(old!=null && progress>=1) { old=null; fadeAt=0; }
+        if(old!=null && ready) { old=null; oldPlan=List.of(); }
+        View displayed=old!=null ? old : active;
+        UnexploredMapBackground.render(out,bounds,s,displayed.orientation);
+        drawView(out,bounds,s,displayed,old!=null ? oldPlan : plan);
         frameReady=ready;
         lastReadyCount=(int)visible.stream().filter(k->tiles.containsKey(k) && !frame.reasons.containsKey(k)).count();
         if(ready || old!=null) incompleteSince=0;
@@ -145,6 +163,7 @@ final class IsometricCache implements AutoCloseable {
             LOG.warn("Isometric view incomplete for {} s: {}",(now-incompleteSince)/1_000_000_000L,diagnostics());
         }
     }
+
     private void schedule(Key key) {
         if(!retries.ready(key,System.nanoTime()) || pending.size()>=MAX_PENDING || !pending.add(key)) return;
         long gen=generation;
@@ -261,36 +280,116 @@ final class IsometricCache implements AutoCloseable {
         var info=region.terrain.renderRegion(region.dimension,-1,region.x,region.z,region.minX,region.minZ,region.maxX,region.maxZ);
         return new Revision(info.revision(),info.availability(),info.status());
     }
-    private void drawView(UiRenderContext out,PixelRect b,MapViewState s,View v,int alpha,List<Key> visible,Frame frame) {
-        if(alpha<=0) return;
-        double[] center=project(s.centerX,s.centerZ,64,v.orientation,v.heightScale);
-        double scale=s.zoom*(1<<v.lod), originX=b.x()+b.width()/2.0-center[0]*s.zoom, originY=b.y()+b.height()/2.0-center[1]*s.zoom;
-        for(Key key:visible) {
-            Tile tile=tiles.get(key);
-            if(tile==null) for(var entry:tiles.entrySet()) {
-                Key previous=entry.getKey();
-                if(previous.x==key.x && previous.y==key.y && previous.view.equals(key.view)) tile=entry.getValue();
-            }
-            float u0=0,v0=0,u1=1,v1=1;
-            if(tile==null && v.lod<3) {
-                View coarse=new View(v.terrain,v.instance,v.dimension,v.orientation,v.heightScale,v.lod+1,v.request,v.minY,v.maxY);
-                tile=tiles.get(key(coarse,Math.floorDiv(key.x,2),Math.floorDiv(key.y,2),frame));
-                if(tile!=null) { u0=Math.floorMod(key.x,2)*.5f; v0=Math.floorMod(key.y,2)*.5f; u1=u0+.5f; v1=v0+.5f; }
-            }
-            if(tile==null) continue;
-            GpuBudget.touch(tile.account); if(pinned.add(tile.account)) GpuBudget.pin(tile.account);
-            int x0=(int)Math.round(originX+key.x*SIZE*scale), x1=(int)Math.round(originX+(key.x+1)*SIZE*scale);
-            int y0=(int)Math.round(originY+key.y*SIZE*scale), y1=(int)Math.round(originY+(key.y+1)*SIZE*scale);
-            if(x1<=x0 || y1<=y0) continue;
-            PixelRect rect=new PixelRect(x0,y0,x1-x0,y1-y0);
-            if(alpha==255) out.texture(tile.id,rect,u0,v0,u1,v1);
-            else out.textureTinted(tile.id,rect,u0,v0,u1,v1,(alpha<<24)|0xffffff);
+    private static Position position(View v,int lod,int x,int y) {
+        return new Position(v.terrain,v.instance,v.dimension,v.orientation,v.heightScale,v.request,lod,x,y);
+    }
+    private void index(Key key) {
+        Position p=position(key.view,key.view.lod,key.x,key.y);
+        ArrayDeque<Key> keys=positions.get(p);
+        if(keys==null) {
+            keys=new ArrayDeque<>(); positions.put(p,keys);
+            adjustAncestors(key,1);
+        }
+        keys.remove(key); keys.addLast(key);
+    }
+    private void adjustAncestors(Key key,int delta) {
+        for(int lod=key.view.lod+1;lod<=3;lod++) {
+            int factor=1<<(lod-key.view.lod);
+            Position p=position(key.view,lod,Math.floorDiv(key.x,factor),Math.floorDiv(key.y,factor));
+            int count=descendants.getOrDefault(p,0)+delta;
+            if(count==0) descendants.remove(p); else descendants.put(p,count);
         }
     }
-    private boolean evictOne() {
-        Iterator<Map.Entry<Key,Tile>> it=tiles.entrySet().iterator();
-        while(it.hasNext()) { var e=it.next(); if(pinned.contains(e.getValue().account) || old!=null && e.getKey().view.equals(old) && fadeAt==0) continue; release(e.getValue()); it.remove(); return true; }
+    private void unindex(Key key) {
+        Position p=position(key.view,key.view.lod,key.x,key.y);
+        ArrayDeque<Key> keys=positions.get(p);
+        if(keys!=null) {
+            keys.remove(key);
+            if(keys.isEmpty()) { positions.remove(p); adjustAncestors(key,-1); }
+        }
+    }
+    private Tile removeTile(Key key) {
+        Tile tile=tiles.remove(key); if(tile!=null) unindex(key); return tile;
+    }
+    private record Selection(Key source,Tile tile,int lod,int x,int y,float u0,float v0,float u1,float v1) {}
+    private Key cached(View v,int lod,int x,int y) {
+        ArrayDeque<Key> keys=positions.get(position(v,lod,x,y));
+        return keys==null ? null : keys.peekLast();
+    }
+    private List<Selection> select(View v,List<Key> visible) {
+        List<Selection> result=new ArrayList<>();
+        for(Key key:visible) {
+            if(tiles.containsKey(key)) addSelection(result,key,v.lod,key.x,key.y);
+            else selectFallback(result,v,v.lod,key.x,key.y);
+        }
+        return result;
+    }
+    private void addSelection(List<Selection> result,Key source,int lod,int x,int y) {
+        Tile tile=tiles.get(source);
+        if(tile==null) return;
+        int factor=1<<(source.view.lod-lod);
+        float u=(float)Math.floorMod(x,factor)/factor, w=(float)Math.floorMod(y,factor)/factor, step=1f/factor;
+        result.add(new Selection(source,tile,lod,x,y,u,w,u+step,w+step));
+    }
+    private void selectFallback(List<Selection> result,View v,int lod,int x,int y) {
+        // Preserve available finer coverage before filling gaps from a coarse parent.
+        if(lod>0 && descendants.containsKey(position(v,lod,x,y))) {
+            for(int dy=0;dy<2;dy++) for(int dx=0;dx<2;dx++) {
+                long cx=(long)x*2+dx, cy=(long)y*2+dy;
+                if(cx>=Integer.MIN_VALUE && cx<=Integer.MAX_VALUE && cy>=Integer.MIN_VALUE && cy<=Integer.MAX_VALUE)
+                    selectFallback(result,v,lod-1,(int)cx,(int)cy);
+            }
+            return;
+        }
+        for(int parent=lod;parent<=3;parent++) {
+            int factor=1<<(parent-lod);
+            Key coarse=cached(v,parent,Math.floorDiv(x,factor),Math.floorDiv(y,factor));
+            if(coarse!=null) { addSelection(result,coarse,lod,x,y); return; }
+        }
+    }
+    private void pinPlans(List<Selection> plan,List<Selection> oldPlan) {
+        for(Object account:pinned) GpuBudget.unpin(account);
+        pinned.clear();
+        for(List<Selection> selections:List.of(plan,oldPlan)) for(Selection selection:selections)
+            if(pinned.add(selection.tile.account)) GpuBudget.pin(selection.tile.account);
+    }
+    private boolean evictReplacement(Key replacement,List<Selection> plan,List<Selection> oldPlan) {
+        Set<Object> candidates=Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<Object> protectedAccounts=Collections.newSetFromMap(new IdentityHashMap<>());
+        for(Selection selection:plan) {
+            if(coveredBy(selection,replacement)) candidates.add(selection.tile.account);
+            else protectedAccounts.add(selection.tile.account);
+        }
+        for(Selection selection:oldPlan) protectedAccounts.add(selection.tile.account);
+        candidates.removeAll(protectedAccounts);
+        if(candidates.isEmpty()) {
+            // A shared parent may cover several visible tiles. Prefer keeping it, but
+            // allow progress when it is the only space for its replacement.
+            for(Selection selection:plan) if(coveredBy(selection,replacement)) candidates.add(selection.tile.account);
+            for(Selection selection:oldPlan) candidates.remove(selection.tile.account);
+        }
+        for(Selection selection:plan) if(candidates.contains(selection.tile.account)) {
+            pinned.remove(selection.tile.account); GpuBudget.unpin(selection.tile.account);
+            Tile removed=removeTile(selection.source);
+            if(removed!=null) { release(removed); return true; }
+        }
         return false;
+    }
+    private static boolean coveredBy(Selection selection,Key replacement) {
+        if(selection.lod>replacement.view.lod) return false;
+        int factor=1<<(replacement.view.lod-selection.lod);
+        return Math.floorDiv(selection.x,factor)==replacement.x && Math.floorDiv(selection.y,factor)==replacement.y;
+    }
+    private void drawView(UiRenderContext out,PixelRect b,MapViewState s,View v,List<Selection> plan) {
+        double[] center=project(s.centerX,s.centerZ,64,v.orientation,v.heightScale);
+        double originX=b.x()+b.width()/2.0-center[0]*s.zoom, originY=b.y()+b.height()/2.0-center[1]*s.zoom;
+        for(Selection selection:plan) {
+            GpuBudget.touch(selection.tile.account);
+            double size=SIZE*s.zoom*(1<<selection.lod);
+            int x0=(int)Math.round(originX+selection.x*size), x1=(int)Math.round(originX+((double)selection.x+1)*size);
+            int y0=(int)Math.round(originY+selection.y*size), y1=(int)Math.round(originY+((double)selection.y+1)*size);
+            if(x1>x0 && y1>y0) out.texture(selection.tile.id,new PixelRect(x0,y0,x1-x0,y1-y0),selection.u0,selection.v0,selection.u1,selection.v1);
+        }
     }
     private static void release(Tile tile) { Minecraft.getInstance().getTextureManager().release(tile.id); GpuBudget.release(tile.account); }
     private static double[] rotate(double x,double z,int o) { return switch(Math.floorMod(o,4)){case 1->new double[]{-z,x};case 2->new double[]{-x,-z};case 3->new double[]{z,-x};default->new double[]{x,z};}; }
@@ -304,7 +403,10 @@ final class IsometricCache implements AutoCloseable {
         try {
             for(int y=0;y<SIZE;y++) {
                 if(cancelled.getAsBoolean()) throw new CancellationException();
-                for(int x=0;x<SIZE;x++) image.setPixel(x,y,pixels[y*SIZE+x]);
+                for(int x=0;x<SIZE;x++) {
+                    int pixel=pixels[y*SIZE+x];
+                    image.setPixel(x,y,key.view.request.opaqueCoverage() && (pixel>>>24)!=0 ? pixel|0xff000000 : pixel);
+                }
             }
             return image;
         } catch(RuntimeException | Error e) { image.close(); throw e; }
@@ -423,6 +525,6 @@ final class IsometricCache implements AutoCloseable {
     public void close() {
         synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); if(active!=null) active.terrain.releaseRenderRegions(this); active=null; old=null; waitingSince.clear(); }
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
-        for(Tile tile:tiles.values()) release(tile); tiles.clear();
+        for(Tile tile:tiles.values()) release(tile); tiles.clear(); positions.clear(); descendants.clear();
     }
 }

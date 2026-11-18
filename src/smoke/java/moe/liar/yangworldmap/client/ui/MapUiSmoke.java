@@ -27,6 +27,7 @@ public final class MapUiSmoke {
     }
     /** Zooms the shared map view without animation, as a player scrolling out before switching views would. */
     public static void zoom(double zoom) { MapUi.viewState().setZoom(zoom); }
+    public static void followPlayer() { MapUi.viewState().followPlayer(); }
 
     /** Restores the exact active policy; MapSettings intentionally has no public snapshot accessor. */
     private static ServerPolicy activePolicy(MapSettings settings) {

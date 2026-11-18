@@ -139,6 +139,7 @@ public final class TerrainEngine implements AutoCloseable {
     private long tileStamp(TileKey key) { return Math.max(colorStamp, tileStamps.getOrDefault(new TileArea(key.dimension, key.layer, key.lod, key.x, key.z), 0L)); }
     private final ConcurrentLinkedQueue<TilePixels> readyTiles = new ConcurrentLinkedQueue<>();
     private final AtomicLong generation = new AtomicLong();
+    public long terrainEpoch() { return generation.get(); }
     private void nextGeneration() { generation.incrementAndGet(); loadFaults.clear(); pendingLoadRetries.clear(); tileFaults.clear(); chunkFaults.clear(); }
     private final AtomicInteger pendingSnapshots = new AtomicInteger();
     private final java.util.concurrent.atomic.AtomicBoolean saveQueued = new java.util.concurrent.atomic.AtomicBoolean();
@@ -885,7 +886,10 @@ public final class TerrainEngine implements AutoCloseable {
     }
     public BackfillProgress backfillProgress() { CompletableFuture<Void> f = backfill; return new BackfillProgress(f != null && !f.isDone(), backfillDone, backfillTotal, backfillImported, backfillErrors); }
     public void cancelBackfill() { CompletableFuture<Void> f = backfill; if (f != null) f.cancel(false); }
-    public record ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours) {
+    public record ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours, boolean opaqueCoverage) {
+        public ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours) {
+            this(style, mode, shading, unlitOverlay, contours, false);
+        }
         public ViewRequest { Objects.requireNonNull(style); if (!Set.of("color", "height", "biome", "light").contains(mode)) throw new IllegalArgumentException("mode"); }
     }
     public record HeightLegend(int minorInterval, int majorInterval) { }
@@ -1250,7 +1254,7 @@ public final class TerrainEngine implements AutoCloseable {
                 }
                 int[] pixels = new int[TILE*TILE]; boolean any = false;
                 for (int i = 0; i < pixels.length; i++) if (counts[i] != 0) {
-                    int count = counts[i], alpha = Math.max(1, (int)(255L * count / ((long)step * step)));
+                    int count = counts[i], alpha = key.request.opaqueCoverage() ? 255 : Math.max(1, (int)(255L * count / ((long)step * step)));
                     pixels[i] = alpha << 24 | (int)(red[i]/count) << 16 | (int)(green[i]/count) << 8 | (int)(blue[i]/count); any = true;
                 }
                 synchronized (lock) {
