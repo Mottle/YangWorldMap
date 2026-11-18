@@ -182,34 +182,40 @@ public final class MapSettings {
         invalidate();
     }
     private record LimitScope(String key, int rank, String dimension, String player) {}
-    private static void validateIntersections(List<ServerPolicy.Rule> rules) {
+    private record Limits(Double min, Double max, List<Object> allowed, String reason) {}
+
+    public static void validateIntersections(List<ServerPolicy.Rule> rules) {
         Map<LimitScope, List<ServerPolicy.Rule>> groups = new HashMap<>();
         for (ServerPolicy.Rule r : rules) if ("limit".equals(r.mode))
             groups.computeIfAbsent(new LimitScope(r.key, rank(r), r.dimension, r.player), ignored -> new ArrayList<>()).add(r);
-        for (var entry : groups.entrySet()) {
-            SettingDefinition def = REGISTRY.get(entry.getKey().key());
-            Double min = def.min(), max = def.max();
-            Set<Object> allowed = null;
-            for (ServerPolicy.Rule r : entry.getValue()) {
-                if (r.min != null) min = min == null ? number(r.min) : Math.max(min, number(r.min));
-                if (r.max != null) max = max == null ? number(r.max) : Math.min(max, number(r.max));
-                if (r.allowed != null) {
-                    Set<Object> values = new HashSet<>();
-                    for (Object v : r.allowed) values.add(def.normalize(v));
-                    if (allowed == null) allowed = values; else allowed.retainAll(values);
-                }
-            }
-            if (def.defaultValue() instanceof Integer) {
-                if (min != null) min = Math.ceil(min);
-                if (max != null) max = Math.floor(max);
-            }
-            if (min != null && max != null && min > max) throw new IllegalArgumentException("Empty limit for " + def.key());
-            if (allowed != null) {
-                final Double low = min, high = max;
-                allowed.removeIf(v -> v instanceof Number n && ((low != null && n.doubleValue() < low) || (high != null && n.doubleValue() > high)));
-                if (allowed.isEmpty()) throw new IllegalArgumentException("Empty allowed values for " + def.key());
+        groups.forEach((scope, limits) -> intersectLimits(definition(scope.key()), limits));
+    }
+
+    private static Limits intersectLimits(SettingDefinition def, List<ServerPolicy.Rule> rules) {
+        Double min = def.min(), max = def.max();
+        List<Object> allowed = null;
+        String reason = null;
+        for (ServerPolicy.Rule r : rules) {
+            if (r.reason != null && !r.reason.isBlank()) reason = r.reason;
+            if (r.min != null) min = min == null ? number(r.min) : Math.max(min, number(r.min));
+            if (r.max != null) max = max == null ? number(r.max) : Math.min(max, number(r.max));
+            if (r.allowed != null) {
+                List<Object> values = new ArrayList<>();
+                for (Object v : r.allowed) values.add(def.normalize(v));
+                if (allowed == null) allowed = values; else allowed.retainAll(values);
             }
         }
+        if (def.defaultValue() instanceof Integer) {
+            if (min != null) min = Math.ceil(min);
+            if (max != null) max = Math.floor(max);
+        }
+        if (min != null && max != null && min > max) throw new IllegalArgumentException("Empty limit for " + def.key());
+        if (allowed != null) {
+            final Double low = min, high = max;
+            allowed.removeIf(v -> v instanceof Number n && ((low != null && n.doubleValue() < low) || (high != null && n.doubleValue() > high)));
+            if (allowed.isEmpty()) throw new IllegalArgumentException("Empty allowed values for " + def.key());
+        }
+        return new Limits(min, max, allowed == null ? List.of() : List.copyOf(allowed), reason);
     }
     private static boolean validRule(ServerPolicy.Rule r) {
         if (r == null || r.key == null || r.mode == null) return false;
@@ -267,49 +273,23 @@ public final class MapSettings {
         ServerPolicy.Rule force = best(rules, "force");
         if (force != null) return new Effective(def.normalize(force.value), requested, "server_force", true, force.reason, null, null, List.of());
         Object value = requested;
-        Double min = def.min(), max = def.max();
-        List<Object> allowed = null;
-        String reason = null;
-        int limitRank = -1;
-        for (ServerPolicy.Rule r : rules) if ("limit".equalsIgnoreCase(r.mode)) limitRank = Math.max(limitRank, rank(r));
-        if (limitRank >= 0) {
-          try {
-            for (ServerPolicy.Rule r : rules) if ("limit".equalsIgnoreCase(r.mode) && rank(r) == limitRank) {
-                if (r.reason != null && !r.reason.isBlank()) reason = r.reason;
-                if (r.min != null || r.max != null) {
-                    if (!(def.defaultValue() instanceof Number)) throw new IllegalArgumentException("Numeric limit on " + key);
-                    if (r.min != null) min = min == null ? number(r.min) : Math.max(min, number(r.min));
-                    if (r.max != null) max = max == null ? number(r.max) : Math.min(max, number(r.max));
-                }
-                if (r.allowed != null) {
-                    List<Object> next = new ArrayList<>();
-                    for (Object candidate : r.allowed) next.add(def.normalize(candidate));
-                    if (allowed == null) allowed = next; else allowed.retainAll(next);
-                }
-            }
-            if (min != null && max != null && min > max) throw new IllegalArgumentException("Conflicting limits for " + key);
-            if (def.defaultValue() instanceof Integer) {
-                if (min != null) min = Math.ceil(min);
-                if (max != null) max = Math.floor(max);
-                if (min != null && max != null && min > max) throw new IllegalArgumentException("Empty integer range for " + key);
-            }
-            if (allowed != null) {
-                final Double low = min, high = max;
-                allowed.removeIf(v -> v instanceof Number n && ((low != null && n.doubleValue() < low) || (high != null && n.doubleValue() > high)));
-                if (allowed.isEmpty()) throw new IllegalArgumentException("Empty allowed values for " + key);
-            }
-            if (value instanceof Number n) {
-                double d = n.doubleValue();
-                if (min != null) d = Math.max(d, min);
-                if (max != null) d = Math.min(d, max);
-                value = def.defaultValue() instanceof Integer ? (Object) (int) d : d;
-            }
-            if (allowed != null && !allowed.contains(value)) value = allowed.get(0);
-            if (!value.equals(requested)) source = "server_limit";
-          } catch (IllegalArgumentException ex) { throw new IllegalStateException("Invalid accepted policy for " + key, ex); }
+        int limitRank = rules.stream().filter(r -> "limit".equals(r.mode)).mapToInt(MapSettings::rank).max().orElse(-1);
+        if (limitRank < 0) return new Effective(value, requested, source, false, null, null, null, List.of());
+        Limits limits;
+        try {
+            limits = intersectLimits(def, rules.stream().filter(r -> "limit".equals(r.mode) && rank(r) == limitRank).toList());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException("Invalid accepted policy for " + key, ex);
         }
-        return new Effective(value, requested, source, false, reason, limitRank < 0 ? null : min,
-                limitRank < 0 ? null : max, allowed == null ? List.of() : List.copyOf(allowed));
+        if (value instanceof Number n) {
+            double d = n.doubleValue();
+            if (limits.min() != null) d = Math.max(d, limits.min());
+            if (limits.max() != null) d = Math.min(d, limits.max());
+            value = def.defaultValue() instanceof Integer ? (Object) (int) d : d;
+        }
+        if (!limits.allowed().isEmpty() && !limits.allowed().contains(value)) value = limits.allowed().getFirst();
+        if (!value.equals(requested)) source = "server_limit";
+        return new Effective(value, requested, source, false, limits.reason(), limits.min(), limits.max(), limits.allowed());
     }
     private static double number(Object value) {
         if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())) throw new IllegalArgumentException("Invalid policy bound: " + value);

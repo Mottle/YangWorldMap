@@ -275,7 +275,7 @@ public final class CollaborationServer {
         if (candidate == null || candidate.rules == null || candidate.rules.size() > 128 || GSON.toJson(candidate).length() > Network.MAX_JSON / 2)
             throw new IllegalArgumentException("invalid policy size");
         Map<String, SettingDefinition> registry = SETTINGS;
-        Map<LimitScope, List<ServerPolicy.Rule>> limits = new HashMap<>();
+        List<ServerPolicy.Rule> limits = new ArrayList<>();
         for (ServerPolicy.Rule r : candidate.rules) {
             if (r == null || r.key == null || !r.key.matches("[A-Za-z0-9_.-]{1,128}") || r.mode == null)
                 throw new IllegalArgumentException("invalid rule");
@@ -298,36 +298,10 @@ public final class CollaborationServer {
                 if (r.min instanceof Number a && definition.max() != null && a.doubleValue() > definition.max() || r.max instanceof Number b && definition.min() != null && b.doubleValue() < definition.min()) throw new IllegalArgumentException("bounds outside setting range");
                 if (r.allowed != null && (r.allowed.isEmpty() || r.allowed.size() > 64 || r.allowed.stream().anyMatch(v -> !scalar(v)))) throw new IllegalArgumentException("invalid allowed set");
                 if (r.allowed != null) for (Object value : r.allowed) definition.normalize(value);
-                int rank = (r.player != null ? 4 : r.permission != null ? 2 : 0) + (r.dimension != null ? 1 : 0);
-                limits.computeIfAbsent(new LimitScope(r.key, rank, r.dimension, r.player), ignored -> new ArrayList<>()).add(r);
+                limits.add(r);
             }
         }
-        for (var entry : limits.entrySet()) validateIntersection(registry.get(entry.getKey().key()), entry.getValue());
-    }
-    /** Permission nodes can overlap, so all nodes in a compatible scope must have a nonempty intersection. */
-    private record LimitScope(String key, int rank, String dimension, String player) {}
-    private static void validateIntersection(SettingDefinition definition, List<ServerPolicy.Rule> rules) {
-        Double min = definition.min(), max = definition.max();
-        Set<Object> allowed = null;
-        for (ServerPolicy.Rule rule : rules) {
-            if (rule.min instanceof Number n) min = min == null ? n.doubleValue() : Math.max(min, n.doubleValue());
-            if (rule.max instanceof Number n) max = max == null ? n.doubleValue() : Math.min(max, n.doubleValue());
-            if (rule.allowed != null) {
-                Set<Object> values = new HashSet<>();
-                for (Object value : rule.allowed) values.add(definition.normalize(value));
-                if (allowed == null) allowed = values; else allowed.retainAll(values);
-            }
-        }
-        if (definition.defaultValue() instanceof Integer) {
-            if (min != null) min = Math.ceil(min);
-            if (max != null) max = Math.floor(max);
-        }
-        if (min != null && max != null && min > max) throw new IllegalArgumentException("empty limit intersection for " + definition.key());
-        if (allowed != null) {
-            final Double low = min, high = max;
-            allowed.removeIf(v -> v instanceof Number n && ((low != null && n.doubleValue() < low) || (high != null && n.doubleValue() > high)));
-            if (allowed.isEmpty()) throw new IllegalArgumentException("empty allowed intersection for " + definition.key());
-        }
+        MapSettings.validateIntersections(limits);
     }
     private static boolean scalar(Object value) {
         return value instanceof Boolean || value instanceof String s && s.length() <= 256 || value instanceof Number n && Double.isFinite(n.doubleValue());
