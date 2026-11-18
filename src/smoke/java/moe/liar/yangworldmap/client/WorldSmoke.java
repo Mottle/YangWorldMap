@@ -320,7 +320,24 @@ public final class WorldSmoke {
                             +" "+moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricDiagnostics(host.window("yangworldmap:world_map").view()));
                     capture(mc, "world-map-iso-far.png", "iso-far-done");
                 }
-                case "iso-far-done" -> { mc.setScreen(null); next("hud-editor-open"); }
+                case "iso-far-done" -> { orientation=0; next("iso-follow-start"); }
+                case "iso-follow-start" -> {
+                    if(!(mc.screen instanceof WindowHostScreen host))throw new IllegalStateException("Map missing before follow test");
+                    moe.liar.yangworldmap.client.render.IsoFollowSmoke.start(host,orientation);
+                    frames=0;next("iso-follow-check");
+                }
+                case "iso-follow-check" -> {
+                    if(++frames<3)return;
+                    if(!(mc.screen instanceof WindowHostScreen host))throw new IllegalStateException("Map missing during follow test");
+                    moe.liar.yangworldmap.client.render.IsoFollowSmoke.check(host);
+                    if(++orientation<moe.liar.yangworldmap.client.render.IsoFollowSmoke.COUNT)next("iso-follow-start");
+                    else {
+                        results.add("Isometric follow centered the player within 1 pixel after zoom: four rotations, two scales, button and F key");
+                        moe.liar.yangworldmap.client.ui.MapUiSmoke.view(false,0);
+                        moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(2);
+                        mc.setScreen(null);next("hud-editor-open");
+                    }
+                }
                 case "hud-editor-open" -> {
                     moe.liar.yangworldmap.client.ui.HudExperienceSmoke.run();
                     results.add("HUD editor scope, active preset and shared sizing behavior verified");

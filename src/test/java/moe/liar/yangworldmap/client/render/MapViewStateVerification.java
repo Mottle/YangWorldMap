@@ -7,7 +7,51 @@ public final class MapViewStateVerification {
     private static void near(double actual, double expected) {
         check(Math.abs(actual-expected)<1e-9, actual+" != "+expected);
     }
-    public static void main(String[] args) {
+    private static double[] terrainProjection(double x,double z,double y,int orientation,double scale) throws Exception {
+        var method=IsometricCache.class.getDeclaredMethod("project",double.class,double.class,double.class,int.class,double.class);
+        method.setAccessible(true);
+        return (double[])method.invoke(null,x,z,y,orientation,scale);
+    }
+    private static void verifyFollowProjection() throws Exception {
+        var bounds=new dev.fallacy.lib.ui.layout.PixelRect(17,23,800,460);
+        for(int orientation=0;orientation<4;orientation++) for(double height:new double[]{-64,64,131.5,320})
+            for(double zoom:new double[]{.125,2,16}) for(double scale:new double[]{.5,1,2}) {
+                var s=new MapViewState(); s.isometric=true; s.orientation=orientation; s.zoom=zoom; s.heightScale=scale;
+                s.center(300,-200);
+                s.zoomAround(8,260,-150,20,-30,true);
+                s.advanceZoom(); double interruptedZoom=s.zoom;
+                s.follow(); s.followPosition(101.25,height,-47.75);
+                s.advanceZoom(); near(s.zoom,interruptedZoom); near(s.targetZoom(),interruptedZoom);
+                s.zoomFollowing(zoom*1.2,true); s.advanceZoom(); s.followPosition(101.25,height,-47.75);
+                check(s.following,"zoom after follow must keep following");
+                near(s.targetZoom(),Math.min(32,zoom*1.2));
+                double[] player=MapWidgets.project(bounds,s,101.25,-47.75,height);
+                near(player[0],417); near(player[1],253);
+                // Compare the actual terrain cache projection and camera origin with the overlay projection.
+                double[] camera=terrainProjection(s.centerX,s.centerZ,64,orientation,scale);
+                for(double[] world:new double[][]{{101.25,-47.75,height},{110,-52,height-7}}) {
+                    double[] terrain=terrainProjection(world[0],world[1],world[2],orientation,scale);
+                    double[] overlay=MapWidgets.project(bounds,s,world[0],world[1],world[2]);
+                    near(overlay[0],417+(terrain[0]-camera[0])*s.zoom);
+                    near(overlay[1],253+(terrain[1]-camera[1])*s.zoom);
+                }
+                double current=s.zoom;
+                s.center(3,4); s.follow(); s.advanceZoom();
+                near(s.zoom,current); near(s.targetZoom(),current);
+                s.followPosition(101.25,height,-47.75);
+                player=MapWidgets.project(bounds,s,101.25,-47.75,height);
+                near(player[0],417); near(player[1],253);
+                s.isometric=false; s.followPosition(101.25,height,-47.75);
+                near(s.centerX,101.25); near(s.centerZ,-47.75);
+                s.isometric=true; s.setZoom(3.5); s.center(50,70); s.follow();
+                s.followPosition(101.25,height,-47.75); s.advanceZoom();
+                near(s.zoom,3.5); near(s.targetZoom(),3.5);
+                player=MapWidgets.project(bounds,s,101.25,-47.75,height);
+                near(player[0],417); near(player[1],253);
+            }
+    }
+    public static void main(String[] args) throws Exception {
+        verifyFollowProjection();
         MapViewState s=new MapViewState();
         s.zoomAround(8,100,200,30,-20,true);
         s.center(-12,34);

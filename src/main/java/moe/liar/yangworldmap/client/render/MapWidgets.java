@@ -184,7 +184,7 @@ public final class MapWidgets {
         double[] offset=unrotate((vertical+horizontal)/2,(vertical-horizontal)/2,s.orientation);
         return new double[]{s.centerX+offset[0],s.centerZ+offset[1]};
     }
-    private static double[] project(PixelRect b, MapViewState s, double x, double z, double h) {
+    static double[] project(PixelRect b, MapViewState s, double x, double z, double h) {
         double[] p=rotate(x-s.centerX,z-s.centerZ,s.orientation);
         return new double[]{cx(b)+(p[0]-p[1])*2*s.zoom,cy(b)+(p[0]+p[1]-(h-64)*2*s.heightScale)*s.zoom};
     }
@@ -398,7 +398,7 @@ public final class MapWidgets {
                 c.render().fill(c.bounds(),0xff22252a); c.render().text(s.status,c.bounds().x()+5,c.bounds().y()+5,0xffffffff,true); return;
             }
             s.setHeightScale(m.settings().decimal("worldmap.isometric.heightScale",instance(m),d));
-            Coordinates.Position pos=m.currentPosition(); if(s.following && pos!=null && Objects.equals(d,pos.dimension())) {s.centerX=pos.x();s.centerZ=pos.z();}
+            Coordinates.Position pos=m.currentPosition(); if(s.following && pos!=null && Objects.equals(d,pos.dimension())) s.followPosition(pos.x(),pos.y(),pos.z());
             PixelRect b=c.bounds(); UiRenderContext r=c.render(); r.pushClip(b); r.fill(b,0xff22252a);
             long now=System.nanoTime(); Object last=c.state("map.cursorSample");
             if(!b.contains(c.mouseX(),c.mouseY())) clearCursor(s,d,"outside");

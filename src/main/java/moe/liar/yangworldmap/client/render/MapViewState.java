@@ -56,12 +56,24 @@ public final class MapViewState {
         if (Double.isFinite(x) && Double.isFinite(z)) { zoomAt=0; centerX = x; centerZ = z; following = false; }
     }
     public void follow() { zoomAt=0; following = true; }
+    /** Locate the camera on the isometric renderer's Y=64 reference plane. */
+    void followPosition(double x, Double y, double z) {
+        double height=isometric && y!=null && Double.isFinite(y) ? (y-64)*heightScale : 0;
+        double dx, dz;
+        switch (Math.floorMod(orientation,4)) {
+            case 1 -> { dx=height; dz=-height; }
+            case 2 -> { dx=-height; dz=-height; }
+            case 3 -> { dx=-height; dz=height; }
+            default -> { dx=height; dz=height; }
+        }
+        centerX=x-dx; centerZ=z-dz;
+    }
     public void followPlayer() {
         MapClient m=MapClient.get();
         if(m==null || m.dimension()==null) return;
         setDimension(m.dimension());
         var pos=m.currentPosition();
-        if(pos!=null) { centerX=pos.x(); centerZ=pos.z(); }
+        if(pos!=null) followPosition(pos.x(),pos.y(),pos.z());
         follow();
     }
     public void zoomFollowing(double target, boolean smooth) {
