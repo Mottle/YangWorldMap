@@ -84,7 +84,7 @@ public final class WaypointEditor {
             if (!java.util.Objects.equals(instance, client.instanceId()) || client.readOnly()) return false;
             return Boolean.TRUE.equals(save.apply(p));
         });
-        session.screen = Ui.open(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID), context(session, currentPosition, true));
+        session.screen = MapUi.openDocument(ID, context(session, currentPosition, true));
         if (session.screen != null) session.screen.pauseGame(false);
         active = session.screen == null ? null : session;
     }
@@ -92,7 +92,10 @@ public final class WaypointEditor {
     private static void onKey(ScreenEvent.KeyPressed.Pre event) {
         Session session = active;
         if (session == null || event.getScreen() != session.screen) return;
-        if (event.getKeyEvent().input() == 257 || event.getKeyEvent().input() == 335) {
+        var window = session.screen.activeWindow();
+        if (window != null && window.view().popups().blocksInput()) return;
+        if ((event.getKeyEvent().input() == 257 || event.getKeyEvent().input() == 335)
+                && (event.getKeyEvent().modifiers() & (org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL | org.lwjgl.glfw.GLFW.GLFW_MOD_SUPER)) != 0) {
             event.setCanceled(true);
             if (session.save()) { active = null; session.screen.onClose(); }
             return;

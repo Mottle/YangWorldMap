@@ -7,7 +7,11 @@
   },
   "window": {
     "title": {
-      "translate": "yangworldmap.ui.waypoint_editor"
+      "translate": "yangworldmap.ui.window_title_inset",
+      "fallback": " %s",
+      "with": [
+        { "translate": "yangworldmap.ui.waypoint_editor" }
+      ]
     },
     "contentSizing": "fixed",
     "contentSize": [

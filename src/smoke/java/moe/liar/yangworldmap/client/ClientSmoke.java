@@ -48,6 +48,11 @@ final class ClientSmoke {
         try {
             if (index > 0) {
                 String id = windows.get(index - 1);
+                if(List.of("yangworldmap:settings","yangworldmap:profiles","yangworldmap:waypoint_editor","yangworldmap:exploration").contains(id)) {
+                    if(!(mc.screen instanceof WindowHostScreen titleHost) || titleHost.activeWindow()==null
+                            || !dev.fallacy.lib.ui.render.UiText.component(titleHost.activeWindow().document().titleText()).getString().startsWith(" "))
+                        throw new IllegalStateException("Window title inset missing: "+id);
+                }
                 if (id.equals("yangworldmap:world_map")) checkMapPreview(mc);
                 Path output = Path.of(System.getProperty("yangworldmap.smoke.output"));
                 Screenshot.grab(output.getParent().toFile(),"ui-" + id.substring(id.indexOf(':')+1) + ".png",mc.getMainRenderTarget(),1,c -> {});

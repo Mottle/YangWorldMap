@@ -7,7 +7,11 @@
   },
   "window": {
     "title": {
-      "translate": "yangworldmap.ui.settings"
+      "translate": "yangworldmap.ui.window_title_inset",
+      "fallback": " %s",
+      "with": [
+        { "translate": "yangworldmap.ui.settings" }
+      ]
     },
     "contentSizing": "viewport",
     "minContentSize": [
