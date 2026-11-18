@@ -27,37 +27,64 @@ final class BlockColors {
     /** Looks up a recorded column at world coordinates, or null when unknown. */
     @FunctionalInterface interface Neighbors { MapColumn at(int x, int z); }
 
-    private static final long STEP_NANOS = 500_000L, INVALIDATE_INTERVAL_NANOS = 2_000_000_000L;
+    private static final long STEP_NANOS = 500_000L;
     private final ConcurrentMap<String, TextureColor> textures = new ConcurrentHashMap<>();
     private final ArrayDeque<BlockState> queue = new ArrayDeque<>();
-    private boolean initialized, pendingInvalidation;
-    private long lastInvalidation;
+    private boolean initialized;
+    private volatile boolean complete;
+    private volatile long paletteVersion;
+    private java.security.MessageDigest paletteDigest;
+    private final java.nio.ByteBuffer fingerprintBytes = java.nio.ByteBuffer.allocate(Long.BYTES);
 
     boolean initialized() { return initialized; }
+    boolean complete() { return complete; }
+    long paletteVersion() { return paletteVersion; }
 
     /** Queues every block state for sampling again (after a resource reload). */
-    void reset() {
+    void reset(String sources) {
+        complete = false;
+        beginFingerprint(sources);
         textures.clear(); queue.clear();
-        for (var block : BuiltInRegistries.BLOCK) queue.addAll(block.getStateDefinition().getPossibleStates());
-        initialized = true; pendingInvalidation = false; lastInvalidation = System.nanoTime();
+        List<BlockState> states = new ArrayList<>();
+        for (var block : BuiltInRegistries.BLOCK) states.addAll(block.getStateDefinition().getPossibleStates());
+        states.sort(java.util.Comparator.comparing(BlockState::toString));
+        queue.addAll(states);
+        initialized = true;
     }
 
-    /**
-     * Samples queued states for a short time slice. Returns true when tiles should be recolored: new colors are
-     * coalesced so the start-up pass does not invalidate every tile on every tick.
-     */
-    boolean step() {
+    /** Samples queued states for a short time slice. Visible draft tiles refresh when the palette is complete. */
+    void step() {
         long deadline = System.nanoTime() + STEP_NANOS;
         while (!queue.isEmpty() && System.nanoTime() < deadline) {
             BlockState state = queue.removeFirst();
+            String key = state.toString();
             TextureColor color = sample(state);
-            if (color != null) { textures.put(state.toString(), color); pendingInvalidation = true; }
+            if (color != null) textures.put(key, color);
+            addFingerprint(key, color);
         }
-        if (pendingInvalidation && (queue.isEmpty() || System.nanoTime() - lastInvalidation >= INVALIDATE_INTERVAL_NANOS)) {
-            pendingInvalidation = false; lastInvalidation = System.nanoTime(); return true;
+        if (!complete && queue.isEmpty()) {
+            paletteVersion = endFingerprint();
+            complete = true;
         }
-        return false;
     }
+
+    private void beginFingerprint(String sources) {
+        try { paletteDigest = java.security.MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+        paletteDigest.update("yangworldmap-palette-v2\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        paletteDigest.update(sources.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void addFingerprint(String state, TextureColor color) {
+        byte[] name = state.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        paletteDigest.update(fingerprintBytes.putInt(0, name.length).array(), 0, Integer.BYTES);
+        paletteDigest.update(name);
+        paletteDigest.update((byte) (color == null ? 0 : 1));
+        if (color != null) for (long[] values : List.of(color.red(), color.green(), color.blue(), color.alpha()))
+            for (long value : values) paletteDigest.update(fingerprintBytes.putLong(0, value).array());
+    }
+
+    private long endFingerprint() { return java.nio.ByteBuffer.wrap(paletteDigest.digest()).getLong(); }
 
     private static TextureColor sample(BlockState state) {
         try {

@@ -142,10 +142,12 @@ public final class MapWidgets {
     private static final class FlatPins implements AutoCloseable {
         private TerrainEngine terrain;
         private List<MapTile> tiles=List.of();
-        /** Pins this frame's tiles, then releases the previous frame's; each tile stays pinned once per holder. */
+        void nextFrame() {
+            if(terrain!=null) terrain.unpinTiles(tiles);
+            tiles=List.of();
+        }
         void hold(TerrainEngine owner,List<MapTile> value) {
             owner.pinTiles(value);
-            if(terrain!=null) terrain.unpinTiles(tiles);
             terrain=owner; tiles=value;
         }
         void touch(TerrainEngine owner,String dim,int layer,int x0,int z0,int x1,int z1) { terrain=owner; owner.touchRenderRegions(this,dim,layer,x0,z0,x1,z1); }
@@ -153,6 +155,7 @@ public final class MapWidgets {
     }
     private static void tiles(UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String dimension, double x, double z, double zoom, int layer, FlatPins pins) {
         int minX=floor(x-b.width()/2.0/zoom), minZ=floor(z-b.height()/2.0/zoom), maxX=floor(x+b.width()/2.0/zoom), maxZ=floor(z+b.height()/2.0/zoom);
+        pins.nextFrame();
         pins.touch(m.terrain(),dimension,layer,minX,minZ,maxX,maxZ);
         List<MapTile> tiles=m.terrain().tiles(dimension,minX,minZ,maxX,maxZ,zoom,layer,viewRequest(m,s,dimension,false));
         pins.hold(m.terrain(),tiles);

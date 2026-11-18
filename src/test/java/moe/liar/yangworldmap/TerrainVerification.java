@@ -15,6 +15,166 @@ final class TerrainVerification {
     private static java.lang.reflect.Method method(Class<?> type,String name,Class<?>... args)throws Exception{var m=type.getDeclaredMethod(name,args);m.setAccessible(true);return m;}
     private static Object construct(Class<?> type,Object... args)throws Exception{var types=Arrays.stream(type.getRecordComponents()).map(java.lang.reflect.RecordComponent::getType).toArray(Class<?>[]::new);var c=type.getDeclaredConstructor(types);c.setAccessible(true);return c.newInstance(args);}
     private static boolean result(Object result,String name)throws Exception{return (boolean)method(result.getClass(),name).invoke(result);}
+
+    private static final TerrainEngine.ViewRequest MAP_COLORS = new TerrainEngine.ViewRequest("map", "color", true, false, false);
+    private static final TerrainEngine.ViewRequest TEXTURE_COLORS = new TerrainEngine.ViewRequest("texture", "color", true, false, false);
+
+    private static TerrainEngine.TileSource tileSource(TerrainEngine engine, String kind, String dimension, String variant) {
+        return engine.renderTileSource(kind, dimension, -1, variant, MAP_COLORS, 0, -1, 0, -512, 0, -1, 511);
+    }
+
+    private static TerrainEngine.TileSource textureSource(TerrainEngine engine, String dimension) {
+        return engine.renderTileSource("iso", dimension, -1, "north", TEXTURE_COLORS, 0, -1, 0, -512, 0, -1, 511);
+    }
+
+    private static void completedPalette(TerrainEngine engine, long signature) throws Exception {
+        Object colors = field(engine, "blockColors");
+        var version = colors.getClass().getDeclaredField("paletteVersion"); version.setAccessible(true);
+        var complete = colors.getClass().getDeclaredField("complete"); complete.setAccessible(true);
+        version.setLong(colors, signature);
+        complete.setBoolean(colors, true);
+    }
+
+    private static void persistedRenderTiles(Path root, Path fixture) throws Exception {
+        String dimension = "test:render_tiles", owner = "render-tiles";
+        Path region = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dimension)).resolve("surface/-1_0.ywm");
+        Files.createDirectories(region.getParent());
+        Files.copy(fixture, region);
+        int[] pixels = new int[512 * 512];
+        pixels[42] = 0xff123456;
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(owner, dimension);
+            engine.column(dimension, -1, -1, 0);
+            engine.flushResult(); // Write the old-format fixture's region summary.
+            var flat = tileSource(engine, "flat", dimension, "surface");
+            var iso = tileSource(engine, "iso", dimension, "north");
+            engine.writeRenderTile(flat, engine.renderTileSourceStamp(flat), pixels, true);
+            engine.writeRenderTile(iso, engine.renderTileSourceStamp(iso), pixels, true);
+            var empty = tileSource(engine, "iso", dimension, "south");
+            engine.writeRenderTile(empty, engine.renderTileSourceStamp(empty), new int[0], true);
+        }
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(owner, dimension);
+            for (String kind : List.of("flat", "iso")) {
+                var tile = engine.readRenderTile(tileSource(engine, kind, dimension, kind.equals("flat") ? "surface" : "north"));
+                check(tile != null && tile.current() && Arrays.equals(tile.pixels(), pixels), "Cold engine restores " + kind + " pixels and the saved source version");
+            }
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Restoring rendered tiles does not decode terrain columns");
+            var empty = engine.readRenderTile(tileSource(engine, "iso", dimension, "south"));
+            check(empty != null && empty.current() && empty.pixels().length == 0, "Known empty coverage survives restart");
+            check(engine.readRenderTile(tileSource(engine, "iso", dimension, "east")) == null, "Separate tile variants cannot borrow cached output");
+            var flat = tileSource(engine, "flat", dimension, "surface");
+            Path summary = region.resolveSibling("-1_0.h16.summary");
+            Files.setLastModifiedTime(summary, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(region).toMillis() - 1000));
+            check(engine.readRenderTile(flat) == null, "Changed terrain rejects cached pixels");
+            check(engine.readRenderTile(tileSource(engine, "iso", dimension, "south")) == null,
+                    "An obsolete empty tile cannot suppress existing coverage");
+            engine.column(dimension, -1, -1, 0);
+            engine.flushResult();
+            engine.writeRenderTile(flat, engine.renderTileSourceStamp(flat), pixels, true);
+            engine.activate(null, dimension);
+            engine.activate(owner, dimension);
+            flat = tileSource(engine, "flat", dimension, "surface");
+            check(engine.readRenderTile(flat).current(), "Rebuilt region summary agrees with the saved tile after reopening");
+            var focusX = TerrainEngine.class.getDeclaredField("focusX"); focusX.setAccessible(true); focusX.setDouble(engine, 0);
+            var focusZ = TerrainEngine.class.getDeclaredField("focusZ"); focusZ.setAccessible(true); focusZ.setDouble(engine, 0);
+            long near = engine.renderRefreshNanos(dimension, 0, 0, 100, 100);
+            long middle = engine.renderRefreshNanos(dimension, 400, 0, 500, 100);
+            long far = engine.renderRefreshNanos(dimension, 4096, 0, 4607, 511);
+            check(near < middle && middle < far, "Tile refresh intervals increase with distance to the player");
+            engine.clearCache(owner);
+            engine.writeRenderTile(flat, engine.renderTileSourceStamp(flat), pixels, true);
+            check(!Files.exists(flat.file()), "A cleared cache cannot be resurrected by an old tile task");
+            var iso = tileSource(engine, "iso", dimension, "north");
+            check(engine.readRenderTile(iso) == null, "Clearing a profile drops both kinds of render tile");
+            engine.setDiskWrites(false);
+            var session = tileSource(engine, "flat", dimension, "surface");
+            engine.writeRenderTile(session, engine.renderTileSourceStamp(session), pixels, true);
+            check(!Files.exists(session.file()), "Session-only terrain does not write rendered pixels");
+        }
+    }
+
+    private static void renderPaletteReload(Path root) throws Exception {
+        String owner = "palette-probe", dimension = "test:palette", pack = "file/same-name.zip";
+        Class<?> colorsType = Class.forName("moe.liar.yangworldmap.terrain.BlockColors");
+        Class<?> colorType = Class.forName("moe.liar.yangworldmap.terrain.BlockColors$TextureColor");
+        var constructor = colorsType.getDeclaredConstructor(); constructor.setAccessible(true);
+        Object colors = constructor.newInstance();
+        var begin = method(colorsType, "beginFingerprint", String.class);
+        var add = method(colorsType, "addFingerprint", String.class, colorType);
+        var end = method(colorsType, "endFingerprint");
+        Object firstColor = construct(colorType, new long[]{10, 0}, new long[]{20, 0}, new long[]{30, 0}, new long[]{255, 0});
+        Object secondColor = construct(colorType, new long[]{11, 0}, new long[]{20, 0}, new long[]{30, 0}, new long[]{255, 0});
+        begin.invoke(colors, pack); add.invoke(colors, "test:block", firstColor);
+        long first = (long) end.invoke(colors);
+        begin.invoke(colors, pack); add.invoke(colors, "test:block", firstColor);
+        check(first == (long) end.invoke(colors), "Same pack and sampled colors have a stable signature");
+        begin.invoke(colors, pack); add.invoke(colors, "test:block", secondColor);
+        long second = (long) end.invoke(colors);
+        check(first != second, "Same pack with different sampled colors has a different signature");
+        begin.invoke(colors, "vanilla-and-directory-pack"); add.invoke(colors, "test:block", firstColor);
+        check(first != (long) end.invoke(colors), "Resource manager pack provenance contributes to the signature");
+        int[] pixels = new int[512 * 512];
+        pixels[0] = 0xff123456;
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dimension);
+            completedPalette(engine, first);
+            var before = textureSource(engine, dimension);
+            engine.writeRenderTile(before, engine.renderTileSourceStamp(before), pixels, true);
+        }
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dimension);
+            var after = textureSource(engine, dimension);
+            check(!engine.readRenderTile(after).current(), "Texture cache stays a preview while colors are sampling");
+            completedPalette(engine, second);
+            var preview = engine.readRenderTile(after);
+            check(!preview.current(), "Replacing a same-name pack while closed cannot restore old colors as current");
+            engine.writeRenderTile(after, engine.renderTileSourceStamp(after), pixels, true);
+            engine.setDiskWrites(false);
+            completedPalette(engine, first);
+            var session = textureSource(engine, dimension);
+            check(engine.readRenderTile(after) == null, "An in-flight tile source cannot use the old palette epoch");
+            var old = engine.readRenderTile(session);
+            check(old == null || !old.current(), "A reload with disk writes disabled invalidates saved colors");
+            engine.writeRenderTile(session, engine.renderTileSourceStamp(session), pixels, true);
+        }
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dimension);
+            var source = textureSource(engine, dimension);
+            completedPalette(engine, first);
+            var old = engine.readRenderTile(source);
+            check(old == null || !old.current(), "Reload with writes disabled remains invalid after restart");
+            engine.writeRenderTile(source, engine.renderTileSourceStamp(source), pixels, true);
+        }
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dimension);
+            var source = textureSource(engine, dimension);
+            completedPalette(engine, first);
+            check(engine.readRenderTile(source).current(), "A tile source created before palette completion reuses matching pixels after sampling");
+        }
+    }
+
+    private static void deletedProfileTiles(Path root) throws Exception {
+        var store = new moe.liar.yangworldmap.storage.WorldDataStore(root);
+        var profile = store.createProfile("Delete tile cache", null);
+        var instance = store.createInstance(profile, "Active render source");
+        store.saveProfiles();
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(instance.id, "test:delete");
+            var pending = tileSource(engine, "iso", "test:delete", "north");
+            var stamp = engine.renderTileSourceStamp(pending);
+            int[] pixels = new int[512 * 512];
+            pixels[0] = 0xff123456;
+            engine.writeRenderTile(pending, stamp, pixels, true);
+            engine.setRecording(false);
+            engine.activate(null, "test:delete");
+            store.deleteProfile(profile, root.resolve("deleted-profile.zip"));
+            engine.writeRenderTile(pending, stamp, pixels, true);
+            Path ownerCache = root.resolve("render-tiles").resolve(hash(instance.id));
+            check(!Files.exists(ownerCache), "An old tile task cannot recreate a deleted profile's cache directory");
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static void tileCoverage(Path root)throws Exception {
         TerrainEngine engine=new TerrainEngine(root);
@@ -105,14 +265,51 @@ final class TerrainVerification {
             long generation=((java.util.concurrent.atomic.AtomicLong)field(engine,"generation")).get();
             Object version=method(TerrainEngine.class,"fileVersion",Path.class).invoke(null,dir.resolve("-1_0.ywm"));
             ((Map<Object,Object>)field(engine,"loadFaults")).put(key,construct(faultType,generation,version));
+            var oldTile=tileSource(engine,"iso",dim,"rebuild");
+            int[] oldPixels = new int[512 * 512]; oldPixels[0] = 0xff123456;
+            engine.writeRenderTile(oldTile,engine.renderTileSourceStamp(oldTile),oldPixels,true);
+            var unaffected=engine.renderTileSource("iso",dim,-1,"rebuild",MAP_COLORS,0,2,0,1024,0,1535,511);
+            engine.writeRenderTile(unaffected,engine.renderTileSourceStamp(unaffected),new int[0],true);
+            check(Files.exists(oldTile.file()),"Rebuild fixture has persisted terrain pixels");
             engine.rebuildRegion(dim,-1,-1,0).get();
             check(!Files.exists(dir.resolve("-1_0.ywm")),"Rebuild quarantines the actual region file");
+            check(engine.readRenderTile(oldTile)==null && engine.readRenderTile(tileSource(engine,"iso",dim,"rebuild"))==null,
+                    "Rebuild cannot reuse the removed region's persisted pixels as a preview");
+            var unaffectedAfter=engine.renderTileSource("iso",dim,-1,"rebuild",MAP_COLORS,0,2,0,1024,0,1535,511);
+            check(engine.readRenderTile(unaffectedAfter).current(),"Rebuild preserves unrelated disk cache in the same dimension");
+            Path rerecorded = Files.copy(fixture, dir.resolve("-1_0.ywm"));
+            Files.setLastModifiedTime(rerecorded, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(rerecorded).toMillis() + 1_000));
+            check(engine.readRenderTile(tileSource(engine,"iso",dim,"rebuild"))==null,
+                    "A newly recorded region cannot restore quarantined pixels at the same coordinates");
             try(var backups=Files.list(dir)){check(backups.anyMatch(p->p.getFileName().toString().startsWith("-1_0.ywm.backup-")),"Rebuild preserves the original file");}
             check(!faults.contains(loaded)&&!faults.contains(retained)&&faults.contains(other),"Rebuild clears only target chunk faults");
             check(dirty.contains(loaded)&&dirty.contains(retained)&&!dirty.contains(other),"Rebuild requeues target loaded and retained chunks only");
             check(!((Map<?,?>)field(engine,"loadFaults")).containsKey(key),"Rebuild removes target load fault");
 
         } finally {engine.close();}
+    }
+    private static void discardedSessionTiles(Path root, Path fixture) throws Exception {
+        String owner = "session-tiles", dim = "test:session_tiles";
+        Path region = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface/-1_0.ywm");
+        Files.createDirectories(region.getParent());
+        Files.copy(fixture, region);
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            engine.setDiskWrites(false);
+            engine.column(dim, -1, -1, 0);
+            engine.flushResult();
+            Object recorded = ((Map<?, ?>) field(engine, "regions")).values().iterator().next();
+            for (String flag : List.of("dirty", "sessionOnly")) {
+                var state = recorded.getClass().getDeclaredField(flag); state.setAccessible(true); state.setBoolean(recorded, true);
+            }
+            var source = tileSource(engine, "iso", dim, "session");
+            var elsewhere = engine.renderTileSource("iso", dim, -1, "session", MAP_COLORS, 0, 2, 0, 1024, 0, 1535, 511);
+            long original = engine.renderTileRevision(source), unaffected = engine.renderTileRevision(elsewhere);
+            method(TerrainEngine.class, "evictRegions", long.class).invoke(engine, 0L);
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Memory pressure discards session terrain");
+            check(engine.renderTileRevision(source) > original && engine.renderTileRevision(elsewhere) == unaffected,
+                    "Session eviction invalidates only tiles that use the discarded terrain");
+        }
     }
     @SuppressWarnings("unchecked")
     private static void retryChecks(Path root,Path fixture)throws Exception{
@@ -245,6 +442,7 @@ final class TerrainVerification {
             ((Queue<?>)field(tiles,"readyTiles")).clear();
             try(var out=new DataOutputStream(Files.newOutputStream(north))){out.writeInt(0x59574d54);out.writeInt(Integer.MAX_VALUE);}
             ((Map<Object,Long>)field(tiles,"loadRetryAt")).replaceAll((k,v)->0L);
+            tiles.column(dimension,-1,-1,-1);worker.submit(()->{}).get();
             request.invoke(tiles,shaded,0L);worker.submit(()->{}).get();
             check(Files.exists(north)&&tiles.regionState(dimension,-1,-1,-1)==TerrainEngine.RegionState.READONLY,"Unsupported neighbouring file is preserved as read-only");
             check(!((Queue<?>)field(tiles,"readyTiles")).isEmpty(),"Valid tile remains renderable without an unsupported shading neighbour");
@@ -384,6 +582,10 @@ final class TerrainVerification {
             check(engine.column(dimension,-1,-1,0,color)==null,"Switching instances cannot expose prior terrain");engine.flushResult();
             check(engine.column(dimension,-1,-1,0,color)==null,"Empty region load does not borrow prior instance columns");
             check(engine.closeResult().success(),"Disk-disabled session can be closed normally");
+            persistedRenderTiles(root, region);
+            renderPaletteReload(root);
+            discardedSessionTiles(root, region);
+            deletedProfileTiles(root.resolve("profile-deletion"));
             retryChecks(root,region);
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
