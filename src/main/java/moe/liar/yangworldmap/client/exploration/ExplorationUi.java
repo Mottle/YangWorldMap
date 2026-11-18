@@ -39,8 +39,12 @@ public final class ExplorationUi {
         event.registerDefinition(moe.liar.yangworldmap.client.ui.BundledLayouts.load("exploration"), SCHEMA);
         event.registerPreview(ID, () -> bindings(new MapViewState(), false));
     }
-    public static void open(MapViewState state) { Ui.open(ID, bindings(Objects.requireNonNull(state), true)); }
-    public static void openPortals(MapViewState state) { Ui.open(ID, bindings(Objects.requireNonNull(state), true, "portal")); }
+    public static void open(MapViewState state) { openPage(state, "measure"); }
+    public static void openPortals(MapViewState state) { openPage(state, "portal"); }
+    private static void openPage(MapViewState state, String page) {
+        var context=bindings(Objects.requireNonNull(state),true,page);
+        Ui.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
+    }
     private static BindingContext bindings(MapViewState view, boolean live) {
         return bindings(view, live, "measure");
     }

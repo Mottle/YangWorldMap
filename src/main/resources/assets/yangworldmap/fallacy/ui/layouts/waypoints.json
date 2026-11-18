@@ -258,41 +258,21 @@
                     },
                     {
                       "field": "name",
-                      "width": 88,
+                      "width": -1,
                       "label": {
                         "translate": "yangworldmap.ui.column.name"
                       }
                     },
                     {
                       "field": "coords",
-                      "width": 80,
+                      "width": -1,
                       "label": {
                         "translate": "yangworldmap.ui.column.coords"
-                      }
-                    },
-                    {
-                      "field": "distance",
-                      "width": 44,
-                      "label": {
-                        "translate": "yangworldmap.ui.column.distance"
-                      }
-                    },
-                    {
-                      "field": "group",
-                      "width": 52,
-                      "label": {
-                        "translate": "yangworldmap.ui.column.group"
-                      }
-                    },
-                    {
-                      "field": "info",
-                      "width": 56,
-                      "label": {
-                        "translate": "yangworldmap.ui.column.info"
                       }
                     }
                   ],
                   "sortable": true,
+                  "resizableColumns": false,
                   "rowHeight": 16,
                   "headerRows": 16,
                   "grow": 1,
@@ -566,6 +546,10 @@
                 "bindings": {
                   "text": {
                     "source": "status",
+                    "mode": "read"
+                  },
+                  "tooltip": {
+                    "source": "selectedDetails",
                     "mode": "read"
                   }
                 }

@@ -62,8 +62,8 @@ final class ClientSmoke {
                 preview.invoke("sidebar", new ActionContext("sidebar", "click", null));
                 preview.invoke("help", new ActionContext("help", "click", null));
                 preview.write("mode", "isometric");
-                if (Ui.open(document, preview) == null) throw new IllegalStateException("Failed opening " + id);
-            } else if (Ui.open(id, preview) == null) throw new IllegalStateException("Failed opening " + id);
+                if (Ui.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(document,preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
+            } else if (Ui.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(UiDocuments.resolve(id),preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
         } catch (RuntimeException ex) { finish(ex); }
     }
     private static void checkEditorLiteralView() {
@@ -106,6 +106,8 @@ final class ClientSmoke {
         String closeHit = view.nodeAt(closeX, closeY);
         if (!"help_close".equals(closeHit)) throw new IllegalStateException("Help close center hit " + closeHit + " at " + closeX + "," + closeY);
         PixelRect follow = bounds(view, "follow");
+        PixelRect resultBounds = bounds(view, "results");
+        if(resultBounds.height()<16+2*20)throw new IllegalStateException("Sidebar has no room for two waypoint rows: "+resultBounds);
         PixelRect controls = bounds(view, "map_controls");
         double gapX = follow.x() + follow.width() / 2.0, gapY = controls.y() - 8;
         if (gapX < viewport.x() || gapX >= viewport.right() || gapY < viewport.y() || gapY >= viewport.bottom())

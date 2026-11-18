@@ -37,24 +37,27 @@ public final class UiResourceVerification {
             if(UiDocuments.preview(document.id())==null)throw new IllegalStateException("Missing preview: "+document.id());
             var preview=UiDocuments.preview(document.id()).get();
             preview.validateImplementations(document);
+            if(document.id().equals("yangworldmap:world_map"))
+                preview.validateImplementations(UiDocuments.prepare(
+                        moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(document,preview),schema));
             if(document.id().equals("yangworldmap:settings")) {
                 var properties=preview.service(dev.fallacy.lib.ui.widget.InspectorProperties.class);
                 if(properties==null||properties.properties("yangworldmap:settings_values")==null)throw new AssertionError("Settings preview must provide renderable property metadata, including unbounded values");
             }
-            if(document.id().equals("yangworldmap:world_map")) for(int width:List.of(320,427,600,854,1920)) for(boolean sidebar:List.of(true,false)) for(boolean iso:List.of(true,false)) for(boolean layers:List.of(true,false)) {
-                var projected=document.withRoot(projectMapVisibility(document.root(),sidebar,iso,layers));
+            if(document.id().equals("yangworldmap:world_map")) for(int[] size:List.of(new int[]{320,200},new int[]{427,180},new int[]{427,220},new int[]{320,240},new int[]{427,240},new int[]{600,400},new int[]{854,1080},new int[]{1920,1080})) for(boolean sidebar:List.of(true,false)) for(boolean iso:List.of(true,false)) for(boolean layers:List.of(true,false)) for(boolean portal:List.of(true,false)) {
+                int width=size[0],height=size[1];
+                var projected=document.withRoot(projectMapVisibility(document.root(),sidebar,iso,layers,portal));
                 projected=UiDocuments.prepare(projected,schema);
                 preview.validateImplementations(projected);
                 if(!projected.viewportSized()||!projected.window().fillHost()||projected.window().draggable()||projected.window().resizable()||projected.window().chrome()!=dev.fallacy.lib.ui.api.WindowOptions.Chrome.NONE)throw new AssertionError("World map must be a frameless, non-floating full-host viewport");
-                int height=width<=427?240:width==600?400:1080;
                 var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(projected.root(),width,height,
                         type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
                 var canvas=findCanvas(layout,0,0);
                 if(canvas==null||canvas.column()!=0||canvas.row()!=0||canvas.columnSpan()!=width||canvas.rowSpan()!=height)throw new AssertionError("Map canvas must cover the entire viewport at "+width+"x"+height+": "+canvas);
                 var panel=findBox(layout,"sidebar_panel");
                 if(panel==null||!Boolean.valueOf(sidebar).equals(panel.node().props().get("visible")))throw new AssertionError("Sidebar visibility must actually be projected into each test case");
-                int expected=Math.max(120,Math.min(220,(int)Math.round(width*.32)));
-                if(Math.abs(panel.grid().columnSpan()-expected)>1)throw new AssertionError("Sidebar width must follow the viewport and clamp at 120–220: "+panel.grid());
+                int expected=Math.max(156,Math.min(280,(int)Math.round(width*.48)));
+                if(Math.abs(panel.grid().columnSpan()-expected)>1)throw new AssertionError("Sidebar width must follow the viewport and clamp at 156–280: "+panel.grid());
                 var left=findAbsolute(layout,"top_left",0,0);
                 var right=findAbsolute(layout,"top_right",0,0);
                 var search=findAbsolute(layout,"search",0,0);
@@ -72,22 +75,47 @@ public final class UiResourceVerification {
                 if(sidebar && findAbsolute(layout,"sidebar_panel",0,0).row()<toolbar.row()+toolbar.rowSpan())
                     throw new AssertionError("Sidebar must remain below the toolbar at "+width);
                 var actions=findAbsolute(layout,"selected_actions",0,0);
-                for(String id:List.of("result_target","result_edit")) {
+                var sidebarBounds=findAbsolute(layout,"sidebar_panel",0,0);
+                var resultsBounds=findAbsolute(layout,"results",0,0);
+                var sidebarScroll=findAbsolute(layout,"sidebar_scroll",0,0);
+                if(sidebar && (!contains(new dev.fallacy.lib.ui.layout.GridRect(0,0,width,height),sidebarBounds) || !contains(sidebarBounds,sidebarScroll)))
+                    throw new AssertionError("Sidebar scroll viewport must fit the window: "+width+"x"+height+" "+sidebarBounds+" "+sidebarScroll);
+                for(String id:List.of("result_target","result_edit","manager_delete")) {
                     var button=findAbsolute(layout,id,0,0);
                     if(!contains(actions,button) || button.columnSpan()<40)throw new AssertionError("Sidebar action clipped: "+width+" "+id+" "+button);
                 }
-                for(Object raw:(List<?>)findBox(layout,"results").node().props().get("columns"))
-                    if(((Number)((Map<?,?>)raw).get("width")).intValue()>0)throw new AssertionError("Sidebar columns must fit available table width");
+                if(sidebar && width==427 && height==240) {
+                    var managerStatus=findAbsolute(layout,"manager_status",0,0);
+                    var portalButton=findAbsolute(layout,"manager_portals",0,0);
+                    if(resultsBounds.rowSpan()<56 || !contains(sidebarScroll,resultsBounds) || !contains(sidebarScroll,actions) || !contains(sidebarScroll,managerStatus) || managerStatus.rowSpan()<20
+                            || portal && (!contains(sidebarScroll,portalButton) || portalButton.rowSpan()<20)
+                            || overlaps(actions,managerStatus) || portal && (overlaps(actions,portalButton) || overlaps(portalButton,managerStatus)))
+                        throw new AssertionError("Navigation feedback and recovery must be visible without scrolling or overlap: "+sidebarScroll+" "+actions+" "+portalButton+" "+managerStatus);
+                }
+                int fixedColumnWidth=0,flexColumns=0;
+                for(Object raw:(List<?>)findBox(layout,"results").node().props().get("columns")) {
+                    int columnWidth=((Number)((Map<?,?>)raw).get("width")).intValue();
+                    if(columnWidth>0)fixedColumnWidth+=columnWidth;else flexColumns++;
+                }
+                if(flexColumns<1 || fixedColumnWidth+flexColumns>resultsBounds.columnSpan())
+                    throw new AssertionError("Sidebar columns must fit available table width");
                 var help=findAbsolute(layout,"help_panel",0,0);
                 var close=findAbsolute(layout,"help_close",0,0);
                 var controls=findAbsolute(layout,"map_controls",0,0);
+                if(sidebar && overlaps(sidebarBounds,controls))
+                    throw new AssertionError("Waypoint sidebar must not overlap map controls: "+sidebarBounds+" "+controls);
                 var status=findAbsolute(layout,"status_bar",0,0);
+                var statusText=findAbsolute(layout,"status",0,0);
+                if(sidebar && overlaps(sidebarBounds,status))
+                    throw new AssertionError("Waypoint sidebar must not overlap the map status bar: "+sidebarBounds+" "+status);
+                if(!contains(status,statusText) || statusText.column()<status.column()+8
+                        || statusText.column()+statusText.columnSpan()>status.column()+status.columnSpan()-8)
+                    throw new AssertionError("Map status text must respect its background and padding: "+statusText+" in "+status);
                 if(!contains(new dev.fallacy.lib.ui.layout.GridRect(0,0,width,height),help) || !contains(help,close)
                         || overlaps(help,controls) || overlaps(help,status))throw new AssertionError("Help must fit and keep its close control clear: "+width+" "+help+" "+close);
                 var follow=findAbsolute(layout,"follow",0,0);
-                var followStatus=findAbsolute(layout,"follow_status",0,0);
                 var layerControls=findAbsolute(layout,"layer_controls",0,0);
-                if(!contains(controls,follow) || !contains(controls,followStatus))
+                if(!contains(controls,follow) || follow.columnSpan()<132)
                     throw new AssertionError("Follow controls must fit their parent: "+controls);
                 if(layers && (layerControls==null || !contains(controls,layerControls)))
                     throw new AssertionError("Visible layer controls must fit their parent: "+controls);
@@ -102,7 +130,7 @@ public final class UiResourceVerification {
                             throw new AssertionError("Layer button clipped: "+id+" "+button);
                     }
                 }
-                int top=layers?layerControls.row():followStatus.row();
+                int top=layers?layerControls.row():follow.row();
                 if(controls.row()!=top || controls.row()+controls.rowSpan()!=follow.row()+follow.rowSpan())
                     throw new AssertionError("Collapsed controls must not reserve pointer-blocking space: "+controls);
             }
@@ -111,6 +139,20 @@ public final class UiResourceVerification {
                     var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),width,height,
                             type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
                     checkActionBounds(layout);
+                    if(document.id().equals("yangworldmap:waypoints")) {
+                        var table=findBox(layout,"table");
+                        var columns=(List<?>)table.node().props().get("columns");
+                        int fixed=0,flexible=0;
+                        for(Object raw:columns) {
+                            int columnWidth=((Number)((Map<?,?>)raw).get("width")).intValue();
+                            if(columnWidth>0)fixed+=columnWidth;else flexible++;
+                        }
+                        int available=table.grid().columnSpan();
+                        if(flexible==0 || fixed+flexible>available || (available-fixed)/flexible<60)
+                            throw new AssertionError("Waypoint table must retain readable flexible columns without overflow: "+available);
+                        if(!Boolean.FALSE.equals(table.node().props().get("resizableColumns")))
+                            throw new AssertionError("Fixed dragged column widths must not defeat responsive waypoint columns");
+                    }
                 }
             }
             if(document.id().equals("yangworldmap:hud_editor")) {
@@ -152,7 +194,7 @@ public final class UiResourceVerification {
         for(var child:box.children()){var found=findAbsolute(child,id,x,y);if(found!=null)return found;}
         return null;
     }
-    private static dev.fallacy.lib.ui.api.UiNode projectMapVisibility(dev.fallacy.lib.ui.api.UiNode node,boolean visible,boolean iso,boolean layers) {
+    private static dev.fallacy.lib.ui.api.UiNode projectMapVisibility(dev.fallacy.lib.ui.api.UiNode node,boolean visible,boolean iso,boolean layers,boolean portal) {
         if(node.id().equals("sidebar_panel")) {
             var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");
             node=node.withBindingRefs(bindings).withProperty("visible",visible);
@@ -169,7 +211,11 @@ public final class UiResourceVerification {
             var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");
             node=node.withBindingRefs(bindings).withProperty("visible",true);
         }
-        return node.withChildren(node.children().stream().map(child->projectMapVisibility(child,visible,iso,layers)).toList());
+        if(node.id().equals("manager_portals")) {
+            var bindings=new HashMap<>(node.bindingRefs());bindings.remove("collapsed");
+            node=node.withBindingRefs(bindings).withProperty("collapsed",!portal);
+        }
+        return node.withChildren(node.children().stream().map(child->projectMapVisibility(child,visible,iso,layers,portal)).toList());
     }
     private static boolean contains(dev.fallacy.lib.ui.layout.GridRect outer,dev.fallacy.lib.ui.layout.GridRect inner) {
         return inner.column()>=outer.column() && inner.row()>=outer.row()

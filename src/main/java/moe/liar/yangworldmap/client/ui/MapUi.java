@@ -33,11 +33,12 @@ public final class MapUi {
     private static String scaleCacheKey = "";
     private static long scaleCacheAt;
     private static Double targetScale;
-    private static final java.util.Map<String,String> SELECTED = new java.util.HashMap<>();
     private static boolean sidebarOpen = false;
     private static final BindingSchema HUD_SCHEMA = BindingSchema.builder().value("information", String.class, false).value("opacity", Double.class, false).build();
     private static final BindingSchema NAV_SCHEMA = BindingSchema.builder().value("target", String.class, false).value("opacity", Double.class, false).build();
-    private static final BindingSchema MAP_SCHEMA = BindingSchema.builder()
+    private static final BindingSchema MAP_SCHEMA = mapSchema();
+    private static BindingSchema mapSchema() {
+        var builder = BindingSchema.builder()
             .value("status", String.class, false).value("admin", Boolean.class, false)
             .value("dimension", String.class, true).value("search", String.class, true)
             .value("sidebar", Boolean.class, false).value("help", Boolean.class, false).value("helpText", String.class, false)
@@ -45,17 +46,21 @@ public final class MapUi {
             .value("isometric",Boolean.class,false).value("layersVisible",Boolean.class,false)
             .value("layersHidden",Boolean.class,false)
             .value("layerStatus",String.class,false).value("followStatus",String.class,false)
+            .value("group",String.class,true).value("groupOptions",java.util.List.class,false)
             .action("follow").action("menu").action("searchCommit").action("rotateLeft").action("rotateRight")
             .action("layerUp").action("layerDown").action("followLayer").action("help")
             .action("selectResult").action("editResult").action("targetResult").action("sidebar")
-            .action("selectGroup").action("toggleGroup").action("closeMap")
-            .collection("map_groups",String.class,"key").field("map_groups","key",String.class).field("map_groups","label",String.class)
-            .collection("map_results",Waypoint.class,"id").field("map_results","id",String.class).field("map_results","name",String.class).field("map_results","group",String.class).build();
+            .action("closeMap");
+        WaypointManagerUi.SCHEMA.values().values().forEach(v -> builder.value("wp_"+v.id(),v.type(),v.writable()));
+        WaypointManagerUi.SCHEMA.actions().keySet().forEach(id -> builder.action("wp_"+id));
+        WaypointManagerUi.SCHEMA.collections().values().forEach(builder::collection);
+        return builder.build();
+    }
     private MapUi() {}
     /** The view model shared by every map window; development drivers in this package steer it directly. */
     static MapViewState viewState() { return STATE; }
     static dev.fallacy.lib.ui.client.WindowHostScreen openDocument(String id, BindingContext bindings) {
-        var screen = Ui.open(id, bindings);
+        var screen = Ui.open(MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(id),bindings), bindings);
         if (screen != null) screen.pauseGame(false);
         return screen;
     }
@@ -90,33 +95,52 @@ public final class MapUi {
         MapViewState view = live ? STATE : new MapViewState();
         boolean[] previewSidebar={false};
         String[] dimension = {live && STATE.dimension != null ? STATE.dimension : live && MapClient.get()!=null ? MapClient.get().dimension() : "minecraft:overworld"}, search={""}, message={""}, group={""};
-        class Results implements ItemSource<Waypoint> {
-            long revision, fingerprint; java.util.List<Waypoint> items=java.util.List.of();
-            void refresh(){revision++;if(!live||MapClient.get()==null){items=java.util.List.of();return;}String q=search[0].toLowerCase(java.util.Locale.ROOT);items=MapClient.get().waypoints().stream().filter(p->p.deletedAt==0).filter(p->group[0].isEmpty() || java.util.Objects.equals(group[0],p.group)).filter(p->(java.util.Objects.toString(p.name,"")+" "+java.util.Objects.toString(p.group,"")+" "+java.util.Objects.toString(p.note,"")).toLowerCase(java.util.Locale.ROOT).contains(q)).sorted(java.util.Comparator.comparing((Waypoint p)->java.util.Objects.toString(p.group,"")).thenComparing(p->java.util.Objects.toString(p.name,""))).toList();fingerprint=fingerprint();}
-            long fingerprint(){return !live?0:MapClient.get().waypointRevision();}
-            public long version(){if(fingerprint!=fingerprint())refresh();return revision;} public java.util.List<Waypoint> items(){return items;} public String keyOf(Waypoint p){return p.id;}
-            public Object field(Waypoint p,String name){return switch(name){case "id"->p.id;case "name"->java.util.Objects.toString(p.name,"");case "group"->UiLabels.group(p.group);default->"";};}
-            Waypoint selected(){String id=SELECTED.get(java.util.Objects.toString(STATE.dimension,dimension[0]));return items.stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().orElse(null);}
-            void select(Waypoint p,Object view){
-                SELECTED.put(java.util.Objects.toString(STATE.dimension,dimension[0]),p.id);STATE.setDimension(p.dimension);SELECTED.put(p.dimension,p.id);STATE.selectedWaypoint=p;STATE.center(p.x,p.z);
-                TableView082.select(view,"results",p.id);
+        Object[] selectionView={null};
+        if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; }
+        BindingContext manager=WaypointManagerUi.bindings(live, MapUi::openDocument,
+                () -> { var screen=net.minecraft.client.Minecraft.getInstance().screen; if(screen!=null) screen.onClose(); },
+                MapUi::editWaypoint, () -> ExplorationUi.openPortals(STATE), () -> {
+                    if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; TableView082.select(selectionView[0],"results",null); }
+                }, true);
+        @SuppressWarnings("unchecked") ItemSource<Waypoint> results=(ItemSource<Waypoint>)manager.source("waypoint_rows");
+        @SuppressWarnings("unchecked") TreeSource<String> managerGroups=(TreeSource<String>)manager.treeSource("waypoint_groups");
+        if(live) STATE.canvasSelection=(point,ui) -> {
+            var current=net.minecraft.client.Minecraft.getInstance().screen;
+            if(!(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host) || host.window(MAP)==null || host.window(MAP).view()!=ui) return;
+            selectionView[0]=ui;
+            var client=MapClient.get();
+            boolean personal=point!=null && point.deletedAt==0 && client!=null && client.waypoints().contains(point);
+            if(!personal) {
+                manager.invoke("clear",new dev.fallacy.lib.ui.binding.ActionContext(ui,"canvas","select",null,null));
+                STATE.selectedWaypoint=point;
+                return;
             }
-        }
-        Results results=new Results();results.refresh();
-        TableView082.HoverRows hoverRows=new TableView082.HoverRows();
-        TreeSource<String> groups = new TreeSource<>() {
-            public long version(){return results.version();}
-            public java.util.List<String> roots(){var names=new java.util.TreeSet<String>(); names.add("\u0001all"); if(live){MapClient.get().groups().forEach(g->{if(g.name!=null&&!g.name.isBlank())names.add(g.name);}); MapClient.get().waypoints().forEach(p->{if(p.deletedAt==0&&p.group!=null&&!p.group.isBlank())names.add(p.group);});} return java.util.List.copyOf(names);}
-            public String keyOf(String item){return item;}
-            public java.util.List<String> children(String item){return java.util.List.of();}
-            public boolean expanded(String item){return false;}
-            public Object field(String item,String name){return name.equals("key")?item:item.equals("\u0001all")?text("all_groups").getString():(STATE.groupVisibility.getOrDefault(item,true)?"☑ ":"☐ ")+UiLabels.group(item);}
+            results.version();
+            if(results.items().stream().noneMatch(p -> java.util.Objects.equals(p.id,point.id))) {
+                if(manager.read("inTrash",Boolean.class)) manager.invoke("trash",new dev.fallacy.lib.ui.binding.ActionContext(ui,"canvas","select",null,null));
+                search[0]=""; manager.write("query",""); group[0]="";
+                manager.invoke("selectGroup",new dev.fallacy.lib.ui.binding.ActionContext(ui,"groups","select",WaypointManagerUi.ALL_GROUPS,null));
+            }
+            manager.invoke("selectSingle",new dev.fallacy.lib.ui.binding.ActionContext(ui,"canvas","select",point.id,null));
+            STATE.selectedWaypoint=point;
+            TableView082.select(ui,"results",point.id);
         };
-        return BindingContext.builder(MAP_SCHEMA).service(MapViewState.class, view).source("map_results",Waypoint.class,results).treeSource("map_groups",String.class,groups)
+        java.util.function.BiConsumer<Waypoint,Object> select=(p,ui) -> {
+            selectionView[0]=ui;
+            manager.invoke("select",new dev.fallacy.lib.ui.binding.ActionContext(ui,"results","select",p.id,null));
+            if(p.deletedAt==0) { STATE.setDimension(p.dimension); STATE.selectedWaypoint=p; STATE.center(p.x,p.z); }
+            else STATE.selectedWaypoint=null;
+            TableView082.select(ui,"results",p.id);
+        };
+        TableView082.HoverRows hoverRows=new TableView082.HoverRows();
+        var builder=BindingContext.builder(MAP_SCHEMA).service(MapViewState.class, view).source("waypoint_rows",Waypoint.class,results)
+                .treeSource("waypoint_groups",String.class,managerGroups);
+        addManagerBindings(builder,manager);
+        return builder
                 .listener("root", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> {
                     if(!live) return;
                     String focused=e.view().focusedNodeId();
-                    boolean textFocus="search".equals(focused);
+                    boolean textFocus="search".equals(focused) || "manager_path".equals(focused);
                     if(e.original().isEscape()) {
                         if(textFocus) e.view().requestFocus("canvas");
                         else if(STATE.showHelp) dismissHelp();
@@ -146,7 +170,7 @@ public final class MapUi {
                 .value("admin", Boolean.class, () -> live && MapClient.get() != null && MapClient.get().administrator())
                 .value("dimension",String.class,MutableValue.of(() -> live && STATE.dimension != null ? STATE.dimension : dimension[0],v -> { dimension[0]=v; if(live && v!=null) STATE.setDimension(v); }))
                 .value("search",String.class,MutableValue.of(() -> search[0],v -> {
-                    search[0]=java.util.Objects.toString(v,"");results.refresh();
+                    search[0]=java.util.Objects.toString(v,"");manager.write("query",search[0]);
                     // Typing a place name reveals the results; coordinates are handled on commit.
                     if(live && !search[0].isBlank() && Coordinates.parse(search[0]).isEmpty()) sidebarOpen=true;
                 }))
@@ -176,22 +200,26 @@ public final class MapUi {
                 .value("help",Boolean.class,() -> view.showHelp)
                 .value("helpText",String.class,() -> !live ? "Help" : text("help_intro").getString()+"\n\n"+java.util.stream.Stream.of("map","create","manager","enlarge","range_up","range_down","hide","mode","preset","instant","layout","names","follow","help","rotate_left","rotate_right","layer_up","layer_down","zoom_in","zoom_out","pan_left","pan_right","pan_up","pan_down")
                         .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n"))+"\n"+Component.translatable("yangworldmap.ui.help_jump_ctrl",moe.liar.yangworldmap.client.MapKeys.get("jump").getTranslatedKeyMessage()).getString())
-                .action("selectResult",a -> {if(!live)return;String id=java.util.Objects.toString(a.value(),"");results.items().stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().ifPresent(p -> results.select(p,a.view()));})
-                .action("targetResult",a -> {Waypoint p=results.selected();if(live&&p!=null)STATE.navigateTo(p);})
-                .action("editResult",a -> {Waypoint p=results.selected();if(live&&p!=null){if(MapClient.get().readOnly())message[0]=MapClient.get().readOnlyReason();else editWaypoint(p);}})
+                .action("selectResult",a -> {if(!live)return;String id=java.util.Objects.toString(a.value(),"");results.items().stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().ifPresent(p -> select.accept(p,a.view()));})
+                .action("targetResult",a -> {if(live) manager.invoke("navigate",a);})
+                .action("editResult",a -> {if(live) manager.invoke("edit",a);})
+                .value("group",String.class,MutableValue.of(() -> group[0].isEmpty()?"\u0001all":group[0],v -> {
+                    group[0]="\u0001all".equals(v)?"":java.util.Objects.toString(v,"");
+                    manager.invoke("selectGroup",new dev.fallacy.lib.ui.binding.ActionContext(null,"groups","select",group[0].isEmpty()?WaypointManagerUi.ALL_GROUPS:group[0],null));
+                }))
+                .value("groupOptions",java.util.List.class,()->managerGroups.roots().stream().map(g->java.util.Map.of(
+                        "value",g.equals(WaypointManagerUi.ALL_GROUPS)?"\u0001all":g,"label",managerGroups.field(g,"label"))).toList())
                 .action("menu",a -> { if(live && a.value() instanceof java.util.Map<?,?> chosen) menu(java.util.Objects.toString(chosen.get("id"),""),message); })
                 .action("searchCommit",a -> {
                     if(!live || search[0].isBlank()) return;
                     var position=Coordinates.parse(search[0]);
                     if(position.isPresent()) { var p=position.get(); if(p.dimension()!=null) STATE.setDimension(p.dimension()); STATE.center(p.x(),p.z()); message[0]=""; return; }
                     sidebarOpen=true;
-                    results.items().stream().findFirst().ifPresent(p -> results.select(p,a.view()));
+                    results.items().stream().findFirst().ifPresent(p -> select.accept(p,a.view()));
                     TableView082.scrollToStart(a.view(),"results");
                 })
                 .action("sidebar",a -> { if(live) { sidebarOpen=!sidebarOpen; STATE.hoveredWaypointId=null; } else previewSidebar[0]=!previewSidebar[0]; })
                 .action("closeMap",a -> {if(live)closeMap();})
-                .action("selectGroup",a -> {String selected=java.util.Objects.toString(a.value(),"");group[0]=selected.equals("\u0001all")?"":selected;results.refresh();})
-                .action("toggleGroup",a -> {if(live&&!group[0].isEmpty()){STATE.setGroupVisible(group[0],!STATE.groupVisibility.getOrDefault(group[0],true));results.refresh();}})
                 .action("follow", a -> { if (live) STATE.followPlayer(); })
                 .action("rotateLeft",a -> { if(live && STATE.isometric) STATE.rotate(-1); })
                 .action("rotateRight",a -> { if(live && STATE.isometric) STATE.rotate(1); })
@@ -199,6 +227,15 @@ public final class MapUi {
                 .action("layerDown",a -> { if(live) STATE.setLayer(Math.max(0,STATE.layer-1)); })
                 .action("followLayer",a -> { if(live) STATE.followHeight(); })
                 .action("help",a -> {if(live) toggleHelp(); else view.showHelp=!view.showHelp;}).build();
+    }
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static void addManagerBindings(BindingContext.Builder builder, BindingContext manager) {
+        WaypointManagerUi.SCHEMA.values().values().forEach(v -> {
+            Class type=v.type(); String id=v.id();
+            if(v.writable()) builder.value("wp_"+id,type,MutableValue.of(() -> manager.read(id,type), value -> manager.write(id,value)));
+            else builder.value("wp_"+id,type,() -> manager.read(id,type));
+        });
+        WaypointManagerUi.SCHEMA.actions().keySet().forEach(id -> builder.action("wp_"+id,a -> manager.invoke(id,a)));
     }
     private static String layerStatus(MapViewState view, boolean live) {
         MapClient c=live?MapClient.get():null;
@@ -274,13 +311,8 @@ public final class MapUi {
     /** Entries of the map's "more" menu. Built when the map opens, so admin-only rows follow the connection. */
     private static java.util.List<java.util.Map<String,Object>> menuItems(MapClient client) {
         var items=new java.util.ArrayList<java.util.Map<String,Object>>();
-        items.add(java.util.Map.of("id","waypoints","label",text("waypoints").getString()));
-        items.add(java.util.Map.of("id","saveTarget","label",text("save_target").getString()));
-        items.add(java.util.Map.of("separator",true));
         items.add(java.util.Map.of("id","profiles","label",text("profiles").getString()));
         items.add(java.util.Map.of("id","tools","label",text("tools").getString()));
-        items.add(java.util.Map.of("id","portals","label",text("portals").getString()));
-        items.add(java.util.Map.of("id","hud","label",text("minimap_layout").getString()));
         items.add(java.util.Map.of("id","settings","label",text("settings").getString()));
         if(client!=null && client.administrator()) items.add(java.util.Map.of("id","policy","label",text("policy").getString()));
         items.add(java.util.Map.of("separator",true));
@@ -289,12 +321,8 @@ public final class MapUi {
     }
     private static void menu(String id,String[] message) {
         switch(id) {
-            case "waypoints" -> openWaypoints();
-            case "saveTarget" -> { if(!MapClient.get().saveTemporaryTarget()) message[0]=java.util.Objects.toString(MapClient.get().readOnlyReason(),text("save_failed").getString()); }
             case "profiles" -> openProfiles();
             case "tools" -> ExplorationUi.open(STATE);
-            case "portals" -> ExplorationUi.openPortals(STATE);
-            case "hud" -> openHudEditor();
             case "settings" -> openSettings();
             case "policy" -> PolicyUi.open();
             case "help" -> toggleHelp();
@@ -332,7 +360,8 @@ public final class MapUi {
         MapClient c = MapClient.get();
         if(c!=null && !firstHelpSeen(c)) STATE.showHelp=true;
         UiDocument doc=dev.fallacy.lib.ui.document.UiDocuments.resolve(MAP);
-        var screen=Ui.open(configureMapDocument(doc,c),mapBindings(true));
+        var bindings=mapBindings(true);
+        var screen=Ui.open(MenuOptions082.prepare(configureMapDocument(doc,c),bindings),bindings);
         if(screen!=null) { screen.pauseGame(false); if(screen.activeWindow()!=null) screen.activeWindow().view().requestFocus("canvas"); }
     }
     /** Reports the actual mounted viewport and grid dimensions for live resize diagnostics. */
@@ -355,9 +384,11 @@ public final class MapUi {
     private static UiNode configureMapNodes(UiNode node,MapClient client) {
         if(node.id().equals("dimension_input"))node=node.withProperty("options",(client==null?java.util.List.of("minecraft:overworld"):client.dimensions()).stream().map(id->java.util.Map.<String,Object>of("value",id,"label",UiLabels.dimension(id))).toList());
         if(node.id().equals("more_menu"))node=node.withProperty("items",menuItems(client));
-        if(node.id().equals("results"))node=node.withProperty("columns",java.util.List.of(
-                java.util.Map.of("field","name","label",text("waypoints").getString(),"width",0),
-                java.util.Map.of("field","group","label",text("group").getString(),"width",0)));
+        if(node.id().equals("manager_more")) node=node.withProperty("items",WaypointManagerUi.sidebarMenuItems());
+        if(node.id().equals("results")) node=node.withProperty("columns",java.util.List.of(
+                java.util.Map.of("field","checked","label","","width",12),
+                java.util.Map.of("field","name","label",text("column.name").getString(),"width",-1),
+                java.util.Map.of("field","coords","label",text("column.coords").getString(),"width",-1)));
         return node.withChildren(node.children().stream().map(child->configureMapNodes(child,client)).toList());
     }
     private static void closeMap() {
@@ -367,13 +398,20 @@ public final class MapUi {
     public static void editWaypoint(Waypoint point) {
         WaypointEditor.open(point, p -> MapClient.get().saveWaypoint(p), () -> MapClient.get().currentPosition());
     }
-    public static void openWaypoints() { WaypointManagerUi.open(); }
+    public static void openWaypoints() {
+        sidebarOpen=true;
+        WaypointManagerUi.purgeExpired();
+        var current=net.minecraft.client.Minecraft.getInstance().screen;
+        if (!(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host) || host.window(MAP)==null) openMap();
+    }
     public static void openSettings() { SettingsUi.open(); }
     public static void openProfiles() { ProfilesUi.open(); }
     public static void openHudEditor() { HudEditorUi.open(STATE); }
     public static void preview(Waypoint point) { SharedPreviewUi.open(point); }
     static void viewLocation(Waypoint point) { STATE.setDimension(point.dimension); STATE.center(point.x, point.z); openMap(); }
     public static void tick() {
+        if(net.minecraft.client.Minecraft.getInstance().screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host)
+            MenuOptions082.refresh(host);
         MapClient c = MapClient.get();
         if (c == null || c.currentPosition() == null || c.dimension() == null) { disconnect(); return; }
         String instance = c.instance() == null ? null : c.instance().id;

@@ -50,6 +50,12 @@ public final class MapViewState {
     public String hover = "", status = "";
     public String hoveredWaypointId;
     public Waypoint selectedWaypoint;
+    /** The mounted map may synchronize canvas picks with its waypoint list. */
+    public java.util.function.BiConsumer<Waypoint, dev.fallacy.lib.ui.runtime.UiView> canvasSelection;
+    public void selectOnCanvas(Waypoint point, dev.fallacy.lib.ui.runtime.UiView view) {
+        selectedWaypoint=point;
+        if(canvasSelection!=null) canvasSelection.accept(point,view);
+    }
     public final List<Route> routes = new ArrayList<>();
 
     public void center(double x, double z) {

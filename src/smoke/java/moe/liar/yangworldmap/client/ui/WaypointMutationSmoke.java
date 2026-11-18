@@ -86,9 +86,13 @@ public final class WaypointMutationSmoke {
                 existing.dimension = Objects.equals(client.dimension(), "minecraft:the_nether") ? "minecraft:overworld" : "minecraft:the_nether";
                 controls.invoke("select", new ActionContext("select", "select", existing.id));
                 invoke(controls, "navigate");
-                require(!controls.read("portalHidden", Boolean.class) && controls.read("status", String.class).contains(net.minecraft.network.chat.Component.translatable("yangworldmap.ui.exploration.portal_route_missing").getString()), "Missing portal navigation recovery");
+                String summary = net.minecraft.network.chat.Component.translatable("yangworldmap.ui.portal_route_missing_short").getString();
+                String instructions = net.minecraft.network.chat.Component.translatable("yangworldmap.ui.exploration.portal_route_missing").getString();
+                require(!controls.read("portalHidden", Boolean.class) && summary.equals(controls.read("status", String.class))
+                        && instructions.equals(controls.read("sidebarHint", String.class)), "Missing portal navigation recovery");
                 controls.write("query", "Smoke");
-                require(!controls.read("portalHidden", Boolean.class) && controls.read("status", String.class).contains(net.minecraft.network.chat.Component.translatable("yangworldmap.ui.exploration.portal_route_missing").getString()), "Refresh erased portal recovery");
+                require(!controls.read("portalHidden", Boolean.class) && summary.equals(controls.read("status", String.class))
+                        && instructions.equals(controls.read("sidebarHint", String.class)), "Refresh erased portal recovery");
                 invoke(controls, "portals"); require(portalOpens[0] == 1, "Portal entry did not open");
                 var method = ExplorationUi.class.getDeclaredMethod("bindings", MapViewState.class, boolean.class, String.class);
                 method.setAccessible(true);

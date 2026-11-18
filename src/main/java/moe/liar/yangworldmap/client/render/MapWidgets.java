@@ -289,6 +289,7 @@ public final class MapWidgets {
         return best;
     }
     private static final class Canvas implements WidgetType {
+        private record Press(double x, double y, boolean doubleClick, boolean dragged) {}
         public String id(){return "yangworldmap:map_canvas";} public LayoutKind layoutKind(){return LayoutKind.LEAF;} public boolean focusable(){return true;}
         private static void clearCursor(MapViewState s,String dimension,String status) {
             s.cursorX=null; s.cursorY=null; s.cursorZ=null; s.cursorDimension=dimension; s.cursorStatus=status;
@@ -461,13 +462,15 @@ public final class MapWidgets {
             MapClient m=MapClient.get(); if(m==null || !c.bounds().contains(e.x(),e.y())) return false;
             MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric);
             if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false;
-            c.requestFocus(); double[] p=pick(c,m,s,e.x(),e.y());
-            if(e.button()==0) { s.selectedWaypoint=waypointAt(c,m,s,e.x(),e.y()); RadarContact contact=radarAt(c,m,s,e.x(),e.y()); if(s.selectedWaypoint==null && contact!=null && contact.category().equals("player")) m.trackPlayer(contact.id()); else if(doubleClick && p!=null) s.center(p[0],p[1]); return true; }
-            if(e.button()==1 && p!=null) {
+            c.requestFocus();
+            if(e.button()==0) { c.putState("map.press",new Press(e.x(),e.y(),doubleClick,false)); return true; }
+            if(e.button()==1) {
+                double[] p=pick(c,m,s,e.x(),e.y());
+                if(p==null) return false;
                 c.putState("map.confirmRebuild",false);
                 MapColumn col=m.terrain().column(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1]));
                 Double contextY=col==null?null:s.isometric?p[2]:(double)col.height();
-                Waypoint selected=waypointAt(c,m,s,e.x(),e.y()); s.selectedWaypoint=selected;
+                Waypoint selected=waypointAt(c,m,s,e.x(),e.y()); s.selectOnCanvas(selected,c.view());
                 if(!c.fire("contextMenu",new Coordinates.Position(p[0],contextY,p[1],dim(s,m)))) {
                     c.putState("map.menuContext",new MenuContext(m,m.terrain(),Minecraft.getInstance().level,connectionGeneration(),m.instanceId(),dim(s,m),s.layer,s.mode,s.isometric,p[0],contextY,p[1],selected,selected!=null && m.waypoints().contains(selected)));
                     openMenu(c,s,e.x(),e.y(),selected==null?6:m.waypoints().contains(selected)?5:2);
@@ -476,8 +479,21 @@ public final class MapWidgets {
             }
             return false;
         }
+        public boolean mouseReleased(WidgetContext c, MouseButtonEvent e) {
+            if(e.button()!=0 || !(c.state("map.press") instanceof Press press)) return false;
+            c.putState("map.press",null);
+            MapClient m=MapClient.get(); if(m==null || press.dragged() || !c.bounds().contains(e.x(),e.y())) return true;
+            MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric);
+            if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return true;
+            s.selectOnCanvas(waypointAt(c,m,s,press.x(),press.y()),c.view());
+            RadarContact contact=radarAt(c,m,s,press.x(),press.y());
+            if(s.selectedWaypoint==null && contact!=null && contact.category().equals("player")) m.trackPlayer(contact.id());
+            else if(press.doubleClick()) { double[] p=pick(c,m,s,press.x(),press.y()); if(p!=null) s.center(p[0],p[1]); }
+            return true;
+        }
         public boolean mouseDragged(WidgetContext c, MouseButtonEvent e,double dx,double dy) {
             if(e.button()!=0) return false; MapViewState s=state(c); MapClient m=MapClient.get(); if(!bool(m,"worldmap.enabled",dim(s,m))) return false;
+            if(c.state("map.press") instanceof Press press && !press.dragged() && (dx!=0 || dy!=0)) c.putState("map.press",new Press(press.x(),press.y(),press.doubleClick(),true));
             if(s.isometric) { double[] p=unrotate((dy/s.zoom+dx/(2*s.zoom))/2,(dy/s.zoom-dx/(2*s.zoom))/2,s.orientation); s.center(s.centerX-p[0],s.centerZ-p[1]); }
             else s.center(s.centerX-dx/s.zoom,s.centerZ-dy/s.zoom); return true;
         }

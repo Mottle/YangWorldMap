@@ -158,8 +158,11 @@ public final class MapUiSmoke {
         Route route = null;
         try {
             var menu=Objects.requireNonNull(window.view().definition("more_menu"));
-            if(!(menu.props().get("items") instanceof java.util.List<?> items) || items.stream().noneMatch(item -> item instanceof java.util.Map<?,?> row && "portals".equals(row.get("id"))))
-                throw new IllegalStateException("Map menu must expose portal links");
+            if(!(menu.props().get("items") instanceof java.util.List<?> items)
+                    || items.stream().noneMatch(item -> item instanceof java.util.Map<?,?> row && "tools".equals(row.get("id")))
+                    || items.stream().noneMatch(item -> item instanceof java.util.Map<?,?> row && "settings".equals(row.get("id")))
+                    || items.stream().anyMatch(item -> item instanceof java.util.Map<?,?> row && ("portals".equals(row.get("id")) || "hud".equals(row.get("id")))))
+                throw new IllegalStateException("Map menu must group portal links under tools and minimap layout under settings");
             map.settings().setWorld(map.instanceId(), "worldmap.smoothZoom", true);
             var player = Objects.requireNonNull(map.currentPosition(), "player position");
             bindings.invoke("follow",new ActionContext("follow","click",null));
@@ -250,7 +253,7 @@ public final class MapUiSmoke {
             String name = "Smoke search " + UUID.randomUUID();
             first = map.newWaypoint(1234, 70.0, -5678, map.dimension(), "manual");
             first.name = name;
-            second = map.newWaypoint(1235, 71.0, -5679, map.dimension(), "manual");
+            second = map.newWaypoint(1254, 71.0, -5678, map.dimension(), "manual");
             second.name = name + " other";
             if (!map.saveWaypoint(first) || !map.saveWaypoint(second)) throw new IllegalStateException("Could not save temporary smoke waypoints");
             var action = new ActionContext(window.view(), "search", "commit", null, null);
@@ -260,6 +263,20 @@ public final class MapUiSmoke {
                 throw new IllegalStateException("Coordinate search dimension binding is stale");
             bindings.write("search", name);
             window.view().relayout();
+            window.view().tick();
+            MenuOptions082.refresh(host);
+            window.view().requestFocus("groups");
+            host.keyPressed(new net.minecraft.client.input.KeyEvent(264, 0, 0));
+            if("\u0001all".equals(bindings.read("group",String.class)))
+                throw new IllegalStateException("Group dropdown did not accept keyboard selection");
+            MenuOptions082.refresh(host);
+            window.view().tick();
+            if(!"groups".equals(window.view().focusedNodeId()))
+                throw new IllegalStateException("Menu options refresh lost group keyboard focus");
+            host.keyPressed(new net.minecraft.client.input.KeyEvent(265, 0, 0));
+            if(!"\u0001all".equals(bindings.read("group",String.class)))
+                throw new IllegalStateException("Group dropdown could not return to all groups after refresh");
+            MenuOptions082.refresh(host);
             window.view().tick();
             var table=Objects.requireNonNull(window.view().screenBounds("results"));
             host.mouseMoved(table.x()+10,table.y()+17);
@@ -288,6 +305,82 @@ public final class MapUiSmoke {
                 throw new IllegalStateException("Edit action opened the wrong waypoint");
             editorHost.onClose();
             if (Minecraft.getInstance().screen != host) throw new IllegalStateException("Waypoint editor did not return to map");
+
+            // Pick B on the canvas after selecting A in the list; the list actions must now target B.
+            state.setZoom(1);
+            state.center(second.x-30,second.z+25);
+            double pointX=bounds.x()+bounds.width()/2.0+30, pointY=bounds.y()+bounds.height()/2.0-25;
+            if (!"canvas".equals(window.view().nodeAt(pointX,pointY))) throw new IllegalStateException("Canvas selection point is covered");
+            bindings.invoke("wp_selectAll",action);
+            @SuppressWarnings("unchecked") var rows=(dev.fallacy.lib.ui.binding.ItemSource<Waypoint>)bindings.source("waypoint_rows");
+            var dragPress=new MouseButtonEvent(pointX+30,pointY-20,new MouseButtonInfo(0,0));
+            var dragRelease=new MouseButtonEvent(pointX+40,pointY-15,new MouseButtonInfo(0,0));
+            if(!host.mouseClicked(dragPress,false)) throw new IllegalStateException("Canvas did not accept batch-selection drag press");
+            if(state.selectedWaypoint!=first || !"✔".equals(rows.field(first,"checked")) || !"✔".equals(rows.field(second,"checked")))
+                throw new IllegalStateException("Canvas press changed the batch selection");
+            try {
+                if(!host.mouseDragged(dragRelease,10,5)) throw new IllegalStateException("Canvas did not accept batch-selection drag");
+            } finally { host.mouseReleased(dragRelease); }
+            if(state.selectedWaypoint!=first || !first.id.equals(TableView082.selected(window.view(),"results"))
+                    || !"✔".equals(rows.field(first,"checked")) || !"✔".equals(rows.field(second,"checked")))
+                throw new IllegalStateException("Canvas drag changed the batch selection");
+            state.center(second.x-30,second.z+25);
+            var canvasPick=new MouseButtonEvent(pointX,pointY,new MouseButtonInfo(0,0));
+            host.mouseClicked(canvasPick,false);
+            if(state.selectedWaypoint!=first || !"✔".equals(rows.field(first,"checked")) || !"✔".equals(rows.field(second,"checked")))
+                throw new IllegalStateException("Canvas click selected before release");
+            host.mouseReleased(canvasPick);
+            if (state.selectedWaypoint!=second || !second.id.equals(TableView082.selected(window.view(),"results"))
+                    || !bindings.read("wp_selectedDetails",String.class).contains(second.name))
+                throw new IllegalStateException("Canvas selection did not update the waypoint manager");
+            bindings.invoke("editResult",action);
+            if (!(Minecraft.getInstance().screen instanceof WindowHostScreen canvasEditor) || canvasEditor.window(WaypointEditor.ID)==null
+                    || !second.name.equals(canvasEditor.window(WaypointEditor.ID).bindings().read("name",String.class)))
+                throw new IllegalStateException("Editor did not use the canvas-selected waypoint");
+            canvasEditor.onClose();
+            var canvasRight=new MouseButtonEvent(pointX,pointY,new MouseButtonInfo(1,0));
+            host.mouseClicked(canvasRight,false); host.mouseReleased(canvasRight);
+            if (state.selectedWaypoint!=second || !second.id.equals(TableView082.selected(window.view(),"results")))
+                throw new IllegalStateException("Right click did not synchronize the canvas selection");
+            state.closeContextMenu();
+            var canvasEmpty=new MouseButtonEvent(pointX+30,pointY-20,new MouseButtonInfo(0,0));
+            host.mouseClicked(canvasEmpty,false); host.mouseReleased(canvasEmpty);
+            if (state.selectedWaypoint!=null || TableView082.selected(window.view(),"results")!=null
+                    || !bindings.read("wp_selectedDetails",String.class).isEmpty())
+                throw new IllegalStateException("Empty canvas click left a stale waypoint selection");
+            bindings.invoke("searchCommit",action);
+
+            bindings.write("search", name + " missing");
+            if (state.selectedWaypoint != null || TableView082.selected(window.view(), "results") != null)
+                throw new IllegalStateException("Changing the search left a stale map or table selection");
+            bindings.write("search", name);
+            bindings.invoke("searchCommit", action);
+            bindings.invoke("wp_trash", action);
+            if (state.selectedWaypoint != null || TableView082.selected(window.view(), "results") != null)
+                throw new IllegalStateException("Opening the recycle bin left a stale map or table selection");
+            MenuOptions082.refresh(host);
+            var sidebarMenu=window.view().definition("manager_more");
+            String backLabel=Component.translatable("yangworldmap.ui.back_to_waypoints").getString();
+            if(!(sidebarMenu.props().get("items") instanceof java.util.List<?> trashItems)
+                    || trashItems.stream().noneMatch(item -> item instanceof java.util.Map<?,?> row && "trash".equals(row.get("id")) && backLabel.equals(row.get("label"))))
+                throw new IllegalStateException("Recycle bin menu lacks a return-to-waypoints entry");
+            bindings.invoke("wp_trash", action);
+            bindings.invoke("searchCommit", action);
+
+            var position=map.currentPosition();
+            bindings.invoke("wp_add", action);
+            if (!(Minecraft.getInstance().screen instanceof WindowHostScreen addHost) || addHost.window(WaypointEditor.ID)==null)
+                throw new IllegalStateException("Sidebar add did not open the editor");
+            var draft=addHost.window(WaypointEditor.ID).bindings();
+            if (position==null || Double.parseDouble(draft.read("x",String.class))!=position.x()
+                    || Double.parseDouble(draft.read("z",String.class))!=position.z()
+                    || !position.dimension().equals(draft.read("dimension",String.class)))
+                throw new IllegalStateException("Sidebar add did not preserve the current position");
+            addHost.onClose();
+            if (Minecraft.getInstance().screen != host) throw new IllegalStateException("Add editor did not return to map");
+            MapUi.openWaypoints();
+            if (Minecraft.getInstance().screen != host || !bindings.read("sidebar",Boolean.class))
+                throw new IllegalStateException("Manager entry did not reveal the existing map sidebar");
 
             route = new Route();
             route.name = "Smoke route " + UUID.randomUUID();
