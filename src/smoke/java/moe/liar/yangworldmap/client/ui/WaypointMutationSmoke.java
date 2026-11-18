@@ -9,8 +9,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.core.MapInstance;
+import moe.liar.yangworldmap.core.Track;
 import moe.liar.yangworldmap.core.Waypoint;
 import moe.liar.yangworldmap.core.WaypointManager;
 import moe.liar.yangworldmap.client.exploration.ExplorationUi;
@@ -36,14 +38,17 @@ public final class WaypointMutationSmoke {
         require(context.read("status", String.class).contains(net.minecraft.network.chat.Component.translatable("yangworldmap.ui.save_failed").getString()), "Missing failure feedback");
     }
 
+    @SuppressWarnings("unchecked")
     public static void run() throws Exception {
         if (!Boolean.getBoolean("yangworldmap.worldSmoke")) throw new IllegalStateException("World smoke is disabled");
         MapClient client = MapClient.get();
         require(client.active() && !client.dataReadOnly(), "Waypoint smoke requires an active writable world");
-        String[] names = {"instance", "points", "groups", "activeJourney", "dataError", "terrainReady", "waypointRevision"};
+        String[] names = {"instance", "points", "groups", "activeJourney", "dataError", "terrainReady", "waypointRevision", "routes", "track"};
         Field[] fields = new Field[names.length];
         Object[] saved = new Object[names.length];
         for (int i = 0; i < names.length; i++) { fields[i] = field(names[i]); saved[i] = fields[i].get(client); }
+        var knownIds = (Set<String>) field("knownPersonalWaypointIds").get(client);
+        var savedIds = Set.copyOf(knownIds);
         MapInstance fixture = new MapInstance();
         Path dir = client.root().resolve("instances").resolve(fixture.id);
         Path importFile = Files.createTempFile("ywm-waypoint-smoke-", ".json");
@@ -51,7 +56,12 @@ public final class WaypointMutationSmoke {
             fields[0].set(client, fixture);
             fields[1].set(client, new ArrayList<Waypoint>());
             fields[2].set(client, new ArrayList<>());
-            fields[3].set(client, null);
+            fields[7].set(client, new ArrayList<>());
+            fields[8].set(client, new Track());
+            var journey = fields[3].getType().getDeclaredConstructor(List.class, List.class, List.class, Track.class);
+            journey.setAccessible(true);
+            fields[3].set(client, journey.newInstance(fields[1].get(client), fields[2].get(client), fields[7].get(client), fields[8].get(client)));
+            knownIds.clear();
             fields[4].set(client, null);
             Waypoint existing = new Waypoint(); existing.name = "Smoke existing";
             client.waypoints().add(existing);
@@ -156,6 +166,7 @@ public final class WaypointMutationSmoke {
             require(dismissed[0] == 1 && client.waypoints().size() == 2 && Objects.equals(client.waypoints().get(1).id, id), "Successful retry duplicated or failed to save waypoint");
         } finally {
             for (int i = 0; i < fields.length; i++) fields[i].set(client, saved[i]);
+            knownIds.clear(); knownIds.addAll(savedIds);
             Files.deleteIfExists(importFile);
             if (Files.exists(dir)) try (var paths = Files.walk(dir)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);

@@ -509,20 +509,7 @@ public final class MapClient implements ClientBridge {
         boolean newGroup = point.group != null && !point.group.isBlank() && groups.stream().noneMatch(g -> point.group.equals(g.name));
         if (newGroup) { groups.add(new WaypointManager.Group(point.group)); markGroupsChanged(); }
         markWaypointsChanged();
-        boolean saved = saveAllWaypoints();
-        if (point.group != null && !point.group.isBlank() && activeJourney != null
-                && (activeJourney.failed[1] || activeJourney.saved[1] != activeJourney.versions[1])) {
-            boolean groupsSaved;
-            try {
-                data.verifyInstance(instance.id);
-                groupsSaved = saveJourneyPart(instance.id, activeJourney, 1);
-            } catch (IOException | RuntimeException ex) {
-                activeJourney.failed[1] = true;
-                YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", instance.id, ex);
-                groupsSaved = false;
-            }
-            saved = saved && groupsSaved;
-        }
+        boolean saved = saveWaypointEdits(point.group != null && !point.group.isBlank());
         return saved ? SaveResult.SAVED : SaveResult.ACCEPTED_PENDING;
     }
     /** Compatibility: true only when the accepted edit has been written. */
@@ -530,16 +517,13 @@ public final class MapClient implements ClientBridge {
     /** Persist bulk edits, retaining the exact instance's list for retry on failure. */
     public boolean saveAllWaypoints() {
         if (!active() || dataReadOnly()) { notify("yangworldmap.ui.save_failed", readOnlyReason(), "warning"); return false; }
-        try {
-            long version = activeJourney == null ? 0 : activeJourney.versions[0];
-            data.saveWaypoints(instance.id, points);
-            if (activeJourney != null) { activeJourney.saved[0] = version; activeJourney.failed[0] = false; }
-            waypointRevision++; return true;
-        }
-        catch (IOException | RuntimeException ex) {
-            if (activeJourney != null) activeJourney.failed[0] = true;
-            report("yangworldmap.client.waypoint_write_failed", ex); return false;
-        }
+        return saveWaypointEdits(false);
+    }
+    private boolean saveWaypointEdits(boolean includeGroups) {
+        boolean saved = saveJourneyParts(instance.id, activeJourney, includeGroups ? 2 : 1);
+        if (saved) waypointRevision++;
+        else notify("yangworldmap.client.waypoint_write_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
+        return saved;
     }
     public void deleteWaypoint(Waypoint point) { if (dataReadOnly()) return; point.deletedAt = System.currentTimeMillis(); markWaypointsChanged(); saveWaypoint(point); }
     public void restoreWaypoint(Waypoint point) { if (dataReadOnly()) return; point.deletedAt = 0; markWaypointsChanged(); saveWaypoint(point); }
@@ -703,21 +687,27 @@ public final class MapClient implements ClientBridge {
             return false;
         }
     }
-    private void persistJourney() {
-        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) {
-            String id = entry.getKey(); Journey j = entry.getValue();
-            if (j == activeJourney && dataError != null) continue;
-            try {
-                if (!j.dirty()) {
-                    if (j != activeJourney) unsavedJourneys.remove(id, j);
-                    continue;
-                }
-                // Refuse to overwrite a file that became unreadable or was upgraded externally.
-                data.verifyInstance(id);
-                for (int n = 0; n < j.saved.length; n++) saveJourneyPart(id, j, n);
-                if (j != activeJourney && !j.dirty()) unsavedJourneys.remove(id, j);
-            } catch (IOException | RuntimeException ex) { YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex); }
+    private boolean saveJourneyParts(String id, Journey journey, int count) {
+        try {
+            data.verifyInstance(id);
+        } catch (IOException | RuntimeException ex) {
+            YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex);
+            return false;
         }
+        boolean saved = true;
+        for (int part = 0; part < count; part++) saved &= saveJourneyPart(id, journey, part);
+        return saved;
+    }
+    private boolean persistJourney(String id, Journey journey) {
+        if (journey.dirty()) {
+            if (journey == activeJourney && dataError != null) return false;
+            if (!saveJourneyParts(id, journey, journey.saved.length)) return false;
+        }
+        if (journey != activeJourney) unsavedJourneys.remove(id, journey);
+        return true;
+    }
+    private void persistJourney() {
+        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) persistJourney(entry.getKey(), entry.getValue());
     }
     public void saveJourney() { persistJourney(); }
     public void shutdown() { persistJourney(); terrain.close(); settings.save(); }
