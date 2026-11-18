@@ -34,7 +34,7 @@ public final class WorldIdentity {
     private MapInstance selectedInstance;
     private String selectedBinding, selectedFingerprint;
     private int selectedGeneration;
-    private boolean declined;
+    private boolean declined, awaitingChoice;
     private ClientPacketListener cachedConnection;
     private String cachedBinding;
     private LocalWorldIdentity localIdentity;
@@ -53,7 +53,9 @@ public final class WorldIdentity {
         return localIdentity == null ? LocalWorldIdentity.PathChange.NONE : localIdentity.change();
     }
 
-    public Resolution resolve(Minecraft minecraft) {
+    public Resolution resolve(Minecraft minecraft) { return resolve(minecraft, false); }
+
+    public Resolution resolve(Minecraft minecraft, boolean requireChoice) {
         Objects.requireNonNull(minecraft);
         ClientLevel level = minecraft.level;
         if (level == null || minecraft.getConnection() == null) {
@@ -64,6 +66,7 @@ public final class WorldIdentity {
             ClientPacketListener connection = minecraft.getConnection();
             if (cachedConnection != connection) {
                 cachedConnection = null;
+                awaitingChoice = false;
                 localIdentity = null;
                 cachedIdentityError = null;
                 String nextBinding;
@@ -97,7 +100,6 @@ public final class WorldIdentity {
             }
             if (cachedIdentityError != null) throw cachedIdentityError;
             String b = localIdentity == null && serverIdentity != null ? "server-id:" + serverIdentity : cachedBinding;
-            boolean pathConflict = localIdentity != null && localIdentity.change() != LocalWorldIdentity.PathChange.NONE;
             SpawnAccess spawnAccess = (SpawnAccess) minecraft.getConnection();
             LevelData.RespawnData spawn = spawnAccess.yangworldmap$spawn();
             long seed = ((BiomeManagerAccessor) level.getBiomeManager()).yangworldmap$seed();
@@ -113,12 +115,16 @@ public final class WorldIdentity {
                 selectedGeneration = spawnAccess.yangworldmap$generation();
                 selectedProfile = null; selectedInstance = null; declined = false;
             }
+            if (requireChoice) {
+                awaitingChoice = true;
+                declined = false;
+            }
             if (declined) return new Resolution(selectedProfile, null, b, fp, false);
-            if (selectedInstance != null) return new Resolution(selectedProfile, selectedInstance, b, fp, false);
+            if (!awaitingChoice && selectedInstance != null) return new Resolution(selectedProfile, selectedInstance, b, fp, false);
             List<WorldProfile> profiles = b == null ? List.of() : store.profiles().stream().filter(p -> p.bindings.contains(b)).toList();
             WorldProfile profile = profiles.size() == 1 ? profiles.get(0) : null;
             boolean copied = localIdentity != null && localIdentity.change() == LocalWorldIdentity.PathChange.COPIED;
-            if (b == null || profiles.size() > 1 || copied) return new Resolution(profile, null, b, fp, true);
+            if (awaitingChoice || b == null || profiles.size() > 1 || copied) return new Resolution(profile, null, b, fp, true);
             Decision decision = decide(profile, localIdentity != null, dim, fp);
             switch (decision.outcome()) {
                 case WAIT -> { return new Resolution(profile, null, b, fp, false); }
@@ -186,27 +192,62 @@ public final class WorldIdentity {
         if (current.fingerprint() == null) throw new IllegalStateException("Server spawn is not available");
         try {
             if (!store.profiles().contains(profile) || !profile.instances.contains(instance)) throw new IllegalArgumentException("Unknown profile or instance");
-            String confirmedBinding = current.binding();
-            if (localIdentity != null && localIdentity.change() == LocalWorldIdentity.PathChange.COPIED) {
-                confirmedBinding = "singleplayer:" + localIdentity.newCopyId();
-            }
-            if (confirmedBinding != null) store.bind(profile, confirmedBinding);
-            store.addFingerprint(instance, dimension, current.fingerprint());
-            instance.lastUsedAt = System.currentTimeMillis();
-            store.saveProfiles();
-            if (localIdentity != null && localIdentity.change() != LocalWorldIdentity.PathChange.NONE) {
-                localIdentity.confirm(confirmedBinding.substring("singleplayer:".length()));
-                cachedBinding = confirmedBinding;
-                binding = selectedBinding = confirmedBinding;
-            }
-            selectedProfile = profile; selectedInstance = instance; declined = false;
+            String confirmedBinding = choiceBinding(current.binding());
+            saveChoice(profile, instance, confirmedBinding, current.fingerprint());
+            confirmChoice(profile, instance, confirmedBinding);
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
+
+    public Resolution createInstance(Minecraft minecraft, WorldProfile preferred, String name) throws IOException {
+        Resolution current = resolve(minecraft);
+        if (current.fingerprint() == null) throw new IllegalStateException("Server spawn is not available");
+        String confirmedBinding = choiceBinding(current.binding());
+        WorldProfile profile = preferred;
+        if (localPathChange() == LocalWorldIdentity.PathChange.COPIED) {
+            profile = store.profiles().stream().filter(p -> p.bindings.contains(confirmedBinding)).findFirst().orElse(null);
+        }
+        boolean newProfile = profile == null;
+        if (newProfile) profile = store.createProfile(profileName(minecraft), confirmedBinding);
+        String instanceName = name.isBlank() ? defaultInstanceName.apply(profile.instances.size() + 1) : name;
+        MapInstance instance = store.createInstance(profile, instanceName);
+        try {
+            saveChoice(profile, instance, confirmedBinding, current.fingerprint());
+        } catch (IOException | RuntimeException failure) {
+            profile.instances.remove(instance);
+            if (newProfile) store.profiles().remove(profile);
+            throw failure;
+        }
+        confirmChoice(profile, instance, confirmedBinding);
+        return new Resolution(profile, instance, confirmedBinding, current.fingerprint(), false, true);
+    }
+
+    private String choiceBinding(String currentBinding) {
+        return localPathChange() == LocalWorldIdentity.PathChange.COPIED ? "singleplayer:" + localIdentity.newCopyId() : currentBinding;
+    }
+
+    private void saveChoice(WorldProfile profile, MapInstance instance, String confirmedBinding, String fingerprint) throws IOException {
+        if (confirmedBinding != null) store.bind(profile, confirmedBinding);
+        store.addFingerprint(instance, dimension, fingerprint);
+        instance.lastUsedAt = System.currentTimeMillis();
+        store.saveProfiles();
+    }
+
+    private void confirmChoice(WorldProfile profile, MapInstance instance, String confirmedBinding) throws IOException {
+        if (localPathChange() != LocalWorldIdentity.PathChange.NONE) {
+            localIdentity.confirm(confirmedBinding.substring("singleplayer:".length()));
+            cachedBinding = confirmedBinding;
+            binding = selectedBinding = confirmedBinding;
+        }
+        selectedProfile = profile;
+        selectedInstance = instance;
+        awaitingChoice = declined = false;
+    }
+
     /** Suppress recording for this identity until the level or fingerprint changes. */
-    public void skip(Minecraft minecraft) { Resolution r = resolve(minecraft); selectedProfile = r.profile(); selectedInstance = null; declined = true; }
+    public void skip(WorldProfile profile) { selectedProfile = profile; selectedInstance = null; awaitingChoice = false; declined = true; }
     public void reset() {
         binding = fingerprint = dimension = serverIdentity = selectedBinding = selectedFingerprint = null;
-        selectedLevel = null; selectedProfile = null; selectedInstance = null; declined = false;
+        selectedLevel = null; selectedProfile = null; selectedInstance = null; awaitingChoice = declined = false;
         cachedConnection = null; cachedBinding = null; localIdentity = null; cachedIdentityError = null; pendingRealmId = null;
     }
 

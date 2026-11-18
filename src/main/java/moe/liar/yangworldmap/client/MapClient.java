@@ -279,14 +279,16 @@ public final class MapClient implements ClientBridge {
             return;
         }
         String newDimension = minecraft.level.dimension().identifier().toString();
-        boolean changed = lastLevel != minecraft.level || !newDimension.equals(dimension);
+        boolean dimensionChanged = !newDimension.equals(dimension);
+        boolean changed = lastLevel != minecraft.level || dimensionChanged;
         if (changed) {
+            boolean confirmDimension = lastLevel != null && dimensionChanged;
             lastLevel = minecraft.level; dimension = newDimension;
             if (portalDestination == null) activeRoute = null;
             radar.clear(); collaboration.clearTeam(); trackedPlayer = null; underground = false; caveTransitionTicks = 0;
             candidateUnderground = false; layer = 0; fixedLayer = false; configuredFollowLayer = null; track.disconnect(); navigation.clear(); skip = false;
-            resolveIdentity(true);
-        } else if (ticks % 20 == 0) resolveIdentity(false);
+            resolveIdentity(true, confirmDimension && enabled("profile.confirmDimensionChange"));
+        } else if (ticks % 20 == 0) resolveIdentity(false, false);
         if (instance != null && dataError == null && !terrainReady && ticks % 20 == 0) terrainReady = terrain.activateResult(instance.id, dimension).success();
         if (!terrainReady) terrain.setRecording(false);
         mode = settings.text("worldmap.mapType",instanceId(),dimension);
@@ -347,9 +349,9 @@ public final class MapClient implements ClientBridge {
         }
     }
     private boolean createdInstance;
-    private void resolveIdentity(boolean changed) {
+    private void resolveIdentity(boolean changed, boolean requireChoice) {
         try {
-            var resolved = identity.resolve(minecraft);
+            var resolved = identity.resolve(minecraft, requireChoice);
             String fingerprint = resolved.fingerprint();
             boolean fingerprintChanged = !Objects.equals(connectionFingerprint, fingerprint);
             boolean confirmationLost = instance != null && resolved.needsChoice();
@@ -357,7 +359,7 @@ public final class MapClient implements ClientBridge {
             if (skip && !changed && !fingerprintChanged && !resolved.needsChoice()) return;
             if (!changed && !fingerprintChanged && !confirmationLost && !instanceChanged && dataError == null) return;
             connectionFingerprint = fingerprint;
-            if (resolved.needsChoice() || (resolved.instance() != null && changed && enabled("profile.confirmDimensionChange"))) {
+            if (resolved.needsChoice()) {
                 persistJourney(); resetInstance(); profile = resolved.profile(); dataError = null;
                 if (!skip) MapUi.openProfiles();
             } else if (resolved.instance() != null) { createdInstance = resolved.created(); activate(resolved.profile(), resolved.instance()); }
@@ -376,9 +378,9 @@ public final class MapClient implements ClientBridge {
     public void createInstance(String name) {
         try {
             if (identity.fingerprint() == null) throw new IllegalStateException(Component.translatable("yangworldmap.client.wait_for_spawn").getString());
-            if (profile == null) profile = data.createProfile(minecraft.getCurrentServer() == null ? Component.translatable("yangworldmap.client.local_world").getString() : minecraft.getCurrentServer().name, identity.binding());
-            MapInstance created = data.createInstance(profile, name.isBlank() ? Component.translatable("yangworldmap.client.default_map", profile.instances.size() + 1).getString() : name);
-            identity.choose(profile, created, minecraft); skip = false; activate(profile, created);
+            var created = identity.createInstance(minecraft, profile, name);
+            skip = false;
+            activate(created.profile(), created.instance());
         } catch (IOException | RuntimeException ex) { failReadOnly("yangworldmap.client.instance_create_failed", ex); }
     }
     /** Map data could not be read or chosen: stop recording and make every editor read-only until resolved. */
@@ -414,7 +416,7 @@ public final class MapClient implements ClientBridge {
             throw ex;
         }
     }
-    public void skipRecording() { identity.skip(minecraft); skip = true; terrain.setRecording(false); radar.clear(); setTrackedPlayer(null); track.disconnect(); }
+    public void skipRecording() { identity.skip(profile); skip = true; terrain.setRecording(false); radar.clear(); setTrackedPlayer(null); track.disconnect(); }
     private void resetInstance() {
         if (instance != null) MapChat.clearPreviews();
         if (instance != null && activeJourney != null && !activeJourney.dirty())
@@ -749,7 +751,7 @@ public final class MapClient implements ClientBridge {
                     if (identityChanged) { serverIdentity = nextIdentity; identity.setServerIdentity(nextIdentity); }
                     List<String> permissions = new ArrayList<>(); object.getAsJsonArray("permissions").forEach(v -> permissions.add(v.getAsString()));
                     settings.setPolicyContext(object.get("player").getAsString(), permissions, object.get("operatorLevel").getAsInt());
-                    if (identityChanged) { connectionFingerprint = ""; resolveIdentity(false); }
+                    if (identityChanged) { connectionFingerprint = ""; resolveIdentity(false, false); }
                 }
                 case "policy_error" -> notify("yangworldmap.client.policy_error",GSON.fromJson(json,String.class),"error");
                 default -> { if (!collaboration.receive(kind, json, settings)) YangWorldMap.LOGGER.debug("Unknown collaboration message {}",kind); }
