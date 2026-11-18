@@ -16,6 +16,45 @@ final class TerrainVerification {
     private static Object construct(Class<?> type,Object... args)throws Exception{var types=Arrays.stream(type.getRecordComponents()).map(java.lang.reflect.RecordComponent::getType).toArray(Class<?>[]::new);var c=type.getDeclaredConstructor(types);c.setAccessible(true);return c.newInstance(args);}
     private static boolean result(Object result,String name)throws Exception{return (boolean)method(result.getClass(),name).invoke(result);}
     @SuppressWarnings("unchecked")
+    private static void tileCoverage(Path root)throws Exception {
+        TerrainEngine engine=new TerrainEngine(root);
+        Map<Object,Object> textures=(Map<Object,Object>)field(engine,"textures");
+        try {
+            var instance=TerrainEngine.class.getDeclaredField("instance");instance.setAccessible(true);instance.set(engine,"coverage");
+            Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
+            Class<?> entryType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TextureEntry");
+            var constructor=entryType.getDeclaredConstructors()[0];constructor.setAccessible(true);
+            var view=new TerrainEngine.ViewRequest("standard","color",false,false,false);
+            Object parent=construct(keyType,"test:coverage",-1,2,0,0,view);
+            Object exact=construct(keyType,"test:coverage",-1,1,1,0,view);
+            Object empty=construct(keyType,"test:coverage",-1,1,0,1,view);
+            Object missing=construct(keyType,"test:coverage",-1,1,0,0,view);
+            Object missingSibling=construct(keyType,"test:coverage",-1,1,1,1,view);
+            Object fine=construct(keyType,"test:coverage",-1,0,0,0,view);
+            Object fineEmpty=construct(keyType,"test:coverage",-1,0,1,0,view);
+            var parentId=net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap","test_parent");
+            var exactId=net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap","test_exact");
+            var fineId=net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap","test_fine");
+            textures.put(parent,constructor.newInstance(parentId,0L,1L,null,new Object()));
+            textures.put(exact,constructor.newInstance(exactId,0L,1L,null,new Object()));
+            textures.put(fine,constructor.newInstance(fineId,0L,1L,null,new Object()));
+            var stamp=method(TerrainEngine.class,"tileStamp",keyType);
+            Map<Object,Long> empties=(Map<Object,Long>)field(engine,"emptyTiles");
+            empties.put(empty,(long)stamp.invoke(engine,empty));
+            empties.put(fineEmpty,(long)stamp.invoke(engine,fineEmpty));
+            Map<Object,Long> retry=(Map<Object,Long>)field(engine,"tileRetryAt");
+            retry.put(missing,System.nanoTime()+10_000_000_000L);retry.put(missingSibling,System.nanoTime()+10_000_000_000L);
+            var tiles=engine.tiles("test:coverage",0,0,2048,2048,0.5,-1,view);
+            check(tiles.stream().anyMatch(t->t.texture().equals(fineId)&&t.x()==0&&t.z()==0&&t.size()==512),"Fine tile takes priority over cached parent");
+            check(tiles.stream().anyMatch(t->t.texture().equals(exactId)&&t.x()==1024&&t.z()==0&&t.size()==1024),"Exact sibling remains visible");
+            check(tiles.stream().noneMatch(t->t.x()<1024&&t.z()>=1024),"Parent cannot cover known empty sibling");
+            check(tiles.stream().noneMatch(t->t.x()==512&&t.z()==0),"Parent cannot cover known empty fine tile");
+            check(tiles.stream().anyMatch(t->t.texture().equals(parentId)&&t.x()==1024&&t.z()==1024&&t.size()==1024&&t.sourceX()==0&&t.sourceZ()==0&&t.sourceSize()==2048),"Missing sibling uses a correctly cropped parent");
+            check(tiles.stream().anyMatch(t->t.texture().equals(parentId)&&t.x()==0&&t.z()==512&&t.size()==512),"Parent fills only the remaining fine area");
+            check(tiles.stream().noneMatch(t->t.texture().equals(parentId)&&t.x()<2048&&t.x()+t.size()>1024&&t.z()<1024),"Parent does not overlap exact sibling");
+        } finally {textures.clear();engine.close();}
+    }
+    @SuppressWarnings("unchecked")
     private static void recoveryBoundaries(Path root,Path fixture)throws Exception {
         String instance="recovery-instance", dim="test:recovery";
         Path dir=root.resolve("terrain").resolve(hash(instance)).resolve(hash(dim)).resolve("surface");
@@ -255,6 +294,8 @@ final class TerrainVerification {
         }finally{faults.close();}
     }
     static void run()throws Exception{
+        Path coverageRoot=Files.createTempDirectory("ywm-coverage-");
+        try {tileCoverage(coverageRoot);} finally {Files.deleteIfExists(coverageRoot);}
         var await=method(TerrainEngine.class,"awaitBackfill",java.util.concurrent.Future.class);
         RuntimeException cause=new IllegalStateException("injected worker failure",new IOException("root cause"));
         var failed=new java.util.concurrent.CompletableFuture<Object>();failed.completeExceptionally(cause);

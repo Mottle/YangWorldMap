@@ -1102,21 +1102,19 @@ public final class TerrainEngine implements AutoCloseable {
         int size = TILE << lod;
         int x0 = (int)Math.floor(minX / size), x1 = (int)Math.floor(Math.nextDown(maxX) / size), z0 = (int)Math.floor(minZ / size), z1 = (int)Math.floor(Math.nextDown(maxZ) / size);
         if (x1 < x0 || z1 < z0 || (long)(x1 - x0 + 1) * (z1 - z0 + 1) > 1024) return List.of();
-        List<MapTile> result = new ArrayList<>(), fallback = new ArrayList<>(); Set<TileKey> addedFallback = new HashSet<>(); List<TileRequest> wanted = new ArrayList<>();
+        List<MapTile> result = new ArrayList<>(), fallback = new ArrayList<>(); Set<TileKey> missingCoverage = new HashSet<>(); List<TileRequest> wanted = new ArrayList<>();
         for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
             TileKey key = new TileKey(dimension,layer,lod,x,z,request); TextureEntry entry = textures.get(key);
-            long rev; synchronized (lock) { rev = tileStamp(key); }
-            if (entry != null) result.add(new MapTile(entry.id, x * size, z * size, size, entry.uploadedContentRevision, entry.change));
-            else for (int coarse = lod + 1; coarse <= 6; coarse++) {
-                int factor = 1 << (coarse - lod); TileKey parent = new TileKey(dimension, layer, coarse, Math.floorDiv(x, factor), Math.floorDiv(z, factor), request);
-                TextureEntry previous = textures.get(parent);
-                if (previous != null) { if (addedFallback.add(parent)) { int worldSize = TILE << coarse; fallback.add(new MapTile(previous.id, parent.x * worldSize, parent.z * worldSize, worldSize, previous.uploadedContentRevision, previous.change)); } break; }
-            }
-            boolean knownEmpty; synchronized (lock) { knownEmpty = Objects.equals(emptyTiles.get(key), rev); }
+            long rev; boolean knownEmpty;
+            synchronized (lock) { rev = tileStamp(key); knownEmpty = Objects.equals(emptyTiles.get(key), rev); }
+            if (knownEmpty) continue;
+            if (entry != null) result.add(mapTile(key, entry));
+            else missingCoverage.add(key);
             // A shown tile refreshes at most every 0.25 s << lod; distant tiles cover up to 4096 regions.
             boolean stale = entry == null || entry.revision < rev && System.nanoTime() - entry.builtAt >= (250_000_000L << lod);
-            if (stale && !knownEmpty) wanted.add(new TileRequest(key, rev, missing(entry)));
+            if (stale) wanted.add(new TileRequest(key, rev, missing(entry)));
         }
+        if (!missingCoverage.isEmpty()) addFallbacks(missingCoverage, fallback);
         // Missing tiles before stale ones, each nearest the player first (the view centre when the player is off-screen).
         double fx = focusX, fz = focusZ;
         if (!Double.isFinite(fx) || fx < minX || fx > maxX || fz < minZ || fz > maxZ) { fx = (minX + maxX) / 2; fz = (minZ + maxZ) / 2; }
@@ -1126,7 +1124,59 @@ public final class TerrainEngine implements AutoCloseable {
         lastTileQuery = new TileQuery(lod, (x1 - x0 + 1) * (z1 - z0 + 1), result.size(), fallback.size());
         fallback.addAll(result); return List.copyOf(fallback);
     }
-    /** Last visible-tile query: requested LOD, visible tile count, exact hits, coarser fallbacks drawn. */
+
+    private void addFallbacks(Set<TileKey> missingCoverage, List<MapTile> fallback) {
+        int lod = missingCoverage.iterator().next().lod;
+        Set<TileKey> subdivide = new HashSet<>(), empty = new HashSet<>();
+        synchronized (lock) {
+            for (var e : emptyTiles.entrySet()) {
+                TileKey key = e.getKey();
+                if (key.lod < lod && missingCoverage.contains(ancestor(key, lod)) && Objects.equals(e.getValue(), tileStamp(key))) empty.add(key);
+            }
+        }
+        for (TileKey key : textures.keySet()) markFallbackAncestors(key, lod, missingCoverage, subdivide);
+        for (TileKey key : empty) markFallbackAncestors(key, lod, missingCoverage, subdivide);
+        for (TileKey key : missingCoverage) {
+            TileKey source = null;
+            for (int level = lod + 1; level <= 6; level++) {
+                TileKey parent = ancestor(key, level);
+                synchronized (lock) { if (Objects.equals(emptyTiles.get(parent), tileStamp(parent))) break; }
+                if (textures.containsKey(parent)) { source = parent; break; }
+            }
+            collectFallback(key, source, subdivide, empty, fallback);
+        }
+    }
+
+    private static void markFallbackAncestors(TileKey key, int lod, Set<TileKey> missing, Set<TileKey> subdivide) {
+        if (key.lod >= lod || !missing.contains(ancestor(key, lod))) return;
+        for (int level = key.lod + 1; level <= lod; level++) subdivide.add(ancestor(key, level));
+    }
+
+    private void collectFallback(TileKey area, TileKey source, Set<TileKey> subdivide, Set<TileKey> empty, List<MapTile> result) {
+        if (empty.contains(area)) return;
+        if (textures.containsKey(area)) source = area;
+        if (subdivide.contains(area)) {
+            int level = area.lod - 1;
+            for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++)
+                collectFallback(new TileKey(area.dimension, area.layer, level, area.x * 2 + dx, area.z * 2 + dz, area.request), source, subdivide, empty, result);
+        } else if (source != null) {
+            TextureEntry entry = textures.get(source);
+            int size = TILE << area.lod, sourceSize = TILE << source.lod;
+            result.add(new MapTile(entry.id, area.x * size, area.z * size, size, entry.uploadedContentRevision, entry.change,
+                    source.x * sourceSize, source.z * sourceSize, sourceSize));
+        }
+    }
+
+    private static TileKey ancestor(TileKey key, int lod) {
+        int factor = 1 << (lod - key.lod);
+        return new TileKey(key.dimension, key.layer, lod, Math.floorDiv(key.x, factor), Math.floorDiv(key.z, factor), key.request);
+    }
+
+    private static MapTile mapTile(TileKey key, TextureEntry entry) {
+        int size = TILE << key.lod;
+        return new MapTile(entry.id, key.x * size, key.z * size, size, entry.uploadedContentRevision, entry.change);
+    }
+    /** Last visible-tile query: requested LOD, visible tile count, exact hits, cached fallbacks drawn. */
     public record TileQuery(int lod, int visible, int hits, int fallbacks) { }
     /** Cumulative tile work since startup; diagnostics only. */
     public record TileStats(long requested, long built, long createdTextures, long updatedTextures, long released, int textures, int pins, long regionTouches, long colorInvalidations, TileQuery last) { }

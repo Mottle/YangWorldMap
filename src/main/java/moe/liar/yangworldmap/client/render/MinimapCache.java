@@ -111,8 +111,8 @@ final class MinimapCache implements AutoCloseable {
                     for(int i=sources.size()-1;i>=0;i--) {
                         Source src=sources.get(i); MapTile tile=src.tile;
                         if(worldX>=tile.x() && worldX<(double)tile.x()+tile.size() && worldZ>=tile.z() && worldZ<(double)tile.z()+tile.size()) {
-                            int sx=(int)((worldX-tile.x())*src.image.getWidth()/tile.size());
-                            int sz=(int)((worldZ-tile.z())*src.image.getHeight()/tile.size());
+                            int sx=(int)((worldX-tile.sourceX())*src.image.getWidth()/tile.sourceSize());
+                            int sz=(int)((worldZ-tile.sourceZ())*src.image.getHeight()/tile.sourceSize());
                             argb=src.image.getPixel(sx,sz); break;
                         }
                     }
@@ -149,8 +149,8 @@ final class MinimapCache implements AutoCloseable {
         return remaining;
     }
 
-    private record TileKey(Identifier texture,int x,int z,int size) { }
-    private static TileKey key(MapTile tile) { return new TileKey(tile.texture(),tile.x(),tile.z(),tile.size()); }
+    private record TileKey(Identifier texture,int x,int z,int size,int sourceX,int sourceZ,int sourceSize) { }
+    private static TileKey key(MapTile tile) { return new TileKey(tile.texture(),tile.x(),tile.z(),tile.size(),tile.sourceX(),tile.sourceZ(),tile.sourceSize()); }
 
     /** Plan against uploaded revisions only; missing intermediate diffs fall back to the whole tile. */
     void planTiles(List<MapTile> tiles) {
@@ -176,10 +176,10 @@ final class MinimapCache implements AutoCloseable {
         if(c==null || c.baseRevision()!=before.revision() || c.pixelWidth()<=0 || c.pixelHeight()<=0
                 || c.minX()<0 || c.minZ()<0 || c.maxX()>c.pixelWidth() || c.maxZ()>c.pixelHeight()
                 || c.minX()>=c.maxX() || c.minZ()>=c.maxZ()) { markTile(tile); return; }
-        long x0=(long)tile.x()+ceilDiv((long)c.minX()*tile.size(),c.pixelWidth());
-        long z0=(long)tile.z()+ceilDiv((long)c.minZ()*tile.size(),c.pixelHeight());
-        long x1=(long)tile.x()+ceilDiv((long)c.maxX()*tile.size(),c.pixelWidth());
-        long z1=(long)tile.z()+ceilDiv((long)c.maxZ()*tile.size(),c.pixelHeight());
+        long x0=Math.max(tile.x(),(long)tile.sourceX()+ceilDiv((long)c.minX()*tile.sourceSize(),c.pixelWidth()));
+        long z0=Math.max(tile.z(),(long)tile.sourceZ()+ceilDiv((long)c.minZ()*tile.sourceSize(),c.pixelHeight()));
+        long x1=Math.min((long)tile.x()+tile.size(),(long)tile.sourceX()+ceilDiv((long)c.maxX()*tile.sourceSize(),c.pixelWidth()));
+        long z1=Math.min((long)tile.z()+tile.size(),(long)tile.sourceZ()+ceilDiv((long)c.maxZ()*tile.sourceSize(),c.pixelHeight()));
         markWorldRect(x0,z0,x1,z1);
     }
     private static long ceilDiv(long value,long divisor) { return -Math.floorDiv(-value,divisor); }

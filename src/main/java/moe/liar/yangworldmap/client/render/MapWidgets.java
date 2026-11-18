@@ -160,11 +160,12 @@ public final class MapWidgets {
     }
     private static void drawTiles(UiRenderContext r, PixelRect b, List<MapTile> tiles, double x, double z, double zoom) {
         for (MapTile t : tiles) {
-            double px=cx(b)+(t.x()-x)*zoom, py=cy(b)+(t.z()-z)*zoom, size=t.size()*zoom;
-            int ix=floor(px), iy=floor(py), w=Math.max(1,ir(px+size)-ix), h=Math.max(1,ir(py+size)-iy);
-            r.pushTransform(1,1,0,0,(float)(px-ix),(float)(py-iy));
-            r.texture(t.texture(),new PixelRect(ix,iy,w,h),0,0,1,1);
-            r.popTransform();
+            int left=ir(cx(b)+(t.x()-x)*zoom), top=ir(cy(b)+(t.z()-z)*zoom);
+            int right=ir(cx(b)+(t.x()+(double)t.size()-x)*zoom);
+            int bottom=ir(cy(b)+(t.z()+(double)t.size()-z)*zoom);
+            float u0=(float)((t.x()-(double)t.sourceX())/t.sourceSize()), v0=(float)((t.z()-(double)t.sourceZ())/t.sourceSize());
+            float u1=(float)((t.x()+(double)t.size()-t.sourceX())/t.sourceSize()), v1=(float)((t.z()+(double)t.size()-t.sourceZ())/t.sourceSize());
+            r.texture(t.texture(),new PixelRect(left,top,right-left,bottom-top),u0,v0,u1,v1);
         }
     }
     private static void grid(UiRenderContext r, PixelRect b, MapViewState s, int spacing, int color) {
