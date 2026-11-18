@@ -85,7 +85,10 @@ final class ProfilesUi {
                 var c=MapClient.get(); var p=all().stream().filter(x->x.id.equals(profile)).findFirst().orElse(null);
                 if(p==null){usage="";return;} long terrainBytes=0,waypoints=0,backups=0;
                 for(var i:p.instances) {
-                    for(Path f:files(c.root().resolve("terrain").resolve(hash(i.id)))) terrainBytes+=Files.size(f);
+                    String owner=hash(i.id);
+                    for(Path f:files(c.root().resolve("terrain").resolve(owner))) terrainBytes+=Files.size(f);
+                    for(Path f:files(c.root().resolve("render-tiles").resolve(owner)))
+                        if(f.getFileName().toString().endsWith(".tile")) terrainBytes+=Files.size(f);
                     for(Path f:files(c.root().resolve("instances").resolve(i.id))) { String n=f.getFileName().toString(); if(n.endsWith(".bak")) backups+=Files.size(f); else if(n.equals("waypoints.json")) waypoints+=Files.size(f); }
                 }
                 for(Path f:files(c.root().resolve("backups"))) if(f.getFileName().toString().endsWith(".zip")) {
@@ -137,7 +140,7 @@ final class ProfilesUi {
             .action("backfill",a->{if(!live)return;try{var c=MapClient.get();var i=s.selectedInstance();if(c.instance()!=i || !c.active())throw new IllegalStateException(text("backfill_active_instance","Choose the current active instance for backfill"));c.terrain().startBackfill().whenComplete((ignored,error)->Minecraft.getInstance().execute(()->{if(error!=null)s.status=String.valueOf(error.getMessage());}));}catch(Exception e){s.error(e);}})
             .action("cancelBackfill",a->{if(live)MapClient.get().terrain().cancelBackfill();})
             .action("clearCache",a->{if(!live)return;try{var i=s.selectedInstance();if(!s.confirmation.equals("cache")||!s.snapshot.equals(i.id)){s.confirmation="cache";s.snapshot=i.id;s.status=text("clear_cache_confirm","Press Clear cache again to confirm. Waypoints and personal data are kept.")+"\n"+i.name;return;}flush(MapClient.get());MapClient.get().terrain().clearCache(i.id);s.reset();s.refresh();s.status=MapClient.get().terrain().status();}catch(Exception e){s.error(e);}})
-            .action("deleteProfile",a->{if(!live)return;try{var c=MapClient.get();var p=s.selected();String detail=s.details(p,true);String token=p.id+"|"+detail;if(!s.confirmation.equals("delete")||!s.snapshot.equals(token)){s.confirmation="delete";s.snapshot=token;s.status=text("delete_profile_confirm","All listed profile data will be deleted after a backup. Press Delete again to confirm.")+"\n"+detail;return;}flush(c);if(c.profile()==p)c.skipRecording();c.data().deleteProfile(p,backup(c,"delete",p.id));s.reset();s.profile="";s.instance="";s.syncNames();s.refresh();s.status=t("saved").getString();}catch(Exception e){s.error(e);}})
+            .action("deleteProfile",a->{if(!live)return;try{var c=MapClient.get();var p=s.selected();String detail=s.details(p,true);String token=p.id+"|"+detail;if(!s.confirmation.equals("delete")||!s.snapshot.equals(token)){s.confirmation="delete";s.snapshot=token;s.status=text("delete_profile_confirm","All listed profile data will be deleted after a backup. Press Delete again to confirm.")+"\n"+detail;return;}c.deleteProfile(p,backup(c,"delete",p.id));s.reset();s.profile="";s.instance="";s.syncNames();s.refresh();s.status=t("saved").getString();}catch(Exception e){s.error(e);}})
             .action("refreshUsage",a->{if(live)try{s.refresh();}catch(Exception e){s.error(e);}}).build();
     }
 }

@@ -417,6 +417,30 @@ public final class MapClient implements ClientBridge {
         }
     }
     public void skipRecording() { identity.skip(profile); skip = true; terrain.setRecording(false); radar.clear(); setTrackedPlayer(null); track.disconnect(); }
+    public void deleteProfile(WorldProfile target, Path backup) throws IOException {
+        for (MapInstance member : target.instances) {
+            Journey journey = unsavedJourneys.get(member.id);
+            if (journey != null && !persistJourney(member.id, journey)) {
+                throw new IOException(Component.translatable("yangworldmap.ui.save_failed_retry").getString());
+            }
+        }
+        boolean activeProfile = profile == target;
+        MapInstance previous = activeProfile ? instance : null;
+        try {
+            var saved = previous == null ? terrain.flushResult() : terrain.activateResult(null, dimension);
+            if (!saved.success()) throw new IOException(saved.error());
+            data.deleteProfile(target, backup);
+        } catch (IOException | RuntimeException failure) {
+            if (previous != null) terrainReady = terrain.activateResult(previous.id, dimension).success();
+            throw failure;
+        }
+        for (MapInstance deleted : target.instances) unsavedJourneys.remove(deleted.id);
+        if (activeProfile) {
+            profile = null;
+            skipRecording();
+            resetInstance();
+        }
+    }
     private void resetInstance() {
         if (instance != null) MapChat.clearPreviews();
         if (instance != null && activeJourney != null && !activeJourney.dirty())

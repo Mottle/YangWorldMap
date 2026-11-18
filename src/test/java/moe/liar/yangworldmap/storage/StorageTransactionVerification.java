@@ -5,10 +5,14 @@ import moe.liar.yangworldmap.core.MapInstance;
 import moe.liar.yangworldmap.core.WorldProfile;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.zip.ZipFile;
 
 /** Regression checks for commit boundaries and recovery after filesystem failures. */
 final class StorageTransactionVerification {
@@ -61,6 +65,33 @@ final class StorageTransactionVerification {
         deleting.deleteProfile(doomed, root.resolve("delete.zip"));
         check(deleting.profiles().isEmpty() && new WorldDataStore(deleteRoot).profiles().isEmpty(), "delete stays committed after stamp and cleanup failures");
         check(!Files.exists(deleteRoot.resolve("instances").resolve(deletedInstance.id)), "deleted data stays staged");
+
+        Path cacheDeleteRoot = root.resolve("delete-render-cache");
+        WorldDataStore cacheDeleting = new WorldDataStore(cacheDeleteRoot);
+        WorldProfile cachedProfile = cacheDeleting.createProfile("cached", null);
+        MapInstance cachedInstance = cacheDeleting.createInstance(cachedProfile, "instance");
+        cacheDeleting.saveWaypoints(cachedInstance.id, List.of(new moe.liar.yangworldmap.core.Waypoint()));
+        cacheDeleting.saveProfiles();
+        String instanceHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cachedInstance.id.getBytes(StandardCharsets.UTF_8)));
+        Path cache = cacheDeleteRoot.resolve("render-tiles").resolve(instanceHash);
+        Files.createDirectories(cache);
+        Path marker = cache.resolve("tile");
+        Files.writeString(marker, "cached tile");
+        Path ordinaryExport = cache.resolve("nested/export.zip");
+        cacheDeleting.exportProfile(cachedProfile, ordinaryExport);
+        check(Files.isRegularFile(ordinaryExport), "ordinary export may be placed in render cache");
+        Path unsafeBackup = cache.resolve("nested/delete.zip");
+        try { cacheDeleting.deleteProfile(cachedProfile, unsafeBackup); throw new AssertionError("delete inside render cache should fail"); }
+        catch (IOException expected) { }
+        check(!Files.exists(unsafeBackup) && Files.readString(marker).equals("cached tile"), "rejected delete preserves cache and creates no backup");
+        check(cacheDeleting.profiles().contains(cachedProfile) && new WorldDataStore(cacheDeleteRoot).profiles().size() == 1, "rejected delete preserves profile metadata");
+        check(cacheDeleting.loadWaypoints(cachedInstance.id).size() == 1 && Files.isRegularFile(ordinaryExport), "rejected delete preserves instance data and existing export");
+        Path safeBackup = root.resolve("delete-render-cache.zip");
+        cacheDeleting.deleteProfile(cachedProfile, safeBackup);
+        try (ZipFile zip = new ZipFile(safeBackup.toFile())) {
+            check(zip.getEntry("profiles.json") != null && zip.getEntry("instances/" + cachedInstance.id + "/waypoints.json") != null, "safe delete retains complete backup");
+        }
+        check(!Files.exists(cache) && new WorldDataStore(cacheDeleteRoot).profiles().isEmpty(), "safe delete removes cache and profile");
 
         Path rollbackRoot = root.resolve("rollback");
         boolean[] inject = {false};

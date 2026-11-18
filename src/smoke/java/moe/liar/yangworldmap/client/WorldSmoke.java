@@ -464,7 +464,24 @@ public final class WorldSmoke {
                     results.add("profiles window keeps content out of the scrollbar gutter: viewport=" + viewport + " edge=" + gutter + " inside=" + content);
                     capture(mc, "profiles.png", "done");
                 }
-                case "done" -> finish(null);
+                case "done" -> {
+                    var map = MapClient.get();
+                    var instance = map.instance();
+                    map.skipRecording();
+                    String paused = Component.translatable("yangworldmap.client.recording_paused").getString();
+                    Path existing = Files.createTempFile(map.root(), "existing-backup-", ".zip");
+                    try {
+                        map.deleteProfile(map.profile(), existing);
+                        throw new IllegalStateException("Expected backup failure");
+                    } catch (FileAlreadyExistsException expected) {
+                        if (!map.active() || map.instance() != instance || !paused.equals(map.recordingStatus()))
+                            throw new IllegalStateException("Backup failure changed the selected map or resumed recording");
+                    } finally {
+                        Files.deleteIfExists(existing);
+                    }
+                    results.add("profile backup failure preserved the active map and its recording pause");
+                    finish(null);
+                }
                 default -> throw new IllegalStateException("Unknown stage " + stage);
             }
         } catch (Exception ex) { fail(ex); }

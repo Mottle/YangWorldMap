@@ -256,11 +256,11 @@ public class WorldDataStore {
     /** Explicit UI confirmation is required by the caller; a complete archive is created first. */
     public synchronized void deleteProfile(WorldProfile profile, Path backupZip) throws IOException {
         if (!profiles().contains(profile)) throw new IOException("Unknown profile");
-        exportProfile(profile,backupZip);
+        exportProfiles(List.of(profile),backupZip,true);
         Path staging=Files.createTempDirectory(root,".deleted-profile-");
         Map<Path,Path> moved=new LinkedHashMap<>(); int index=profiles.indexOf(profile);
         try {
-            for (MapInstance instance:profile.instances) for (Path original:List.of(instanceDir(instance.id),root.resolve("terrain").resolve(hash(instance.id)))) {
+            for (MapInstance instance:profile.instances) for (Path original:instanceTrees(instance.id, true)) {
                 if (!Files.exists(original)) continue;
                 Path target=staging.resolve(UUID.randomUUID().toString()); Files.move(original,target,ATOMIC_MOVE); moved.put(original,target);
             }
@@ -280,6 +280,12 @@ public class WorldDataStore {
         }
         try { failureHook.check("delete-cleanup", staging); deleteTree(staging); }
         catch (IOException | RuntimeException cleanup) { LOG.log(System.Logger.Level.WARNING, "Could not remove deleted profile staging directory " + staging, cleanup); }
+    }
+    private List<Path> instanceTrees(String instance, boolean includeRenderTiles) {
+        Path personal = instanceDir(instance);
+        String owner = hash(instance);
+        Path terrain = root.resolve("terrain").resolve(owner);
+        return includeRenderTiles ? List.of(personal, terrain, root.resolve("render-tiles").resolve(owner)) : List.of(personal, terrain);
     }
     private static String hash(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
@@ -330,13 +336,16 @@ public class WorldDataStore {
         }
     }
     private void exportProfiles(List<WorldProfile> selected, Path destination) throws IOException {
+        exportProfiles(selected, destination, false);
+    }
+    private void exportProfiles(List<WorldProfile> selected, Path destination, boolean deleting) throws IOException {
         if (Files.exists(destination)) throw new FileAlreadyExistsException(destination.toString());
         if (Files.isSymbolicLink(root.resolve("instances")) || Files.isSymbolicLink(root.resolve("terrain"))) throw new IOException("Unsafe archive source directory");
         Path parent = destination.toAbsolutePath().normalize().getParent(); Files.createDirectories(parent); Path realParent = parent.toRealPath();
         Set<String> seen = new HashSet<>();
         for (WorldProfile p : selected) for (MapInstance i : p.instances) {
             String iid = id(i.id); if (!seen.add(iid)) throw new IOException("Duplicate instance ID");
-            for (Path dir : List.of(instanceDir(iid), root.resolve("terrain").resolve(hash(iid)))) {
+            for (Path dir : instanceTrees(iid, deleting)) {
                 if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && realParent.startsWith(dir.toRealPath())) throw new IOException("Export destination is inside exported data: " + destination);
             }
         }
