@@ -61,8 +61,15 @@ final class SettingsUi {
             String label(String key){String fallback=key.substring(key.indexOf('.')+1).replace('.', ' ').replaceAll("([a-z])([A-Z])","$1 $2");return Component.translatableWithFallback("yangworldmap.setting."+key,fallback).getString();}
             Map<String,Object> values(){Map<String,Object> values=new LinkedHashMap<>();names.clear();for(var d:registry().values())if(matches(d)){
                 String name=label(d.key());if(names.containsKey(name))name=name+" ("+d.key()+")";names.put(name,d.key());
-                Object value=staged.containsKey(d.key())?staged.get(d.key()):live?client().settings().effective(d.key(),client().instanceId(),client().dimension()).requested():d.defaultValue();values.put(name,value);
+                Object value=staged.containsKey(d.key())?staged.get(d.key()):live?client().settings().effective(d.key(),world?client().instanceId():null,client().dimension()).requested():d.defaultValue();values.put(name,value);
             }return values;}
+            String categoryLabel(){return Component.translatableWithFallback("yangworldmap.category."+category,category).getString();}
+            String displayInfo(){
+                String status=Objects.toString(info,"");
+                if(query.isBlank())return status;
+                String resetScope=t("reset_page").getString()+" · "+categoryLabel();
+                return status.isBlank()?resetScope:resetScope+" · "+status;
+            }
             boolean matches(SettingDefinition d){return(category.isEmpty()||!query.isBlank()||category.equals(d.category()))&&(query.isBlank()||(label(d.key())+" "+d.key()).toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT)));}
             @Override public List<PropertySpec> properties(String target){if(!TARGET.equals(target))return null;values();List<PropertySpec> specs=new ArrayList<>();for(var entry:names.entrySet()){
                 var d=registry().get(entry.getValue());var e=live?client().settings().effective(d.key(),client().instanceId(),client().dimension()):null;
@@ -79,7 +86,7 @@ final class SettingsUi {
             @Override public boolean writable(String target,String property){String key=names.get(property);return !live||key!=null&&!client().settings().effective(key,client().instanceId(),client().dimension()).locked();}
             /** Edits take effect immediately, like vanilla options; there is no separate apply step. */
             void write(Map value){boolean changed=false;for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))&&!Objects.equals(current(key),e.getValue())){staged.put(key,e.getValue());changed=true;}}if(changed&&live)apply();}
-            Object current(String key){return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,client().instanceId(),client().dimension()).requested():registry().get(key).defaultValue();}
+            Object current(String key){return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,world?client().instanceId():null,client().dimension()).requested():registry().get(key).defaultValue();}
             void apply(){var c=client();if(c==null)return;Map<String,Object> before=new LinkedHashMap<>();try{for(var entry:staged.entrySet()){
                 if(c.settings().effective(entry.getKey(),c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(entry.getKey()));
                 if(world&&c.instanceId()==null)throw new IllegalStateException("Select a world first");
@@ -87,10 +94,10 @@ final class SettingsUi {
                 if(world)c.settings().setWorld(c.instanceId(),entry.getKey(),entry.getValue());else c.settings().setGlobal(entry.getKey(),entry.getValue());
             }c.settings().save();staged.clear();info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){for(var e:before.entrySet())restore(c,e.getKey(),e.getValue());info=ex.getMessage();}}
             void restore(MapClient c,String key,Object value){if(value==null){if(world)c.settings().resetWorld(c.instanceId(),key);else c.settings().resetGlobal(key);}else if(world)c.settings().setWorld(c.instanceId(),key,value);else c.settings().setGlobal(key,value);}
-            void resetSelected(){var c=client();if(c==null||!registry().containsKey(selectedKey))return;try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());c.settings().saveEdit(world?c.instanceId():null,c.dimension(),selectedKey,null,true);staged.remove(selectedKey);info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
-            void reset(){var c=client();if(c==null)return;Map<String,Object> before=new LinkedHashMap<>();try{for(var d:registry().values())if(matches(d)&&!c.settings().effective(d.key(),c.instanceId(),c.dimension()).locked()){
+            void resetSelected(){var c=client();if(c==null||!registry().containsKey(selectedKey))return;try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());if(c.settings().effective(selectedKey,c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(selectedKey));c.settings().saveEdit(world?c.instanceId():null,c.dimension(),selectedKey,null,true);staged.remove(selectedKey);info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
+            void reset(){var c=client();if(c==null)return;Map<String,Object> before=new LinkedHashMap<>();try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());for(var d:registry().values())if(category.equals(d.category())&&!c.settings().effective(d.key(),c.instanceId(),c.dimension()).locked()){
                 before.put(d.key(),world?c.settings().worldValues(c.instanceId()).get(d.key()):c.settings().globalValues().get(d.key()));if(world)c.settings().resetWorld(c.instanceId(),d.key());else c.settings().resetGlobal(d.key());
-            }c.settings().save();staged.clear();info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){for(var e:before.entrySet())restore(c,e.getKey(),e.getValue());info=ex.getMessage();}}
+            }c.settings().save();staged.clear();info=t("saved").getString()+(query.isBlank()?" · "+categoryLabel():"");MapUi.refreshHud();}catch(RuntimeException ex){for(var e:before.entrySet())restore(c,e.getKey(),e.getValue());info=Objects.toString(ex.getMessage(),"");}}
         }
         State s=new State();
         Runnable preview=()->{if(!live)return;var c=s.client();if(s.world&&c.instanceId()==null){s.info=t("select_world").getString();return;}String preset=s.preset,instance=s.world?c.instanceId():null,dimension=c.dimension();boolean world=s.world;var changes=c.settings().previewPreset(preset,instance,dimension);MapUi.openDocument(PREVIEW,presetPreview(changes,()->{var current=c.settings().previewPreset(preset,instance,dimension);if(world!=s.world||!Objects.equals(instance,world?c.instanceId():null)||!Objects.equals(dimension,c.dimension())||!current.equals(changes)||current.stream().anyMatch(p->p.effective().locked()))return t("preset_changed_or_locked").getString();var pending=new LinkedHashMap<>(s.staged);s.staged.clear();for(var p:current)s.staged.put(p.key(),p.after());s.apply();boolean success=s.staged.isEmpty();s.staged.clear();s.staged.putAll(pending);if(success)for(var p:current)s.staged.remove(p.key());return success?"":Objects.toString(s.info,t("save_failed").getString());}));};
@@ -105,12 +112,12 @@ final class SettingsUi {
         return BindingContext.builder(SCHEMA).service(InspectorProperties.class,s).treeSource(CATEGORIES,String.class,categories)
             .value("presets",List.class,()->java.util.stream.Stream.of("standard","minimal_hud","low_performance","fair_play").map(p->Map.<String,Object>of("value",p,"label",t("preset."+p).getString())).toList())
             .value("entityHidden",Boolean.class,()->!"radar".equals(s.category))
-            .action("selectCategory",a->{String k=Objects.toString(a.value(),"");if(!k.isEmpty()){s.category=k;s.query="";}})
+            .action("selectCategory",a->{String k=Objects.toString(a.value(),"");if(!k.isEmpty()){s.category=k;s.query="";s.info="";}})
             // Searching looks across every category.
-            .value("query",String.class,MutableValue.of(()->s.query,v->{s.query=v;}))
-            .value("category",String.class,MutableValue.of(()->s.category,v->s.category=v))
+            .value("query",String.class,MutableValue.of(()->s.query,v->{s.query=v;s.info="";}))
+            .value("category",String.class,MutableValue.of(()->s.category,v->{s.category=v;s.info="";}))
             .value("categories",List.class,()->s.registry().values().stream().map(SettingDefinition::category).distinct().map(k->Map.of("value",k,"label",Component.translatableWithFallback("yangworldmap.category."+k,k))).toList())
-            .value("properties",Map.class,MutableValue.of(s::values,s::write)).value("info",String.class,()->s.info)
+            .value("properties",Map.class,MutableValue.of(s::values,s::write)).value("info",String.class,s::displayInfo)
             .value("scope",String.class,()->t(s.world?"world_scope":"global_scope").getString())
             .value("preset",String.class,MutableValue.of(()->s.preset,v->s.preset=v))
             .value("selectedKey",String.class,MutableValue.of(()->s.selectedKey,v->s.selectedKey=v))
@@ -122,6 +129,6 @@ final class SettingsUi {
             .action("previewPreset",a->preview.run())
             .action("minimapLayout",a->{if(live)MapUi.openHudEditor();})
             .action("applyPreset",a->preview.run())
-            .action("entityToggle",a->{if(!live||s.entity.isBlank())return;try{var c=s.client();var gson=new com.google.gson.Gson();String key="radar.entityOverrides";var object=com.google.gson.JsonParser.parseString(c.settings().text(key,c.instanceId(),c.dimension()).isBlank()?"{}":c.settings().text(key,c.instanceId(),c.dimension())).getAsJsonObject();boolean visible=!object.has(s.entity)||!object.get(s.entity).isJsonPrimitive()||!object.get(s.entity).getAsJsonPrimitive().isBoolean()||object.get(s.entity).getAsBoolean();object.addProperty(s.entity,!visible);s.staged.put(key,gson.toJson(object));s.apply();}catch(RuntimeException ex){s.info=ex.getMessage();}}).build();
+            .action("entityToggle",a->{if(!live||s.entity.isBlank())return;try{var c=s.client();var gson=new com.google.gson.Gson();String key="radar.entityOverrides";String raw=Objects.toString(s.current(key),"");var object=com.google.gson.JsonParser.parseString(raw.isBlank()?"{}":raw).getAsJsonObject();boolean visible=!object.has(s.entity)||!object.get(s.entity).isJsonPrimitive()||!object.get(s.entity).getAsJsonPrimitive().isBoolean()||object.get(s.entity).getAsBoolean();object.addProperty(s.entity,!visible);s.staged.put(key,gson.toJson(object));s.apply();}catch(RuntimeException ex){s.info=ex.getMessage();}}).build();
     }
 }

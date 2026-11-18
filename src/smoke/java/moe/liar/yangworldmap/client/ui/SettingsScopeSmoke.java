@@ -1,0 +1,113 @@
+package moe.liar.yangworldmap.client.ui;
+
+import dev.fallacy.lib.ui.binding.ActionContext;
+import dev.fallacy.lib.ui.binding.BindingContext;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.config.MapSettings;
+import moe.liar.yangworldmap.config.ServerPolicy;
+import net.minecraft.network.chat.Component;
+
+/** Invoked on the client thread by the opt-in world smoke driver. */
+public final class SettingsScopeSmoke {
+    private SettingsScopeSmoke() {}
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new IllegalStateException(message);
+    }
+    private static void invoke(BindingContext context, String action) {
+        context.invoke(action, new ActionContext(action, "click", null));
+    }
+    private static String label(String key) {
+        String fallback = key.substring(key.indexOf('.') + 1).replace('.', ' ').replaceAll("([a-z])([A-Z])", "$1 $2");
+        return Component.translatableWithFallback("yangworldmap.setting." + key, fallback).getString();
+    }
+    private static Map<?, ?> values(BindingContext context) { return context.read("properties", Map.class); }
+    private static String propertyName(Map<?, ?> properties, String key) {
+        String name = label(key), qualified = name + " (" + key + ")";
+        return properties.containsKey(qualified) ? qualified : name;
+    }
+    private static void edit(BindingContext context, String key, Object value) {
+        Map<Object, Object> edited = new LinkedHashMap<>(values(context));
+        String name = propertyName(edited, key);
+        require(edited.containsKey(name), "Missing setting " + key);
+        edited.put(name, value);
+        context.write("properties", edited);
+    }
+
+    public static void run() throws Exception {
+        if (!Boolean.getBoolean("yangworldmap.worldSmoke")) throw new IllegalStateException("World smoke is disabled");
+        MapClient client = MapClient.get();
+        require(client.active() && client.instanceId() != null, "Settings smoke requires an active world");
+        Path dir = Files.createTempDirectory("ywm-settings-scope-smoke-");
+        Field settingsField = MapClient.class.getDeclaredField("settings");
+        settingsField.setAccessible(true);
+        Object original = settingsField.get(client);
+        try {
+            MapSettings fixture = new MapSettings(dir);
+            String world = client.instanceId();
+            fixture.setGlobal("minimap.size", 200);
+            fixture.setWorld(world, "minimap.size", 300);
+            fixture.setGlobal("worldmap.mapType", "surface");
+            fixture.setWorld(world, "worldmap.mapType", "cave");
+            settingsField.set(client, fixture);
+            Method bindings = SettingsUi.class.getDeclaredMethod("bindings", boolean.class);
+            bindings.setAccessible(true);
+            BindingContext ui = (BindingContext) bindings.invoke(null, true);
+
+            require(Objects.equals(values(ui).get(label("minimap.size")), 200), "Global scope displayed world value");
+            edit(ui, "minimap.size", 300);
+            require(Objects.equals(fixture.globalValues().get("minimap.size"), 300), "Global comparison ignored an edit equal to world value");
+            require(Objects.equals(fixture.worldValues(world).get("minimap.size"), 300), "Global edit changed world value");
+            edit(ui, "minimap.size", 220);
+            invoke(ui, "scope");
+            require(Objects.equals(values(ui).get(label("minimap.size")), 300), "World scope displayed global value");
+            edit(ui, "minimap.size", 220);
+            require(Objects.equals(fixture.worldValues(world).get("minimap.size"), 220), "World comparison ignored an edit equal to global value");
+            require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "World edit changed global value");
+            edit(ui, "minimap.size", 320);
+
+            ui.write("query", "mapType");
+            var searchResults = values(ui);
+            require(Objects.equals(searchResults.get(propertyName(searchResults, "worldmap.mapType")), "cave"), "Search did not include another category");
+            String category = Component.translatableWithFallback("yangworldmap.category.minimap", "minimap").getString();
+            require(ui.read("info", String.class).contains(category), "Search did not identify the reset category");
+            edit(ui, "worldmap.mapType", "surface");
+            require(Objects.equals(fixture.worldValues(world).get("worldmap.mapType"), "surface"), "Search result edit was not saved");
+            require(ui.read("info", String.class).contains(category), "Saving a search result hid the reset category");
+            invoke(ui, "reset");
+            require(!fixture.worldValues(world).containsKey("minimap.size"), "Page reset did not reset the whole current category");
+            require(Objects.equals(fixture.worldValues(world).get("worldmap.mapType"), "surface"), "Search reset another category");
+            require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "World reset changed global values");
+            require(ui.read("info", String.class).contains(category), "Reset feedback did not identify the category");
+
+            ServerPolicy policy = new ServerPolicy();
+            ServerPolicy.Rule rule = new ServerPolicy.Rule();
+            rule.key = "minimap.size"; rule.mode = "force"; rule.value = 100; rule.dimension = client.dimension();
+            policy.rules.add(rule); fixture.setServerPolicy(policy);
+            invoke(ui, "scope");
+            ui.write("query", "");
+            edit(ui, "minimap.size", 250);
+            require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "Global edit bypassed current-world policy");
+            ui.write("selectedKey", "minimap.size");
+            invoke(ui, "resetSelected");
+            require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "Global reset bypassed current-world policy");
+            invoke(ui, "reset");
+            require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "Page reset bypassed current-world policy");
+        } finally {
+            settingsField.set(client, original);
+            try { MapUi.refreshHud(); } finally {
+                try (var paths = Files.walk(dir)) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+}

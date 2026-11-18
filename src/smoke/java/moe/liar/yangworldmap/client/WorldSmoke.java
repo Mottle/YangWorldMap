@@ -339,6 +339,8 @@ public final class WorldSmoke {
                     }
                 }
                 case "hud-editor-open" -> {
+                    moe.liar.yangworldmap.client.ui.SettingsScopeSmoke.run();
+                    results.add("Settings display and writes respect scope; search does not expand page reset; policy locks retained");
                     moe.liar.yangworldmap.client.ui.HudExperienceSmoke.run();
                     results.add("HUD editor scope, active preset and shared sizing behavior verified");
                     moe.liar.yangworldmap.client.ui.MapUi.openHudEditor(); frames=0; next("hud-editor-render");
