@@ -39,4 +39,5 @@ public interface ClientBridge {
     static void disconnectedFromServer() { Network.disconnected(); }
     static void requestPolicy() { Network.requestPolicy(); }
     static void updatePolicy(String json) { Network.updatePolicy(json); }
+    static void sendChunkAction(String json) { Network.sendChunkAction(json); }
 }

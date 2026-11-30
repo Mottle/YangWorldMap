@@ -12,7 +12,7 @@ import java.util.*;
 /** Optional play channels. The registrar version is deliberately stable; compatibility is negotiated in the payload. */
 public final class Network {
     public static final int PROTOCOL = 1;
-    public static final Set<String> CAPABILITIES = Set.of("identity", "policy", "public_points", "team_positions", "claims", "public_points_page", "claims_page");
+    public static final Set<String> CAPABILITIES = Set.of("identity", "policy", "public_points", "team_positions", "claims", "public_points_page", "claims_page", "chunk_actions");
     private static final Set<String> LEGACY_CAPABILITIES = Set.of("identity", "policy", "public_points", "team_positions", "claims");
     private static final Gson GSON = new Gson();
     public record Hello(int protocol, Set<String> capabilities) {}
@@ -53,7 +53,7 @@ public final class Network {
         Set<String> common = new HashSet<>(local);
         common.retainAll(remote);
         if (!common.contains("identity")) {
-            common.removeAll(Set.of("policy", "public_points", "team_positions", "claims", "public_points_page", "claims_page"));
+            common.removeAll(Set.of("policy", "public_points", "team_positions", "claims", "public_points_page", "claims_page", "chunk_actions"));
         }
         return Set.copyOf(common);
     }
@@ -75,6 +75,7 @@ public final class Network {
             case "claims" -> "claims";
             case "public_points_page" -> "public_points_page";
             case "claims_page" -> "claims_page";
+            case "chunk_action", "chunk_action_result" -> "chunk_actions";
             default -> null;
         };
     }
@@ -99,6 +100,7 @@ public final class Network {
     }
     static void requestPolicy() { send("request_policy", "{}"); }
     static void updatePolicy(String json) { send("update_policy", json); }
+    static void sendChunkAction(String json) { send("chunk_action", json); }
     private static void send(String kind, String json) {
         if (!negotiated || bridge == null) throw new IllegalStateException("No negotiated server collaboration session");
         if (!capabilities.contains(capabilityFor(kind))) throw new IllegalStateException("Server does not support " + kind);

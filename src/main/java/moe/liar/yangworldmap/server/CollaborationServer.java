@@ -74,9 +74,13 @@ public final class CollaborationServer {
     /** Bounding box in block coordinates, exposed only by an explicit server-side provider. */
     public record Claim(String id, String dimension, int minX, int minZ, int maxX, int maxZ, String label, int color) {}
     public record TeamPosition(UUID id, String name, String dimension, double x, double y, double z, long expiresAt) {}
+    public record ChunkActionRequest(String action, String dimension, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {}
+    public record ChunkActionResult(boolean ok, String action, String message) {}
+    @FunctionalInterface public interface ChunkActionHandler { ChunkActionResult handle(ServerPlayer player, ChunkActionRequest request); }
+    private static volatile ChunkActionHandler chunkActionHandler;
     private record PlayerContext(long version, String dimension, long refreshed, Set<String> permissions,
                                  boolean admin, boolean team, int operatorLevel, ServerPolicy effective, boolean teamDisabled) {}
-    private record Identity(String worldId, String dimension, String player, List<String> permissions, int operatorLevel, boolean admin) {}
+    private record Identity(String worldId, String dimension, String player, List<String> permissions, int operatorLevel, boolean admin, boolean claimActions) {}
 
     /** Register on NeoForge's game event bus (not the mod bus). */
     public static void register(IEventBus bus) {
@@ -230,7 +234,14 @@ public final class CollaborationServer {
         List<String> permissions = new ArrayList<>(c.permissions());
         if (c.admin() && !permissions.contains(ADMIN.getNodeName())) permissions.add(ADMIN.getNodeName());
         Collections.sort(permissions);
-        sendRaw(p, "identity", IDENTITY_GSON.toJson(new Identity(cachedWorldId, c.dimension(), p.getUUID().toString(), permissions, c.operatorLevel(), c.admin())));
+        sendRaw(p, "identity", IDENTITY_GSON.toJson(new Identity(cachedWorldId, c.dimension(), p.getUUID().toString(), permissions, c.operatorLevel(), c.admin(), chunkActionHandler != null)));
+    }
+    /** Install an external chunk claim/forceload integration handler for right-click map actions. */
+    public static void setChunkActionHandler(ChunkActionHandler handler) {
+        chunkActionHandler = handler;
+        if (server != null && server.isSameThread()) {
+            for (ServerPlayer p : sessionPlayers()) sendIdentity(p, context(p));
+        }
     }
     public static void receive(ServerPlayer p, Network.Serverbound packet) {
         ensureServer(p.level().getServer());
@@ -254,6 +265,7 @@ public final class CollaborationServer {
         }
         REQUEST_TIMES.put(p.getUUID(), now);
         if (packet.kind().equals("request_policy")) { snapshot(p); return; }
+        if (packet.kind().equals("chunk_action")) { handleChunkAction(p, packet.json()); return; }
         if (packet.kind().equals("update_policy") && admin(p)) {
             try {
                 ServerPolicy incoming = GSON.fromJson(packet.json(), ServerPolicy.class);
@@ -360,6 +372,57 @@ public final class CollaborationServer {
             PublicPoint[] loaded = GSON.fromJson(Files.readString(path), PublicPoint[].class);
             List<PublicPoint> copy = List.of(loaded); validatePoints(copy); POINTS.addAll(copy);
         } catch (IOException | RuntimeException ex) { throw new IllegalStateException("Cannot load public points", ex); }
+    }
+    private static void handleChunkAction(ServerPlayer p, String json) {
+        try {
+            ChunkActionRequest req = GSON.fromJson(json, ChunkActionRequest.class);
+            if (req == null || req.action() == null || !Set.of("claim", "unclaim", "forceload", "unforceload").contains(req.action())
+                    || req.dimension() == null || net.minecraft.resources.Identifier.tryParse(req.dimension()) == null
+                    || req.minChunkX() > req.maxChunkX() || req.minChunkZ() > req.maxChunkZ()) {
+                send(p, "chunk_action_result", new ChunkActionResult(false, "", "Invalid chunk action request"));
+                return;
+            }
+            long count = (long) (req.maxChunkX() - req.minChunkX() + 1) * (long) (req.maxChunkZ() - req.minChunkZ() + 1);
+            if (count > 256) {
+                send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Selection too large"));
+                return;
+            }
+            ChunkActionHandler handler = chunkActionHandler;
+            if (handler != null) {
+                ChunkActionResult result = handler.handle(p, req);
+                send(p, "chunk_action_result", result != null ? result : new ChunkActionResult(false, req.action(), "No result"));
+                return;
+            }
+            if (req.action().equals("forceload") || req.action().equals("unforceload")) {
+                if (!level(p, PermissionLevel.GAMEMASTERS)) {
+                    send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Insufficient permission"));
+                    return;
+                }
+                if (count > 64) {
+                    send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Selection too large"));
+                    return;
+                }
+                net.minecraft.server.level.ServerLevel target = null;
+                for (var lvl : server.getAllLevels()) {
+                    if (lvl.dimension().identifier().toString().equals(req.dimension())) { target = lvl; break; }
+                }
+                if (target == null) {
+                    send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Unknown dimension"));
+                    return;
+                }
+                boolean load = req.action().equals("forceload");
+                for (int cx = req.minChunkX(); cx <= req.maxChunkX(); cx++) {
+                    for (int cz = req.minChunkZ(); cz <= req.maxChunkZ(); cz++) {
+                        target.setChunkForced(cx, cz, load);
+                    }
+                }
+                send(p, "chunk_action_result", new ChunkActionResult(true, req.action(), count + " chunk(s)"));
+                return;
+            }
+            send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "No claim provider installed on server"));
+        } catch (RuntimeException ex) {
+            send(p, "chunk_action_result", new ChunkActionResult(false, "", Objects.toString(ex.getMessage(), "error")));
+        }
     }
     /** Publish a dimension's visible claim layer, supplied by a server-side integration. */
     public static void setClaims(String dimension, Collection<Claim> claims) {

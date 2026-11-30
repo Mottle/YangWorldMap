@@ -74,11 +74,11 @@ public final class MapClient implements ClientBridge {
     private record CachedModes(String json,Map<String,String> modes) {}
     private final Map<ModeKey,CachedModes> dimensionModes = new HashMap<>();
     private Waypoint trackedWaypoint;
-    private boolean protocolCompatible;
+    private boolean protocolCompatible, claimActionsSupported;
     private Set<String> negotiatedCapabilities = Set.of();
     private int recordingRadius = -1;
     private Object lastLevel;
-    private int layer, ticks;
+    private int layer, ticks, operatorLevel;
     private boolean fixedLayer, underground, candidateUnderground, skip, admin, terrainReady;
     private Boolean configuredFollowLayer;
     private int caveTransitionTicks;
@@ -612,15 +612,53 @@ public final class MapClient implements ClientBridge {
         setTrackedPlayer(null); navigation.setTarget(entrance); portalDestination = destination; portalDestinationDimension = destination.dimension;
         portalEntranceId = entrance.id; portalExitId = entrance.linkedPortalId; return true;
     }
-    public boolean canTeleport(Waypoint point) {
-        if (!active() || !enabled("navigation.teleport") || point == null || point.y == null || !Objects.equals(point.dimension,dimension)) return false;
+    public boolean canTeleport(String targetDimension, double x, Double y, double z) {
+        if (!active() || !enabled("navigation.teleport") || y == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z) || !Objects.equals(targetDimension, dimension)) return false;
         var connection = minecraft.getConnection();
         return connection != null && (connection.getCommands().getRoot().getChild("teleport") != null || connection.getCommands().getRoot().getChild("tp") != null);
     }
-    public boolean teleportTo(Waypoint point) {
-        if (!canTeleport(point)) return false;
+    public boolean canTeleport(Waypoint point) {
+        return point != null && canTeleport(point.dimension, point.x, point.y, point.z);
+    }
+    public boolean teleportTo(String targetDimension, double x, double y, double z) {
+        if (!canTeleport(targetDimension, x, y, z)) return false;
         String command = minecraft.getConnection().getCommands().getRoot().getChild("teleport") != null ? "teleport" : "tp";
-        minecraft.getConnection().sendCommand(String.format(Locale.ROOT,"%s @s %.3f %.3f %.3f",command,point.x,point.y,point.z)); return true;
+        minecraft.getConnection().sendCommand(String.format(Locale.ROOT, "%s @s %.3f %.3f %.3f", command, x, y, z));
+        return true;
+    }
+    public boolean teleportTo(Waypoint point) {
+        return point != null && point.y != null && teleportTo(point.dimension, point.x, point.y, point.z);
+    }
+    public Long slimeSeed(String dim) {
+        if (!"minecraft:overworld".equals(dim)) return null;
+        var server = minecraft.getSingleplayerServer();
+        if (server == null) return null;
+        return server.getWorldData().worldGenOptions().seed();
+    }
+    public static boolean isSlimeChunk(long seed, int chunkX, int chunkZ) {
+        Random rnd = new Random(seed
+                + (long) (chunkX * chunkX * 0x4c1906)
+                + (long) (chunkX * 0x5ac0db)
+                + (long) (chunkZ * chunkZ) * 0x4307a7L
+                + (long) (chunkZ * 0x5f24f) ^ 0x3ad8025fL);
+        return rnd.nextInt(10) == 0;
+    }
+    public boolean canClaimChunks() {
+        return negotiatedCapabilities.contains("chunk_actions") && claimActionsSupported;
+    }
+    public boolean canForceloadChunks() {
+        return negotiatedCapabilities.contains("chunk_actions") && (claimActionsSupported || operatorLevel >= 2 || admin);
+    }
+    public boolean sendChunkAction(String action, String dim, int minCx, int minCz, int maxCx, int maxCz) {
+        if (!negotiatedCapabilities.contains("chunk_actions") || dim == null) return false;
+        try {
+            ClientBridge.sendChunkAction(GSON.toJson(new moe.liar.yangworldmap.server.CollaborationServer.ChunkActionRequest(action, dim, minCx, minCz, maxCx, maxCz)));
+            notify("yangworldmap.ui.chunk_action_sent", "", "info");
+            return true;
+        } catch (RuntimeException ex) {
+            notify("yangworldmap.ui.chunk_action_failed", Objects.toString(ex.getMessage(), ""), "warning");
+            return false;
+        }
     }
     private void updateTrackedPlayer() {
         var contact = radar.contacts().stream().filter(c -> c.id().equals(trackedPlayer) && c.category().equals("player")).findFirst();
@@ -756,13 +794,14 @@ public final class MapClient implements ClientBridge {
         persistJourney(); terrain.flush(); terrain.activate(null, dimension); radar.clear(); navigation.clear(); track.disconnect();
         collaboration.clearAll(settings); identity.reset(); MapUi.disconnect(); resetInstance(); profile = null; dataError = null;
         trackedPlayer = null; lastLevel = null; pendingDeath = null; deathTracker.reset();
-        admin = false; skip = false; portalDestination = null; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();
+        admin = false; operatorLevel = 0; claimActionsSupported = false; skip = false; portalDestination = null; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();
     }
     @Override public void capabilitiesChanged(boolean compatible, Set<String> capabilities) {
         protocolCompatible = compatible;
         negotiatedCapabilities = compatible ? Set.copyOf(capabilities) : Set.of();
         collaboration.capabilitiesChanged(compatible, negotiatedCapabilities);
         if (!compatible || !negotiatedCapabilities.contains("policy")) collaboration.clearPolicy(settings);
+        if (!compatible || !negotiatedCapabilities.contains("chunk_actions")) claimActionsSupported = false;
         if (!compatible) notify("yangworldmap.protocol.incompatible.title", Component.translatable("yangworldmap.protocol.incompatible.message").getString(), "warning");
     }
     @Override public void send(Network.Serverbound payload) {
@@ -773,14 +812,21 @@ public final class MapClient implements ClientBridge {
             switch (kind) {
                 case "identity" -> {
                     JsonObject object = GSON.fromJson(json, JsonObject.class); admin = object.get("admin").getAsBoolean();
+                    claimActionsSupported = object.has("claimActions") && !object.get("claimActions").isJsonNull() && object.get("claimActions").getAsBoolean();
                     var identityValue=object.get("worldId");
                     String nextIdentity = identityValue==null||identityValue.isJsonNull()?null:identityValue.getAsString();
                     if(nextIdentity!=null && nextIdentity.isBlank())nextIdentity=null;
                     boolean identityChanged = minecraft.getSingleplayerServer() == null && !Objects.equals(serverIdentity, nextIdentity);
                     if (identityChanged) { serverIdentity = nextIdentity; identity.setServerIdentity(nextIdentity); }
                     List<String> permissions = new ArrayList<>(); object.getAsJsonArray("permissions").forEach(v -> permissions.add(v.getAsString()));
-                    settings.setPolicyContext(object.get("player").getAsString(), permissions, object.get("operatorLevel").getAsInt());
+                    operatorLevel = object.get("operatorLevel").getAsInt();
+                    settings.setPolicyContext(object.get("player").getAsString(), permissions, operatorLevel);
                     if (identityChanged) { connectionFingerprint = ""; resolveIdentity(false, false); }
+                }
+                case "chunk_action_result" -> {
+                    var res = GSON.fromJson(json, moe.liar.yangworldmap.server.CollaborationServer.ChunkActionResult.class);
+                    if (res != null) notify(res.ok() ? "yangworldmap.ui.chunk_action_done" : "yangworldmap.ui.chunk_action_failed",
+                            Objects.toString(res.message(), ""), res.ok() ? "success" : "warning");
                 }
                 case "policy_error" -> notify("yangworldmap.client.policy_error",GSON.fromJson(json,String.class),"error");
                 default -> { if (!collaboration.receive(kind, json, settings)) YangWorldMap.LOGGER.debug("Unknown collaboration message {}",kind); }

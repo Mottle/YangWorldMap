@@ -61,5 +61,15 @@ public final class ClientContractVerification {
         check(Network.negotiate("{\"protocol\":1,\"capabilities\":[\"identity\",\"public_points_page\",\"claims_page\"]}")
                         .containsAll(Set.of("public_points_page", "claims_page")),
                 "Paged map layers must be explicitly negotiated");
+        check(Network.negotiate("{\"protocol\":1,\"capabilities\":[\"chunk_actions\"]}").isEmpty(),
+                "Chunk actions cannot operate without identity context");
+        check(!Network.negotiate("1").contains("chunk_actions"),
+                "Legacy hello must not advertise chunk actions");
+        check(Network.negotiate("{\"protocol\":1,\"capabilities\":[\"identity\",\"chunk_actions\"]}")
+                        .contains("chunk_actions"),
+                "Chunk actions must negotiate alongside identity");
+        check(moe.liar.yangworldmap.client.MapClient.isSlimeChunk(123456789L, 3, -5)
+                        == moe.liar.yangworldmap.client.MapClient.isSlimeChunk(123456789L, 3, -5),
+                "Slime chunk calculation must be deterministic");
     }
 }
