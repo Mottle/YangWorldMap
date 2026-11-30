@@ -29,6 +29,7 @@ public final class MapUi {
     private static HudHost.HudHandle navigationHud;
     private static String hudSignature = "";
     private static String navSignature = "";
+    private static String customOffsetKey = "";
     private static final int INFORMATION_SHRINK_TICKS = 40;
     private static int informationBand, informationBandShrink;
     private static String scaleCacheKey = "";
@@ -99,7 +100,8 @@ public final class MapUi {
         boolean[] previewSidebar={false};
         String[] dimension = {live && STATE.dimension != null ? STATE.dimension : live && MapClient.get()!=null ? MapClient.get().dimension() : "minecraft:overworld"}, search={""}, message={""}, group={""};
         long[] messageExpiresAt={0};
-        java.util.function.Consumer<String> setMessage = text -> { message[0] = java.util.Objects.toString(text, ""); messageExpiresAt[0] = message[0].isEmpty() ? 0 : System.nanoTime() + 4_000_000_000L; };
+        boolean[] hasMessageExpiry={false};
+        java.util.function.Consumer<String> setMessage = text -> { message[0] = java.util.Objects.toString(text, ""); hasMessageExpiry[0] = !message[0].isEmpty(); if (hasMessageExpiry[0]) messageExpiresAt[0] = System.nanoTime() + 4_000_000_000L; };
         Object[] selectionView={null};
         if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; if(STATE.showHelp) sidebarOpen=false; STATE.sidebarOpen=sidebarOpen; }
         BindingContext manager=WaypointManagerUi.bindings(live, MapUi::openDocument,
@@ -155,7 +157,7 @@ public final class MapUi {
                         else if(sidebarOpen) { sidebarOpen=false; STATE.sidebarOpen=false; }
                         else return;
                         e.preventDefault();
-                    } else if(!textFocus && moe.liar.yangworldmap.client.MapKeys.matches("map",e.original())) {
+                    } else if(!textFocus && !e.view().popups().blocksInput() && moe.liar.yangworldmap.client.MapKeys.matches("map",e.original())) {
                         var screen=net.minecraft.client.Minecraft.getInstance().screen;
                         if(screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host && host.activeWindow()!=null) host.closeWindow(host.activeWindow());
                         e.preventDefault();
@@ -167,7 +169,7 @@ public final class MapUi {
                         e.preventDefault();
                     }
                 })
-                .listener("canvas", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> { if(live && moe.liar.yangworldmap.client.MapKeys.matches("jump",e.original()) && e.original().hasControlDown()) { e.view().requestFocus("search"); e.preventDefault(); } })
+                .listener("canvas", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> { if(live && moe.liar.yangworldmap.client.MapKeys.matchesWithControl("jump", e.original())) { e.view().requestFocus("search"); e.preventDefault(); } })
                 .listener("results", dev.fallacy.lib.ui.event.UiEventType.POINTER_MOVE, e -> { if(live) STATE.hoveredWaypointId=TableView082.rowAt(e.view(),"results",e.x(),e.y(),results,hoverRows); })
                 .listener("results", dev.fallacy.lib.ui.event.UiEventType.POINTER_LEAVE, e -> { if(live) STATE.hoveredWaypointId=null; })
                 .value("status", String.class, () -> {
@@ -176,7 +178,7 @@ public final class MapUi {
                     String profile = c.enabled("privacy.hideServerName") ? "" : c.profile() == null ? "?" : c.profile().name;
                     String instance = c.instance() == null ? "?" : c.instance().name;
                     if (!message[0].isEmpty()) {
-                        if (messageExpiresAt[0] != 0 && System.nanoTime() > messageExpiresAt[0]) message[0] = "";
+                        if (hasMessageExpiry[0] && System.nanoTime() - messageExpiresAt[0] >= 0) { message[0] = ""; hasMessageExpiry[0] = false; }
                         else return message[0];
                     }
                     String cursor = STATE.status;
@@ -433,7 +435,7 @@ public final class MapUi {
         if(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host && host.activeWindow()!=null && MAP.equals(host.activeWindow().document().id()))host.closeWindow(host.activeWindow());
     }
     public static void editWaypoint(Waypoint point) {
-        WaypointEditor.open(point, p -> MapClient.get().saveWaypoint(p), () -> MapClient.get().currentPosition());
+        WaypointEditor.open(point, p -> MapClient.get().acceptWaypoint(p) != MapClient.SaveResult.REJECTED, () -> MapClient.get().currentPosition());
     }
     public static void openWaypoints() {
         setSidebarOpen(true);
@@ -457,17 +459,19 @@ public final class MapUi {
         String activePreset=c.settings().text("minimap.preset.active",instance,c.dimension());
         boolean usePreset=!"none".equals(activePreset);
         String preset = "minimap.preset."+activePreset+".";
-        int candidate = c.settings().integer(usePreset?preset+"size":"minimap.size", instance, c.dimension());
-        var sizeLimit=c.settings().effective("minimap.size",instance,c.dimension());
+        String sizeKey = usePreset?preset+"size":"minimap.size";
+        int candidate = c.settings().integer(sizeKey, instance, c.dimension());
+        var sizeLimit=MinimapSizing.sizeLimit(c.settings(),instance,c.dimension(),sizeKey);
         var window=net.minecraft.client.Minecraft.getInstance().getWindow();
         boolean autoSize=c.settings().bool("minimap.autoSize",instance,c.dimension());
-        boolean enlarged=moe.liar.yangworldmap.client.MapKeys.ENLARGE.isDown();
+        boolean enlarged=moe.liar.yangworldmap.client.MapKeys.isHeld("enlarge");
         String information=hudInformation();
         var fit=MinimapSizing.fit(candidate,autoSize,enlarged,sizeLimit,window.getGuiScaledWidth(),window.getGuiScaledHeight(),information);
         int size=fit.size();
         int infoHeight=reservedInformationHeight(fit.informationHeight(),Math.max(0,window.getGuiScaledHeight()-8-size));
         String anchor = c.settings().text(usePreset?preset+"position":"minimap.position", instance, c.dimension());
-        if("custom".equals(anchor) && minimap==null) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); }
+        String offsetKey = instance + "\0" + c.dimension() + "\0" + activePreset + "\0" + c.settings().revision();
+        if("custom".equals(anchor) && (minimap==null || !offsetKey.equals(customOffsetKey))) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); customOffsetKey=offsetKey; }
         String chat=c.settings().text("minimap.chatVisibility",instance,c.dimension());
         String placement=anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat;
         String minimapTheme=hudTheme(MINIMAP);
@@ -521,6 +525,6 @@ public final class MapUi {
         else if(needed==informationBand) informationBandShrink=0;
         return informationBand;
     }
-    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; STATE.reset(); MapWidgets.closeMinimapCache(); MapWidgets.closeIsometricCache(); }
-    public static void refreshHud() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; }
+    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; customOffsetKey=""; WaypointEditor.disconnect(); STATE.reset(); MapWidgets.closeMinimapCache(); MapWidgets.closeIsometricCache(); }
+    public static void refreshHud() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; customOffsetKey=""; }
 }

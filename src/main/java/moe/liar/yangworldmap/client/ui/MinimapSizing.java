@@ -9,6 +9,27 @@ import net.minecraft.network.chat.Component;
 public final class MinimapSizing {
     private MinimapSizing() {}
 
+    public static MapSettings.Effective sizeLimit(MapSettings settings, String instance, String dimension, String sizeKey) {
+        MapSettings.Effective limit = settings.effective("minimap.size", instance, dimension);
+        if (sizeKey == null || sizeKey.equals("minimap.size") || limit.locked()) return limit;
+        MapSettings.Effective presetLimit = settings.effective(sizeKey, instance, dimension);
+        if (presetLimit.locked()) return presetLimit;
+        Double min = limit.min() instanceof Number a && presetLimit.min() instanceof Number b ? Math.max(a.doubleValue(), b.doubleValue())
+                : limit.min() != null ? ((Number) limit.min()).doubleValue() : presetLimit.min() != null ? ((Number) presetLimit.min()).doubleValue() : null;
+        Double max = limit.max() instanceof Number a && presetLimit.max() instanceof Number b ? Math.min(a.doubleValue(), b.doubleValue())
+                : limit.max() != null ? ((Number) limit.max()).doubleValue() : presetLimit.max() != null ? ((Number) presetLimit.max()).doubleValue() : null;
+        List<Object> allowed;
+        if (!limit.allowed().isEmpty() && !presetLimit.allowed().isEmpty()) {
+            allowed = new java.util.ArrayList<>(limit.allowed());
+            allowed.retainAll(presetLimit.allowed());
+            if (allowed.isEmpty()) allowed = limit.allowed();
+        } else {
+            allowed = !limit.allowed().isEmpty() ? limit.allowed() : presetLimit.allowed();
+        }
+        return new MapSettings.Effective(limit.value(), limit.requested(), limit.source(), false,
+                presetLimit.reason() != null ? presetLimit.reason() : limit.reason(), min, max, allowed);
+    }
+
     /** Automatic size respects the configured maximum. */
     public static int candidate(int configured, boolean autoSize, int width, int height) {
         return autoSize ? Math.max(32, Math.min(configured, (int)Math.min(width * .28, height * .30))) : configured;

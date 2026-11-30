@@ -112,7 +112,17 @@ public final class ExplorationUi {
             int[] bounds() { int a = Integer.parseInt(minX.trim()), b = Integer.parseInt(minZ.trim()), c = Integer.parseInt(maxX.trim()), d = Integer.parseInt(maxZ.trim()); if (a > c || b > d) throw new IllegalArgumentException(); return new int[]{a,b,c,d}; }
             String estimate() { try { int[] b = bounds(); long w = (long)b[2]-b[0]+1, h = (long)b[3]-b[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) return t("too_large").getString(); return t("estimate").getString() + ": " + w + " × " + h + " px · " + String.format(Locale.ROOT,"%.1f MiB", w*h*4.0/1048576); } catch (RuntimeException e) { return t("invalid_bounds").getString(); } }
             void save() { client().saveJourney(); }
-            void toggle(String key) { MapClient c = client(); if (c == null || !c.active()) return; c.settings().setWorld(c.instanceId(), key, !c.enabled(key)); c.settings().save(); }
+            boolean toggle(String key) {
+                MapClient c = client();
+                if (c == null || !c.active()) return false;
+                try {
+                    c.settings().saveEdit(c.instanceId(), c.instanceId(), c.dimension(), key, !c.enabled(key), false);
+                    return true;
+                } catch (RuntimeException ex) {
+                    status = Objects.toString(ex.getMessage(), t("save_failed").getString());
+                    return false;
+                }
+            }
             void message(String key) { confirmTrackClear = false; status = t(key).getString(); }
             void refreshSnapshots() {
                 MapClient c = client(); if (c == null || !c.active()) { snapshots = List.of(); snapshotInstance = null; return; }

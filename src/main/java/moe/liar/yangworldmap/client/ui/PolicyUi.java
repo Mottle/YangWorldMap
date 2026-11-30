@@ -14,6 +14,7 @@ import java.util.*;
 final class PolicyUi {
     private static final String ID="yangworldmap:policy", CONFIRM="yangworldmap:policy_confirm", TARGET="yangworldmap:policy_rule";
     private static final Gson GSON=new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson COMPACT_GSON=new Gson();
     private static final BindingSchema SCHEMA=BindingSchema.builder().value("category",String.class,true).value("categories",List.class,false)
             .value("key",String.class,true).value("keys",List.class,false).value("selected",String.class,true).value("rules",List.class,false)
             .value("properties",Map.class,true).value("status",String.class,false).value("version",String.class,false).value("exemptOperators",Boolean.class,true)
@@ -24,11 +25,17 @@ final class PolicyUi {
     static void register(RegisterUiEvent event){
         event.registerDefinition(BundledLayouts.load("policy"),SCHEMA); event.registerPreview(ID,()->bindings(false));
         event.registerDefinition(BundledLayouts.load("policy_confirm"),CONFIRM_SCHEMA);
-        event.registerPreview(CONFIRM,()->confirmation(null,0));
+        event.registerPreview(CONFIRM,()->confirmation(null,null,0,()->{},ignored->{}));
     }
-    private static BindingContext confirmation(String payload,long version){
-        return BindingContext.builder(CONFIRM_SCHEMA).value("preview",String.class,()->t("policy_confirm").getString()+"\n"+(payload==null?"":payload))
-                .action("confirm",a->{if(payload!=null && MapClient.get()!=null && MapClient.get().administrator() && MapClient.get().adminPolicy().version==version) ClientBridge.updatePolicy(payload); if(net.minecraft.client.Minecraft.getInstance().screen!=null)net.minecraft.client.Minecraft.getInstance().screen.onClose();})
+    private static BindingContext confirmation(String preview,String wirePayload,long version,Runnable onSubmitted,java.util.function.Consumer<String> onError){
+        return BindingContext.builder(CONFIRM_SCHEMA).value("preview",String.class,()->t("policy_confirm").getString()+"\n"+(preview==null?"":preview))
+                .action("confirm",a->{
+                    if(wirePayload!=null && MapClient.get()!=null && MapClient.get().administrator() && MapClient.get().adminPolicy().version==version) {
+                        try { ClientBridge.updatePolicy(wirePayload); onSubmitted.run(); }
+                        catch(RuntimeException ex) { onError.accept(Objects.toString(ex.getMessage(),"Policy submit failed")); }
+                    }
+                    if(net.minecraft.client.Minecraft.getInstance().screen!=null)net.minecraft.client.Minecraft.getInstance().screen.onClose();
+                })
                 .action("cancel",a->{if(net.minecraft.client.Minecraft.getInstance().screen!=null)net.minecraft.client.Minecraft.getInstance().screen.onClose();}).build();
     }
     static void open(){if(MapClient.get()==null||!MapClient.get().administrator())return;ClientBridge.requestPolicy();MapUi.openDocument(ID,bindings(true));}
@@ -57,7 +64,7 @@ final class PolicyUi {
                 for(Object choice:choices(d))specs.add(PropertySpec.builder(field("allowed")+" · "+UiLabels.choice(String.valueOf(choice)),PropertyKind.BOOLEAN).defaultValue(true).build());
                 for(String n:List.of("reason","dimension","player","permission"))specs.add(PropertySpec.builder(field(n),PropertyKind.STRING).defaultValue("").build());return specs;}
             public boolean writable(String target,String property){return !property.equals(field("key"));}
-            String nullable(Object o){String s=String.valueOf(o).trim();return s.isEmpty()?null:s;}
+            String nullable(Object o){if(o==null)return null;String s=String.valueOf(o).trim();return s.isEmpty()?null:s;}
             Object parse(Object o){String s=nullable(o);return s==null?null:GSON.fromJson(s,Object.class);}
             void write(Map m){var r=current();if(r==null)return;try{var d=registry().get(r.key);Object value=d.normalize(m.get(field("value")));Object min=Boolean.TRUE.equals(m.get(field("use_min")))?m.get(field("min")):null,max=Boolean.TRUE.equals(m.get(field("use_max")))?m.get(field("max")):null;List<Object> allowed=new ArrayList<>();for(Object choice:choices(d))if(Boolean.TRUE.equals(m.get(field("allowed")+" · "+UiLabels.choice(String.valueOf(choice)))))allowed.add(choice);if(d.defaultValue() instanceof Number){String input=Objects.toString(m.get(field("allowed")),"").trim();if(!input.isEmpty())for(String part:input.split(","))allowed.add(d.normalize(Double.parseDouble(part.trim())));}r.mode=String.valueOf(m.get(field("mode")));r.value=value;r.min=min;r.max=max;r.allowed=d.defaultValue() instanceof Number?(allowed.isEmpty()?null:allowed):(allowed.size()==choices(d).size()?null:allowed);r.reason=nullable(m.get(field("reason")));r.dimension=nullable(m.get(field("dimension")));r.player=nullable(m.get(field("player")));r.permission=nullable(m.get(field("permission")));dirty=true;status="";}catch(RuntimeException e){status=Objects.toString(e.getMessage(),"");}}
             void validate(){for(var r:policy.rules){var d=registry().get(r.key);if(d==null)throw new IllegalArgumentException(Component.translatable("yangworldmap.ui.policy_unknown_key",r.key).getString());if(!List.of("force","limit","default").contains(r.mode))throw new IllegalArgumentException(t("policy_invalid_mode").getString());if(!r.mode.equals("limit"))d.normalize(r.value);else{if(r.min==null&&r.max==null&&(r.allowed==null||r.allowed.isEmpty()))throw new IllegalArgumentException(t("policy_empty_limit").getString());if(r.allowed!=null&&r.allowed.isEmpty())throw new IllegalArgumentException(t("policy_empty_limit").getString());if((r.min!=null||r.max!=null)&&!(d.defaultValue() instanceof Number))throw new IllegalArgumentException(t("policy_bounds_numeric").getString());double min=r.min==null?Double.NEGATIVE_INFINITY:((Number)r.min).doubleValue(),max=r.max==null?Double.POSITIVE_INFINITY:((Number)r.max).doubleValue();if(Double.isNaN(min)||Double.isNaN(max)||min>max)throw new IllegalArgumentException(t("policy_invalid_bounds").getString());if(r.allowed!=null)for(Object value:r.allowed)d.normalize(value);}}MapSettings.validateIntersections(policy.rules);}
@@ -72,10 +79,10 @@ final class PolicyUi {
             .value("rules",List.class,()->{List<Map<String,Object>> rows=new ArrayList<>();for(int i=0;i<s.policy.rules.size();i++){var r=s.policy.rules.get(i);rows.add(Map.of("value",String.valueOf(i),"label",Component.literal((i+1)+". "+label(r.key)+" · "+UiLabels.choice(r.mode))));}return rows;})
             .value("properties",Map.class,MutableValue.of(s::values,s::write)).value("status",String.class,()->s.status)
             .value("exemptOperators",Boolean.class,MutableValue.of(()->s.policy.exemptOperators,v->{s.policy.exemptOperators=v;s.dirty=true;}))
-            .value("version",String.class,()->{if(live&&!s.dirty&&MapClient.get().adminPolicy().version!=s.policy.version)s.policy=MapClient.get().adminPolicy();return t("policy_version").getString()+": "+s.policy.version;})
+            .value("version",String.class,()->{if(live&&!s.dirty&&MapClient.get().adminPolicy().version!=s.policy.version){s.policy=MapClient.get().adminPolicy();if(s.policy.rules==null)s.policy.rules=new ArrayList<>();if(s.current()==null)s.selected="";}return t("policy_version").getString()+": "+s.policy.version;})
             .action("add",a->{if(!s.registry().containsKey(s.key))return;var r=new ServerPolicy.Rule();r.key=s.key;r.mode="force";r.value=s.registry().get(s.key).defaultValue();s.policy.rules.add(r);s.selected=String.valueOf(s.policy.rules.size()-1);s.dirty=true;})
             .action("remove",a->{var r=s.current();if(r!=null){s.policy.rules.remove(r);s.selected="";s.dirty=true;}})
-            .action("refresh",a->{if(live&&MapClient.get().administrator()){s.policy=MapClient.get().adminPolicy();s.dirty=false;s.selected="";ClientBridge.requestPolicy();}})
-            .action("submit",a->{if(!live||!MapClient.get().administrator())return;try{s.validate();if(s.policy.version!=MapClient.get().adminPolicy().version)throw new IllegalStateException(t("policy_version_changed").getString());MapUi.openDocument(CONFIRM,confirmation(GSON.toJson(s.policy),s.policy.version));}catch(RuntimeException e){s.status=String.valueOf(e.getMessage());}}).build();
+            .action("refresh",a->{if(live&&MapClient.get().administrator()){s.policy=MapClient.get().adminPolicy();if(s.policy.rules==null)s.policy.rules=new ArrayList<>();s.dirty=false;s.selected="";ClientBridge.requestPolicy();}})
+            .action("submit",a->{if(!live||!MapClient.get().administrator())return;try{s.validate();if(s.policy.version!=MapClient.get().adminPolicy().version)throw new IllegalStateException(t("policy_version_changed").getString());MapUi.openDocument(CONFIRM,confirmation(GSON.toJson(s.policy),COMPACT_GSON.toJson(s.policy),s.policy.version,()->{s.dirty=false;s.status="";},msg->s.status=msg));}catch(RuntimeException e){s.status=String.valueOf(e.getMessage());}}).build();
     }
 }

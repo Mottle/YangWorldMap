@@ -1,10 +1,13 @@
 package moe.liar.yangworldmap;
 
+import moe.liar.yangworldmap.client.ui.MinimapSizing;
 import moe.liar.yangworldmap.config.MapSettings;
+import moe.liar.yangworldmap.config.ServerPolicy;
 import moe.liar.yangworldmap.network.Network;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 
 /** Client configuration, protocol and rendering logic checks without a game window. */
@@ -15,6 +18,7 @@ public final class ClientContractVerification {
 
     public static void main(String[] args) throws Exception {
         checkSettingsMigration();
+        checkMinimapSizeLimitFallback();
         checkProtocol();
         try (var sources = Files.list(Path.of("src/main/java/moe/liar/yangworldmap/mixin"))) {
             for (Path source : sources.filter(p -> p.toString().endsWith(".java")).toList()) {
@@ -43,6 +47,37 @@ public final class ClientContractVerification {
                     "Legacy recorder ranges migrate without resetting unrelated settings");
             check(Files.exists(root.resolve("settings.json")),
                     "Previously valid settings must not be quarantined as corrupt");
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void checkMinimapSizeLimitFallback() throws Exception {
+        Path root = Files.createTempDirectory("ywm-minimap-limit-");
+        try {
+            var settings = new MapSettings(root);
+            ServerPolicy policy = new ServerPolicy();
+            policy.version = 1;
+            policy.exemptOperators = false;
+            ServerPolicy.Rule globalRule = new ServerPolicy.Rule();
+            globalRule.key = "minimap.size";
+            globalRule.mode = "limit";
+            globalRule.allowed = List.of(96, 128);
+            ServerPolicy.Rule presetRule = new ServerPolicy.Rule();
+            presetRule.key = "minimap.preset.large.size";
+            presetRule.mode = "limit";
+            presetRule.allowed = List.of(192, 256);
+            policy.rules.add(globalRule);
+            policy.rules.add(presetRule);
+            settings.setServerPolicy(policy);
+
+            var limit = MinimapSizing.sizeLimit(settings, "test", "minecraft:overworld", "minimap.preset.large.size");
+            check(List.of(96, 128).equals(limit.allowed()),
+                    "Empty allowed-size intersection must fall back to global minimap.size allowed list");
+            check(MinimapSizing.size(200, false, false, limit, 800, 600, 0) == 96,
+                    "Disjoint preset limit must still enforce global minimap.size whitelist");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);

@@ -21,6 +21,7 @@ final class TrackSnapshots {
         return root.resolve("instances").resolve(instance).resolve("tracks");
     }
     static Path save(Path root, String instance, Track track) throws IOException {
+        validateTrack(track);
         Path dir = directory(root, instance); Files.createDirectories(dir);
         JsonObject envelope = new JsonObject(); envelope.addProperty("version", 1); envelope.add("data", GSON.toJsonTree(track));
         byte[] bytes = GSON.toJson(envelope).getBytes(StandardCharsets.UTF_8);
@@ -31,9 +32,25 @@ final class TrackSnapshots {
             try (FileChannel channel = FileChannel.open(tmp, WRITE, TRUNCATE_EXISTING)) {
                 ByteBuffer buffer = ByteBuffer.wrap(bytes); while (buffer.hasRemaining()) channel.write(buffer); channel.force(true);
             }
-            Files.move(tmp, out, ATOMIC_MOVE);
+            try { Files.move(tmp, out, ATOMIC_MOVE); }
+            catch (AtomicMoveNotSupportedException ex) { Files.move(tmp, out); }
             return out;
         } finally { Files.deleteIfExists(tmp); }
+    }
+    private static void validateTrack(Track track) throws IOException {
+        if (track == null || track.segments == null || track.segments.size() > 100_000 || track.maxPoints < 1 || track.maxPoints > 1_000_000)
+            throw new IOException("Invalid track snapshot");
+        long count = 0;
+        for (List<Track.Point> segment : track.segments) {
+            if (segment == null) throw new IOException("Invalid track segment");
+            String dimension = null;
+            for (Track.Point p : segment) {
+                if (p == null || p.dimension() == null || p.dimension().isBlank() || !Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z()) || (dimension != null && !dimension.equals(p.dimension())))
+                    throw new IOException("Invalid track point");
+                dimension = p.dimension();
+                if (++count > track.maxPoints) throw new IOException("Track snapshot exceeds point limit");
+            }
+        }
     }
     static List<Path> list(Path root, String instance) throws IOException {
         Path dir = directory(root, instance); if (!Files.isDirectory(dir)) return List.of();
@@ -49,18 +66,19 @@ final class TrackSnapshots {
             JsonObject envelope = JsonParser.parseReader(reader).getAsJsonObject();
             JsonElement version = envelope.get("version"), data = envelope.get("data");
             if (version == null || !version.isJsonPrimitive() || !version.getAsJsonPrimitive().isNumber() || !"1".equals(version.getAsString()) || data == null || !data.isJsonObject()) throw new IOException("Unsupported track snapshot version");
-            Track track = GSON.fromJson(data, Track.class);
-            if (track == null || track.segments == null || track.maxPoints < 1 || track.maxPoints > 1000000) throw new IOException("Invalid track snapshot");
-            long count = 0;
-            for (List<Track.Point> segment : track.segments) {
-                if (segment == null) throw new IOException("Invalid track segment");
-                String dimension = null;
-                for (Track.Point p : segment) {
-                    if (p == null || p.dimension() == null || p.dimension().isBlank() || !Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z()) || (dimension != null && !dimension.equals(p.dimension()))) throw new IOException("Invalid track point");
-                    dimension = p.dimension();
-                    if (++count > track.maxPoints) throw new IOException("Track snapshot exceeds point limit");
+            JsonElement segsEl = data.getAsJsonObject().get("segments");
+            if (segsEl == null || !segsEl.isJsonArray()) throw new IOException("Invalid track snapshot");
+            for (JsonElement segEl : segsEl.getAsJsonArray()) {
+                if (!segEl.isJsonArray()) throw new IOException("Invalid track segment");
+                for (JsonElement ptEl : segEl.getAsJsonArray()) {
+                    if (!ptEl.isJsonObject()) throw new IOException("Invalid track point");
+                    JsonObject po = ptEl.getAsJsonObject();
+                    if (!po.has("x") || po.get("x").isJsonNull() || !po.has("y") || po.get("y").isJsonNull() || !po.has("z") || po.get("z").isJsonNull())
+                        throw new IOException("Missing track point coordinates");
                 }
             }
+            Track track = GSON.fromJson(data, Track.class);
+            validateTrack(track);
             track.disconnect(); return track;
         } catch (JsonParseException | IllegalStateException | NullPointerException e) { throw new IOException("Invalid track snapshot", e); }
     }

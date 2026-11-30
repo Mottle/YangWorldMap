@@ -74,21 +74,22 @@ final class HudEditorUi {
             refreshInformation();
             if(settings==null){place();return;}
             loaded.clear();
-            preset=(String)remember("minimap.preset.active"); autoSize=(Boolean)remember("minimap.autoSize"); enlargeMode=(String)remember("minimap.enlargeMode"); presetChanged=false; loadFields();
+            preset=(String)remember("minimap.preset.active"); autoSize=(Boolean)remember("minimap.autoSize"); enlargeMode=(String)remember("minimap.enlargeMode");
+            opacity=((Number)remember("minimap.opacity")).doubleValue(); presetChanged=false; loadFields();
         }
         void loadFields(){
-            if(settings!=null){size=((Number)remember(prefix()+"size")).doubleValue(); opacity=((Number)remember("minimap.opacity")).doubleValue();
+            if(settings!=null){size=((Number)remember(prefix()+"size")).doubleValue();
                 anchor=(String)remember(prefix()+"position"); preview.setHudPosition(((Number)remember(offsets()+"x")).intValue(),((Number)remember(offsets()+"y")).intValue());}
             place();
         }
-        void selectPreset(String value){if(!List.of("none","corner","large").contains(value)||value.equals(preset))return;preset=value;presetChanged=true;loadFields();}
+        void selectPreset(String value){if(!List.of("none","corner","large").contains(value)||value.equals(preset))return;preset=value;presetChanged=!preset.equals(loaded.get("minimap.preset.active"));loadFields();}
         /** Side and information band, recomputed only when an input changes. */
         private MinimapSizing.Fit fit(){
             if(settings==null)return new MinimapSizing.Fit(MinimapSizing.size((int)size,false,false,(int)size,null,null,List.of(),width,height,0),0);
-            boolean enlarged=moe.liar.yangworldmap.client.MapKeys.ENLARGE.isDown();
+            boolean enlarged=moe.liar.yangworldmap.client.MapKeys.isHeld("enlarge");
             boolean automatic=(Boolean)previewSetting("minimap.autoSize");
-            String key=(int)size+":"+automatic+":"+enlarged+":"+width+":"+height+":"+settings.revision()+":"+information;
-            if(!key.equals(fitKey)){fitKey=key;fit=MinimapSizing.fit((int)size,automatic,enlarged,settings.effective("minimap.size",instance,dimension),width,height,information);}
+            String key=(int)size+":"+preset+":"+automatic+":"+enlarged+":"+width+":"+height+":"+settings.revision()+":"+information;
+            if(!key.equals(fitKey)){fitKey=key;fit=MinimapSizing.fit((int)size,automatic,enlarged,MinimapSizing.sizeLimit(settings,instance,dimension,prefix()+"size"),width,height,information);}
             return fit;
         }
         int side(){return fit().size();}

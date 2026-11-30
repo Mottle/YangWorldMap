@@ -117,11 +117,12 @@ final class ProfilesUi {
             .value("headline",String.class,s::headline).value("modeLabel",String.class,()->t(s.managing?"back":"manage").getString())
             .value("managing",Boolean.class,()->s.managing).value("browsing",Boolean.class,()->!s.managing)
             .action("toggleMode",a->s.managing=!s.managing)
-            .action("rename",a->{if(!live)return;try{boolean any=false;var p=s.selected();String pn=s.profileName.trim();
+            .action("rename",a->{if(!live)return;try{boolean any=false;var p=s.selected();String pn=s.profileName.trim(), oldPn=p.name;
                 if(!pn.isEmpty()&&!pn.equals(p.name)){p.name=pn;any=true;}
-                var i=p.instances.stream().filter(x->x.id.equals(s.instance)).findFirst().orElse(null);String in=s.instanceName.trim();
+                var i=p.instances.stream().filter(x->x.id.equals(s.instance)).findFirst().orElse(null);String in=s.instanceName.trim(), oldIn=i==null?null:i.name;
                 if(i!=null&&!in.isEmpty()&&!in.equals(i.name)){i.name=in;any=true;}
-                if(any)MapClient.get().data().saveProfiles();s.reset();s.syncNames();s.status=t(any?"saved":"no_changes").getString();}catch(Exception e){s.error(e);}})
+                if(any) { try { MapClient.get().data().saveProfiles(); } catch(Exception e) { p.name=oldPn; if(i!=null) i.name=oldIn; throw e; } }
+                s.reset();s.syncNames();s.status=t(any?"saved":"no_changes").getString();}catch(Exception e){s.error(e);}})
             .value("progress",Double.class,()->{if(!live)return 0.0;var p=MapClient.get().terrain().backfillProgress();return p.total()==0?0.0:Math.min(1.0,(double)p.completed()/p.total());})
             .value("backfill",String.class,()->{if(!live)return Component.translatable("yangworldmap.ui.backfill_progress",0,0,0,0).getString();var p=MapClient.get().terrain().backfillProgress();return Component.translatable("yangworldmap.ui.backfill_progress",p.completed(),p.total(),p.imported(),p.errors()).getString();})
             .action("choose",a->{if(!live)return;try{s.selectedInstance();MapClient.get().chooseInstance(s.profile,s.instance);if(MapClient.get().active()&&Minecraft.getInstance().screen!=null)Minecraft.getInstance().screen.onClose();}catch(Exception e){s.error(e);}})

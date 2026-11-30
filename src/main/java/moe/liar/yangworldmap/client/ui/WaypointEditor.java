@@ -63,6 +63,7 @@ public final class WaypointEditor {
     }
 
     private WaypointEditor() {}
+    static void disconnect() { active = null; }
 
     public static void register(RegisterUiEvent event) {
         event.registerDefinition(document(), SCHEMA);
