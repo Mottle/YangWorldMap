@@ -31,9 +31,10 @@ public final class YangWorldMapClient {
             MapClient.get();
             if (initialized) ClientBridge.disconnectedFromServer();
         });
-        bus.addListener((ClientPlayerNetworkEvent.LoggingOut e) -> {
-            ClientBridge.disconnectedFromServer();
-            moe.liar.yangworldmap.client.identity.WorldIdentity.clearPendingRealmId();
+        bus.addListener((ClientPlayerNetworkEvent.LoggingOut e) -> ClientBridge.disconnectedFromServer());
+        bus.addListener((ClientPlayerNetworkEvent.Clone e) -> {
+            var client = MapClient.getIfInitialized();
+            if (client != null) client.onPlayerRespawn();
         });
         bus.addListener((GameShuttingDownEvent e) -> MapClient.shutdownIfPresent());
         bus.addListener((ChunkEvent.Load e) -> {

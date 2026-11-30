@@ -2,12 +2,12 @@ package moe.liar.yangworldmap.client.identity;
 
 import moe.liar.yangworldmap.core.MapInstance;
 import moe.liar.yangworldmap.core.WorldProfile;
-import moe.liar.yangworldmap.mixin.BiomeManagerAccessor;
 import moe.liar.yangworldmap.storage.WorldDataStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.chat.report.ReportEnvironment;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
@@ -26,14 +26,13 @@ public final class WorldIdentity {
     /** How an automatic resolution was reached; only {@link #ASK} needs the player. */
     public enum Outcome { USE, CREATE, WAIT, ASK }
     public record Decision(Outcome outcome, MapInstance instance) {}
-    private static volatile Long pendingRealmId;
     private final WorldDataStore store;
     private String serverIdentity, binding, fingerprint, dimension;
     private ClientLevel selectedLevel;
     private WorldProfile selectedProfile;
     private MapInstance selectedInstance;
     private String selectedBinding, selectedFingerprint;
-    private int selectedGeneration;
+    private int respawnGeneration;
     private boolean declined, awaitingChoice, waitingForServerIdentity;
     private long serverIdentityWaitStart;
     private ClientPacketListener cachedConnection;
@@ -43,8 +42,17 @@ public final class WorldIdentity {
     private long localIdentityLoads;
 
     public WorldIdentity(WorldDataStore store) { this.store = Objects.requireNonNull(store); }
-    public static void setPendingRealmId(long id) { pendingRealmId = id; }
-    public static void clearPendingRealmId() { pendingRealmId = null; }
+    public void onPlayerRespawn() { respawnGeneration++; }
+    public int respawnGeneration() { return respawnGeneration; }
+    private static Long currentRealmId(Minecraft minecraft) {
+        var reporting = minecraft.getReportingContext();
+        if (reporting != null
+                && reporting.environment != null
+                && reporting.environment.server() instanceof ReportEnvironment.Server.Realm realm) {
+            return realm.realmId();
+        }
+        return null;
+    }
     public void setServerIdentity(String id) {
         serverIdentity = id == null || id.isBlank() ? null : id;
         if (serverIdentity != null) waitingForServerIdentity = false;
@@ -76,9 +84,7 @@ public final class WorldIdentity {
                 localIdentity = null;
                 cachedIdentityError = null;
                 String nextBinding;
-                Long realmId = pendingRealmId;
                 if (minecraft.getSingleplayerServer() != null) {
-                    pendingRealmId = null;
                     waitingForServerIdentity = false;
                     localIdentityLoads++;
                     try {
@@ -92,29 +98,34 @@ public final class WorldIdentity {
                     nextBinding = "singleplayer:" + localIdentity.id();
                 } else {
                     ServerData server = minecraft.getCurrentServer();
-                    if (server == null) { pendingRealmId = null; nextBinding = null; }
-                    else if (server.isRealm()) nextBinding = realmId == null ? null : "realm:" + realmId;
-                    else {
-                        pendingRealmId = null;
-                        if (server.isLan()) {
-                            String host = addressHost(server.ip);
-                            nextBinding = host == null || server.name == null || server.name.isBlank() ? null : "lan:" + host + ":" + server.name.trim();
-                        } else {
-                            String address = normalizeAddress(server.ip);
-                            nextBinding = address == null ? null : "address:" + address;
-                        }
+                    if (server == null) nextBinding = null;
+                    else if (server.isRealm()) {
+                        Long realmId = currentRealmId(minecraft);
+                        nextBinding = realmId == null ? null : "realm:" + realmId;
+                    } else if (server.isLan()) {
+                        String host = addressHost(server.ip);
+                        nextBinding = host == null || server.name == null || server.name.isBlank() ? null : "lan:" + host + ":" + server.name.trim();
+                    } else {
+                        String address = normalizeAddress(server.ip);
+                        nextBinding = address == null ? null : "address:" + address;
                     }
                     waitingForServerIdentity = serverIdentity == null && connection.hasChannel(moe.liar.yangworldmap.network.Network.Clientbound.TYPE);
                     if (waitingForServerIdentity) serverIdentityWaitStart = System.nanoTime();
                 }
                 cachedBinding = nextBinding;
                 cachedConnection = connection;
+            } else if (cachedBinding == null && minecraft.getSingleplayerServer() == null) {
+                ServerData server = minecraft.getCurrentServer();
+                if (server != null && server.isRealm()) {
+                    Long realmId = currentRealmId(minecraft);
+                    if (realmId != null) cachedBinding = "realm:" + realmId;
+                }
             }
             if (cachedIdentityError != null) throw cachedIdentityError;
             String b = localIdentity == null && serverIdentity != null ? "server-id:" + serverIdentity : cachedBinding;
             SpawnAccess spawnAccess = (SpawnAccess) minecraft.getConnection();
             LevelData.RespawnData spawn = spawnAccess.yangworldmap$spawn();
-            long seed = ((BiomeManagerAccessor) level.getBiomeManager()).yangworldmap$seed();
+            long seed = level.getBiomeManager().biomeZoomSeed;
             String dim = level.dimension().identifier().toString();
             String fp = null;
             if (spawn != null) {
@@ -122,9 +133,8 @@ public final class WorldIdentity {
                 fp = "v1:" + seed + ":" + spawn.globalPos().dimension().identifier() + ":" + pos.getX() + ":" + pos.getY() + ":" + pos.getZ();
             }
             binding = b; fingerprint = fp; dimension = dim;
-            if (selectedLevel != level || selectedGeneration != spawnAccess.yangworldmap$generation() || !Objects.equals(selectedBinding, b) || !Objects.equals(selectedFingerprint, fp)) {
+            if (selectedLevel != level || !Objects.equals(selectedBinding, b) || !Objects.equals(selectedFingerprint, fp)) {
                 selectedLevel = level; selectedBinding = b; selectedFingerprint = fp;
-                selectedGeneration = spawnAccess.yangworldmap$generation();
                 selectedProfile = null; selectedInstance = null; declined = false;
             }
             if (requireChoice) {
@@ -265,6 +275,7 @@ public final class WorldIdentity {
     public void reset() {
         binding = fingerprint = dimension = serverIdentity = selectedBinding = selectedFingerprint = null;
         selectedLevel = null; selectedProfile = null; selectedInstance = null; awaitingChoice = declined = waitingForServerIdentity = false;
+        respawnGeneration++;
         cachedConnection = null; cachedBinding = null; localIdentity = null; cachedIdentityError = null;
     }
 

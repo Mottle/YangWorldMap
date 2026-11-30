@@ -69,7 +69,7 @@ public final class Network {
     public static String capabilityFor(String kind) {
         return switch (kind) {
             case "identity" -> "identity";
-            case "policy_snapshot", "policy_delta", "admin_policy", "policy_error", "request_policy", "update_policy" -> "policy";
+            case "policy_snapshot", "admin_policy", "policy_error", "request_policy", "update_policy" -> "policy";
             case "team_page" -> "team_positions";
             case "public_points" -> "public_points";
             case "claims" -> "claims";

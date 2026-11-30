@@ -4,26 +4,26 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import moe.liar.yangworldmap.config.ServerPolicy;
+import moe.liar.yangworldmap.config.ServerPolicyValidator;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.SettingDefinition;
+import moe.liar.yangworldmap.core.AtomicFiles;
+import moe.liar.yangworldmap.core.WaypointValidator;
+import moe.liar.yangworldmap.network.CollaborationMessages;
+import moe.liar.yangworldmap.network.CollaborationMessages.ChunkActionRequest;
+import moe.liar.yangworldmap.network.CollaborationMessages.ChunkActionResult;
 import moe.liar.yangworldmap.network.Network;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
-import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
-import net.neoforged.neoforge.server.permission.PermissionAPI;
 import net.neoforged.neoforge.server.permission.events.PermissionGatherEvent;
 import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 import net.neoforged.neoforge.server.permission.nodes.PermissionTypes;
@@ -67,20 +67,17 @@ public final class CollaborationServer {
     private static final Map<String, List<Claim>> CLAIMS = new HashMap<>();
     private static ServerPolicy policy = new ServerPolicy();
     private static long ticks;
-    private static MinecraftServer server;
+    private static volatile MinecraftServer server;
     private CollaborationServer() {}
 
     public record PublicPoint(String id, String name, String dimension, double x, double y, double z, int color) {}
     /** Bounding box in block coordinates, exposed only by an explicit server-side provider. */
     public record Claim(String id, String dimension, int minX, int minZ, int maxX, int maxZ, String label, int color) {}
     public record TeamPosition(UUID id, String name, String dimension, double x, double y, double z, long expiresAt) {}
-    public record ChunkActionRequest(String action, String dimension, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {}
-    public record ChunkActionResult(boolean ok, String action, String message) {}
     @FunctionalInterface public interface ChunkActionHandler { ChunkActionResult handle(ServerPlayer player, ChunkActionRequest request); }
     private static volatile ChunkActionHandler chunkActionHandler;
     private record PlayerContext(long version, String dimension, long refreshed, Set<String> permissions,
                                  boolean admin, boolean team, int operatorLevel, ServerPolicy effective, boolean teamDisabled) {}
-    private record Identity(String worldId, String dimension, String player, List<String> permissions, int operatorLevel, boolean admin, boolean claimActions) {}
 
     /** Register on NeoForge's game event bus (not the mod bus). */
     public static void register(IEventBus bus) {
@@ -94,15 +91,15 @@ public final class CollaborationServer {
         bus.addListener(CollaborationServer::commands);
     }
     private static boolean level(ServerPlayer p, PermissionLevel level) {
-        return p.permissions().hasPermission(new Permission.HasCommandLevel(level));
+        return ServerPlatform.hasCommandLevel(p, level);
     }
     private static void permissions(PermissionGatherEvent.Nodes e) { e.addNodes(ADMIN, TEAM, BYPASS); }
     private static void login(PlayerEvent.PlayerLoggedInEvent e) {
         if (!(e.getEntity() instanceof ServerPlayer p)) return;
         ensureServer(p.level().getServer());
         forget(p.getUUID());
-        if (NetworkRegistry.hasChannel(p.connection, Network.Clientbound.TYPE.id()) && NetworkRegistry.hasChannel(p.connection, Network.Serverbound.TYPE.id()))
-            PacketDistributor.sendToPlayer(p, new Network.Clientbound("hello", Network.hello()));
+        if (ServerPlatform.hasBothChannels(p))
+            ServerPlatform.sendToPlayer(p, new Network.Clientbound("hello", Network.hello()));
     }
     private static void logout(PlayerEvent.PlayerLoggedOutEvent e) { forget(e.getEntity().getUUID()); }
     /** Drops every piece of per-player state. */
@@ -129,7 +126,7 @@ public final class CollaborationServer {
         else try { save(policy); } catch (RuntimeException ex) { policyError = "Cannot save initial policy: " + ex.getMessage(); LOG.warn(policyError, ex); }
         try { loadPoints(); } catch (RuntimeException ex) { LOG.warn("Cannot load public points", ex); }
     }
-    private static Path configPath() { return FMLPaths.CONFIGDIR.get().resolve("yangworldmap-server.toml"); }
+    private static Path configPath() { return ServerPlatform.configDir().resolve("yangworldmap-server.toml"); }
     private static boolean load() {
         try {
             Files.createDirectories(configPath().getParent());
@@ -158,13 +155,12 @@ public final class CollaborationServer {
                 file.set("op_exempt", candidate.exemptOperators); file.set("version", candidate.version);
                 file.set("rules_json", GSON.toJson(candidate.rules)); file.save();
             }
-            try { Files.move(temporary, configPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
-            catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temporary, configPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+            AtomicFiles.atomicMove(temporary, configPath(), true);
         } catch (IOException ex) { throw new IllegalStateException("Cannot save server policy", ex); }
         finally { if (temporary != null) try { Files.deleteIfExists(temporary); } catch (IOException ignored) {} }
     }
     private static String worldId(MinecraftServer s) {
-        Path path = s.getWorldPath(LevelResource.ROOT).resolve("yangworldmap-world-id.txt");
+        Path path = ServerPlatform.worldRoot(s).resolve("yangworldmap-world-id.txt");
         try {
             if (!Files.exists(path)) {
                 try { Files.writeString(path, UUID.randomUUID().toString(), StandardOpenOption.CREATE_NEW); }
@@ -179,30 +175,30 @@ public final class CollaborationServer {
             snapshot = new PermissionSnapshot(ticks, new HashMap<>());
             PERMISSIONS.put(p.getUUID(), snapshot);
         }
-        return snapshot.values().computeIfAbsent(node.getNodeName(), ignored -> PermissionAPI.getPermission(p, node));
+        return snapshot.values().computeIfAbsent(node.getNodeName(), ignored -> ServerPlatform.hasPermission(p, node));
     }
     private static boolean admin(ServerPlayer p) { return permission(p, ADMIN); }
     private static String truncate(String s, int max) { return s == null || s.length() <= max ? s : s.substring(0, max); }
     private static boolean canSend(ServerPlayer p, String kind) {
         String capability = Network.capabilityFor(kind);
-        return capability != null && CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability) && inSession(p) && NetworkRegistry.hasChannel(p.connection, Network.Clientbound.TYPE.id());
+        return capability != null && CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability) && inSession(p) && ServerPlatform.hasClientChannel(p);
     }
     private static void send(ServerPlayer p, String kind, Object data) {
-        if (canSend(p, kind)) sendRaw(p, kind, GSON.toJson(data));
+        sendRaw(p, kind, GSON.toJson(data));
     }
     private static void sendRaw(ServerPlayer p, String kind, String json) {
         if (!canSend(p, kind)) return;
         if (json.length() > Network.MAX_JSON) throw new IllegalArgumentException("collaboration payload exceeds limit");
-        PacketDistributor.sendToPlayer(p, new Network.Clientbound(kind, json));
+        ServerPlatform.sendToPlayer(p, new Network.Clientbound(kind, json));
     }
     private static PlayerContext context(ServerPlayer p) {
         UUID id = p.getUUID();
-        String dimension = p.level().dimension().identifier().toString();
+        String dimension = ServerPlatform.dimensionId(p);
         PlayerContext old = CONTEXTS.get(id);
         if (old != null && old.version() == policy.version && old.dimension().equals(dimension) && ticks - old.refreshed() < 20) return old;
         Set<String> permissions = new HashSet<>();
         boolean isAdmin = admin(p), team = permission(p, TEAM), bypass = permission(p, BYPASS);
-        if (permission(p, ADMIN)) permissions.add(ADMIN.getNodeName());
+        if (isAdmin) permissions.add(ADMIN.getNodeName());
         if (team) permissions.add(TEAM.getNodeName());
         if (bypass) permissions.add(BYPASS.getNodeName());
         Set<String> checked = new HashSet<>(List.of(ADMIN.getNodeName(), TEAM.getNodeName(), BYPASS.getNodeName()));
@@ -219,7 +215,7 @@ public final class CollaborationServer {
             if (exempt && (rule.mode.equals("force") || rule.mode.equals("limit"))) continue;
             result.rules.add(rule);
         }
-        int operatorLevel = p.level().getServer().getProfilePermissions(p.nameAndId()).level().id();
+        int operatorLevel = ServerPlatform.operatorLevel(p);
         PlayerContext next = new PlayerContext(policy.version, dimension, PERMISSIONS.get(id).refreshed(), Set.copyOf(permissions), isAdmin, team, operatorLevel, result, teamDisabled(result));
         CONTEXTS.put(id, next);
         return next;
@@ -234,16 +230,20 @@ public final class CollaborationServer {
     }
     private static void sendIdentity(ServerPlayer p, PlayerContext c) {
         List<String> permissions = new ArrayList<>(c.permissions());
-        if (c.admin() && !permissions.contains(ADMIN.getNodeName())) permissions.add(ADMIN.getNodeName());
         Collections.sort(permissions);
-        sendRaw(p, "identity", IDENTITY_GSON.toJson(new Identity(cachedWorldId, c.dimension(), p.getUUID().toString(), permissions, c.operatorLevel(), c.admin(), chunkActionHandler != null)));
+        sendRaw(p, "identity", IDENTITY_GSON.toJson(new CollaborationMessages.IdentityPayload(
+                cachedWorldId, c.dimension(), p.getUUID().toString(), permissions, c.operatorLevel(), c.admin(), chunkActionHandler != null)));
     }
     /** Install an external chunk claim/forceload integration handler for right-click map actions. */
     public static void setChunkActionHandler(ChunkActionHandler handler) {
         chunkActionHandler = handler;
-        if (server != null && server.isSameThread()) {
-            for (ServerPlayer p : sessionPlayers()) sendIdentity(p, context(p));
-        }
+        net.minecraft.server.MinecraftServer active = server;
+        if (active == null) return;
+        Runnable broadcast = () -> {
+            if (server == active) for (ServerPlayer p : sessionPlayers()) sendIdentity(p, context(p));
+        };
+        if (active.isSameThread()) broadcast.run();
+        else active.execute(broadcast);
     }
     public static void receive(ServerPlayer p, Network.Serverbound packet) {
         ensureServer(p.level().getServer());
@@ -254,7 +254,7 @@ public final class CollaborationServer {
             if (inSession(p) || throttled) return;
             REQUEST_TIMES.put(p.getUUID(), now);
             Set<String> common = Network.negotiate(packet.json());
-            if (common != null && NetworkRegistry.hasChannel(p.connection, Network.Clientbound.TYPE.id())) {
+            if (common != null && ServerPlatform.hasClientChannel(p)) {
                 SESSIONS.put(p.getUUID(), p.connection); CAPABILITIES.put(p.getUUID(), common); snapshot(p);
             }
             return;
@@ -264,7 +264,7 @@ public final class CollaborationServer {
         if (capability == null || !CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability)) return;
         if (throttled) {
             // A dropped save must not look like success to the admin.
-            if (packet.kind().equals("update_policy")) send(p, "policy_error", "Policy not saved: too many requests, try again");
+            if (packet.kind().equals("update_policy") && admin(p)) send(p, "policy_error", "Policy not saved: too many requests, try again");
             return;
         }
         REQUEST_TIMES.put(p.getUUID(), now);
@@ -286,49 +286,32 @@ public final class CollaborationServer {
             }
         }
     }
-    private static boolean applicable(ServerPolicy.Rule r) { return SETTINGS.containsKey(r.key) && Set.of("force", "default", "limit").contains(r.mode); }
+    private static boolean applicable(ServerPolicy.Rule r) { return ServerPolicyValidator.isApplicable(r, SETTINGS); }
     private static void validate(ServerPolicy candidate) {
         if (candidate == null || candidate.rules == null || candidate.rules.size() > 128 || GSON.toJson(candidate).length() > Network.MAX_JSON / 2)
             throw new IllegalArgumentException("invalid policy size");
-        Map<String, SettingDefinition> registry = SETTINGS;
         List<ServerPolicy.Rule> limits = new ArrayList<>();
         for (ServerPolicy.Rule r : candidate.rules) {
             if (r == null || r.key == null || !r.key.matches("[A-Za-z0-9_.-]{1,128}") || r.mode == null)
                 throw new IllegalArgumentException("invalid rule");
             // Scope fields are checked for every rule, including ones this version cannot apply.
             if (r.reason != null && r.reason.length() > 256) throw new IllegalArgumentException("reason too long");
-            if (r.dimension != null && (r.dimension.length() > 128 || net.minecraft.resources.Identifier.tryParse(r.dimension) == null)) throw new IllegalArgumentException("invalid dimension");
+            if (r.dimension != null && (r.dimension.length() > 128 || !ServerPlatform.isValidIdentifier(r.dimension))) throw new IllegalArgumentException("invalid dimension");
             if (r.player != null) r.player = UUID.fromString(r.player).toString();
             if (r.permission != null && (r.permission.length() > 128 || permissionNode(r.permission) == null)) throw new IllegalArgumentException("unknown boolean permission");
             // Unknown keys or modes (e.g. from a newer version) are kept on disk but never applied or sent to players.
             if (!applicable(r)) { LOG.debug("Keeping inapplicable policy rule: {} / {}", r.key, r.mode); continue; }
-            SettingDefinition definition = registry.get(r.key);
-            if ((r.mode.equals("force") || r.mode.equals("default")) && !scalar(r.value)) throw new IllegalArgumentException("invalid value");
-            if (r.mode.equals("force") || r.mode.equals("default")) definition.normalize(r.value);
-            if (r.mode.equals("limit")) {
-                if (r.min == null && r.max == null && (r.allowed == null || r.allowed.isEmpty())) throw new IllegalArgumentException("empty limit");
-                if (r.min != null && !(r.min instanceof Number) || r.max != null && !(r.max instanceof Number)) throw new IllegalArgumentException("invalid bounds");
-                if ((r.min != null || r.max != null) && !(definition.defaultValue() instanceof Number)) throw new IllegalArgumentException("numeric bounds on non-numeric setting");
-                if (r.min instanceof Number a && !Double.isFinite(a.doubleValue()) || r.max instanceof Number b && !Double.isFinite(b.doubleValue())) throw new IllegalArgumentException("invalid bounds");
-                if (r.min instanceof Number a && r.max instanceof Number b && a.doubleValue() > b.doubleValue()) throw new IllegalArgumentException("reversed bounds");
-                if (r.min instanceof Number a && definition.max() != null && a.doubleValue() > definition.max() || r.max instanceof Number b && definition.min() != null && b.doubleValue() < definition.min()) throw new IllegalArgumentException("bounds outside setting range");
-                if (r.allowed != null && (r.allowed.isEmpty() || r.allowed.size() > 64 || r.allowed.stream().anyMatch(v -> !scalar(v)))) throw new IllegalArgumentException("invalid allowed set");
-                if (r.allowed != null) for (Object value : r.allowed) definition.normalize(value);
-                limits.add(r);
-            }
+            String error = ServerPolicyValidator.validateRule(r, SETTINGS, true, true);
+            if (error != null) throw new IllegalArgumentException(error);
+            if ("limit".equals(r.mode)) limits.add(r);
         }
         MapSettings.validateIntersections(limits);
     }
-    private static boolean scalar(Object value) {
-        return value instanceof Boolean || value instanceof String s && s.length() <= 256 || value instanceof Number n && Double.isFinite(n.doubleValue());
-    }
-    @SuppressWarnings("unchecked")
     private static PermissionNode<Boolean> permissionNode(String name) {
         PermissionNode<Boolean> cached = PERMISSION_NODES.get(name);
         if (cached != null) return cached;
         if (!permissionNodesLoaded) {
-            for (PermissionNode<?> node : PermissionAPI.getRegisteredNodes())
-                if (node.getType().equals(PermissionTypes.BOOLEAN)) PERMISSION_NODES.put(node.getNodeName(), (PermissionNode<Boolean>) node);
+            PERMISSION_NODES.putAll(ServerPlatform.booleanPermissionNodes());
             permissionNodesLoaded = true;
         }
         return PERMISSION_NODES.get(name);
@@ -350,26 +333,25 @@ public final class CollaborationServer {
         requireServerThread();
         List<PublicPoint> copy = List.copyOf(points);
         validatePoints(copy);
-        if (server == null) throw new IllegalStateException("No active server");
-        Path path = server.getWorldPath(LevelResource.ROOT).resolve("yangworldmap-public-points.json");
+        Path path = ServerPlatform.worldRoot(server).resolve("yangworldmap-public-points.json");
         try {
-            Path temp = Files.createTempFile(path.getParent(), "yangworldmap-points-", ".tmp");
-            try {
-                Files.writeString(temp, GSON.toJson(copy));
-                try { Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
-                catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
-            } finally { Files.deleteIfExists(temp); }
+            AtomicFiles.writeAtomic(path, GSON.toJson(copy).getBytes(java.nio.charset.StandardCharsets.UTF_8), false, true);
         } catch (IOException ex) { throw new IllegalStateException("Cannot save public points", ex); }
         POINTS.clear(); POINTS.addAll(copy);
-        for (ServerPlayer p : sessionPlayers()) sendItems(p, "public_points_page", POINTS.stream().filter(x -> x.dimension().equals(p.level().dimension().identifier().toString())).toList());
+        for (ServerPlayer p : sessionPlayers()) sendItems(p, "public_points_page", POINTS.stream().filter(x -> x.dimension().equals(ServerPlatform.dimensionId(p))).toList());
     }
     private static void validatePoints(List<PublicPoint> points) {
         if (points.size() > 128) throw new IllegalArgumentException("too many points");
         Set<String> ids = new HashSet<>();
-        for (PublicPoint p : points) if (p == null || p.id() == null || p.id().length() > 128 || !ids.add(p.id()) || p.name() == null || p.name().length() > 128 || p.dimension() == null || p.dimension().length() > 128 || net.minecraft.resources.Identifier.tryParse(p.dimension()) == null || !Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z())) throw new IllegalArgumentException("invalid public point");
+        for (PublicPoint p : points) {
+            if (p == null || !ids.add(p.id()) || !ServerPlatform.isValidIdentifier(p.dimension())
+                    || !WaypointValidator.isValidPublicPoint(p.id(), p.name(), p.dimension(), p.x(), p.y(), p.z(), true)) {
+                throw new IllegalArgumentException("invalid public point");
+            }
+        }
     }
     private static void loadPoints() {
-        Path path = server.getWorldPath(LevelResource.ROOT).resolve("yangworldmap-public-points.json");
+        Path path = ServerPlatform.worldRoot(server).resolve("yangworldmap-public-points.json");
         if (!Files.exists(path)) return;
         try {
             if (Files.size(path) > 1024 * 1024L) throw new IllegalArgumentException("public points file too large");
@@ -381,7 +363,7 @@ public final class CollaborationServer {
         try {
             ChunkActionRequest req = GSON.fromJson(json, ChunkActionRequest.class);
             if (req == null || req.action() == null || !Set.of("claim", "unclaim", "forceload", "unforceload").contains(req.action())
-                    || req.dimension() == null || net.minecraft.resources.Identifier.tryParse(req.dimension()) == null
+                    || !ServerPlatform.isValidIdentifier(req.dimension())
                     || req.minChunkX() < -1_875_000 || req.maxChunkX() > 1_875_000
                     || req.minChunkZ() < -1_875_000 || req.maxChunkZ() > 1_875_000
                     || req.minChunkX() > req.maxChunkX() || req.minChunkZ() > req.maxChunkZ()) {
@@ -410,26 +392,18 @@ public final class CollaborationServer {
                     send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Selection too large"));
                     return;
                 }
-                net.minecraft.server.level.ServerLevel target = null;
-                for (var lvl : server.getAllLevels()) {
-                    if (lvl.dimension().identifier().toString().equals(req.dimension())) { target = lvl; break; }
-                }
+                var target = ServerPlatform.findLevel(server, req.dimension());
                 if (target == null) {
                     send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Unknown dimension"));
                     return;
                 }
-                boolean load = req.action().equals("forceload");
-                for (long ox = 0; ox < dx; ox++) {
-                    for (long oz = 0; oz < dz; oz++) {
-                        target.setChunkForced((int) (req.minChunkX() + ox), (int) (req.minChunkZ() + oz), load);
-                    }
-                }
+                ServerPlatform.setChunksForced(target, req.minChunkX(), req.minChunkZ(), dx, dz, req.action().equals("forceload"));
                 send(p, "chunk_action_result", new ChunkActionResult(true, req.action(), count + " chunk(s)"));
                 return;
             }
             send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "No claim provider installed on server"));
         } catch (RuntimeException ex) {
-            LOG.warn("Chunk action failed for {}", p.getGameProfile().name(), ex);
+            LOG.warn("Chunk action failed for {}", ServerPlatform.playerName(p), ex);
             send(p, "chunk_action_result", new ChunkActionResult(false, "", "Chunk action failed"));
         }
     }
@@ -437,10 +411,10 @@ public final class CollaborationServer {
     public static void setClaims(String dimension, Collection<Claim> claims) {
         requireServerThread();
         List<Claim> copy = List.copyOf(claims);
-        if (dimension == null || net.minecraft.resources.Identifier.tryParse(dimension) == null || copy.size() > 128 || dimension.length() > 128 || copy.stream().anyMatch(c -> !dimension.equals(c.dimension()) || c.id() == null || c.id().length() > 128 || c.label() == null || c.label().length() > 128 || c.minX() > c.maxX() || c.minZ() > c.maxZ())) throw new IllegalArgumentException("invalid claims");
+        if (!ServerPlatform.isValidIdentifier(dimension) || copy.size() > 128 || dimension.length() > 128 || copy.stream().anyMatch(c -> !dimension.equals(c.dimension()) || c.id() == null || c.id().length() > 128 || c.label() == null || c.label().length() > 128 || c.minX() > c.maxX() || c.minZ() > c.maxZ())) throw new IllegalArgumentException("invalid claims");
         if (!CLAIMS.containsKey(dimension) && !copy.isEmpty() && CLAIMS.size() >= 128) throw new IllegalArgumentException("too many claim dimensions");
         if (copy.isEmpty()) CLAIMS.remove(dimension); else CLAIMS.put(dimension, copy);
-        for (ServerPlayer p : sessionPlayers()) if (dimension.equals(p.level().dimension().identifier().toString())) sendItems(p, "claims_page", copy);
+        for (ServerPlayer p : sessionPlayers()) if (dimension.equals(ServerPlatform.dimensionId(p))) sendItems(p, "claims_page", copy);
     }
     private static void tick(ServerTickEvent.Post event) {
         if (server != event.getServer()) return;
@@ -464,7 +438,7 @@ public final class CollaborationServer {
             PlayerContext recipientContext = context(recipient);
             List<TeamPosition> positions = !recipientContext.team() || recipient.getTeam() == null || recipientContext.teamDisabled() ? List.of() :
                 players.stream().filter(p -> !p.getUUID().equals(recipient.getUUID()) && !p.isShiftKeyDown() && !p.isInvisible() && p.getTeam() == recipient.getTeam() && p.level().dimension().equals(recipient.level().dimension()) && context(p).team() && !context(p).teamDisabled())
-                .map(p -> new TeamPosition(p.getUUID(), p.getGameProfile().name(), p.level().dimension().identifier().toString(), p.getX(), p.getY(), p.getZ(), expiry)).toList();
+                .map(p -> new TeamPosition(p.getUUID(), ServerPlatform.playerName(p), ServerPlatform.dimensionId(p), p.getX(), p.getY(), p.getZ(), expiry)).toList();
             List<UUID> members = positions.stream().map(TeamPosition::id).toList();
             if (!Objects.equals(TEAM_MEMBERS.put(recipient.getUUID(), members), members) || ticks % 20 == 0) sendTeamPages(recipient, positions, serializedPositions);
         }
@@ -505,7 +479,7 @@ public final class CollaborationServer {
     }
     private static void commands(RegisterCommandsEvent e) {
         e.getDispatcher().register(Commands.literal("yangworldmap").then(Commands.literal("policy")
-            .requires(src -> src.getEntity() instanceof ServerPlayer p ? admin(p) : src.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.ADMINS)))
+            .requires(src -> src.getEntity() instanceof ServerPlayer p ? admin(p) : ServerPlatform.hasCommandLevel(src, PermissionLevel.ADMINS))
             .then(Commands.literal("reload").executes(ctx -> { ensureServer(ctx.getSource().getServer()); if (!load()) { ctx.getSource().sendFailure(Component.literal(policyError)); return 0; } broadcastPolicy(); ctx.getSource().sendSuccess(() -> Component.literal("Policy reloaded"), true); return 1; }))
             .then(Commands.literal("get").then(Commands.argument("key", StringArgumentType.word()).executes(ctx -> {
                 ensureServer(ctx.getSource().getServer()); String key = StringArgumentType.getString(ctx, "key");

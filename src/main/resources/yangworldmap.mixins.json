@@ -4,10 +4,8 @@
   "package": "moe.liar.yangworldmap.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
-    "BiomeManagerAccessor",
     "ClientPacketListenerMixin",
-    "ClientLevelMixin",
-    "GetServerDetailsTaskMixin"
+    "ClientLevelMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

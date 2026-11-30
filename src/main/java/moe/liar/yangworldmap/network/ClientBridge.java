@@ -6,16 +6,13 @@ package moe.liar.yangworldmap.network;
  * check the optional serverbound channel in send before using its client-only distributor.
  *
  * Message kinds: identity (worldId, dimension, player UUID, permissions, operatorLevel,
- * admin), policy_snapshot (ServerPolicy), admin_policy (editable unfiltered ServerPolicy),
- * policy_delta (baseVersion, version, exemptOperators, removed and added rule arrays),
+ * admin, claimActions), policy_snapshot (ServerPolicy), admin_policy (editable unfiltered ServerPolicy),
  * policy_error (string), team_page (sequence, zero-based index, count, positions array;
  * each position has epoch-millisecond expiresAt),
  * public_points (legacy PublicPoint array), claims (legacy Claim array),
  * public_points_page and claims_page (sequence, index, count, items array; explicitly
  * negotiated paging capabilities, with at most 128 items per assembled collection).
- * Apply a delta only when
- * baseVersion matches the current snapshot; otherwise requestPolicy. Remove one matching
- * rule for each entry in removed, then append added. Snapshots replace previous state.
+ * Snapshots replace previous state.
  * Buffer team pages by sequence and replace the prior team list only after all pages arrive;
  * discard incomplete older sequences. An empty team is sent as one empty page.
  */
