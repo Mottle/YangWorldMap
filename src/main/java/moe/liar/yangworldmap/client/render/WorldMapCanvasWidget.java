@@ -79,6 +79,14 @@ final class WorldMapCanvasWidget implements WidgetType {
     @Override
     public boolean focusable() { return true; }
 
+    static Double resolveY(Integer recordedHeight, Double fallbackY, double[] p, boolean isometric) {
+        if (recordedHeight == null) {
+            if (p.length > 2) return Double.valueOf(p[2]);
+            return fallbackY;
+        }
+        return Double.valueOf(isometric && p.length > 2 ? p[2] : recordedHeight.doubleValue());
+    }
+
     private static void clearCursor(MapViewState s, String dimension, String status) {
         s.cursorX = null;
         s.cursorY = null;
@@ -101,7 +109,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.cursorZ = p[1];
         s.cursorDimension = dimension;
         MapColumn column = m.terrain().column(dimension, s.displayedLayer(), MapWidgets.floor(p[0]), MapWidgets.floor(p[1]));
-        s.cursorY = column == null ? null : p.length > 2 ? p[2] : (double) column.height();
+        s.cursorY = column == null ? null : Double.valueOf(p.length > 2 ? p[2] : (double) column.height());
         if (column != null) {
             s.cursorStatus = "recorded";
         } else {
@@ -499,7 +507,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         r.fill(nx - nw / 2 - 2, ny - nh / 2 - 1, nw + 4, nh + 2, 0x90101318);
         r.text(northLabel, nx - nw / 2, ny - nh / 2, 0xffffffff, true);
 
-        int sidebarOffset = s.sidebarOpen ? Math.max(156, Math.min(280, (int) Math.round(b.width() * .48))) + 12 : 0;
+        int sidebarOffset = s.sidebarOpen ? Math.max(164, Math.min(280, (int) Math.round(b.width() * .48))) + 12 : 0;
         double barZoom = s.isometric ? s.zoom * Math.sqrt(5) : s.zoom;
         int barW = MapOverlayRenderer.scaleBarWidth(barZoom);
         int barX = b.x() + 10 + sidebarOffset;
@@ -782,9 +790,7 @@ final class WorldMapCanvasWidget implements WidgetType {
             int maxCz = multi ? s.selectionMaxChunkZ : cz;
             if (selected == null && !multi) s.clearChunkSelection();
             MapColumn col = m.terrain().column(d, s.displayedLayer(), bx, bz);
-            Double contextY = col == null
-                    ? (p.length > 2 ? p[2] : selected != null ? selected.y : null)
-                    : s.isometric && p.length > 2 ? p[2] : (double) col.height();
+            Double contextY = resolveY(col == null ? null : col.height(), selected == null ? null : selected.y, p, s.isometric);
             String biome = col != null && col.biome() != null && !col.biome().isBlank() ? UiLabels.biome(col.biome()) : "";
             var claim = MapOverlayRenderer.claimAt(m, d, bx, bz);
             String claimLabel = claim != null ? Objects.toString(claim.label(), "") : "";
@@ -952,7 +958,7 @@ final class WorldMapCanvasWidget implements WidgetType {
             }
             if (p == null) return false;
             Integer recorded = m.terrain().cachedHeight(d, s.displayedLayer(), MapWidgets.floor(p[0]), MapWidgets.floor(p[1]));
-            Double yVal = recorded == null ? (p.length > 2 ? p[2] : null) : s.isometric && p.length > 2 ? p[2] : Double.valueOf(recorded);
+            Double yVal = resolveY(recorded, null, p, s.isometric);
             m.createWaypoint(MapWidgets.floor(p[0]), yVal == null ? null : Math.floor(yVal), MapWidgets.floor(p[1]), d, recorded == null ? "unknown" : "map");
         } else {
             return false;

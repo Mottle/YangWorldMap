@@ -348,11 +348,11 @@
             },
             "props": {
               "widthPercent": 48.0,
-              "minWidth": 156,
+              "minWidth": 164,
               "maxWidth": 280,
               "alignment": "stretch",
-              "gap": 1,
-              "padding": 3,
+              "gap": 6,
+              "padding": 8,
               "paint": {
                 "type": "rounded",
                 "color": "#E61B1D21",
@@ -381,7 +381,7 @@
                     "id": "sidebar_content",
                     "type": "fallacy:column",
                     "layout": { "column": 0, "row": 0, "columnSpan": 220, "rowSpan": 150 },
-                    "props": { "widthPercent": 100.0, "heightPercent": 100.0, "minHeight": 226, "alignment": "stretch", "gap": 1 },
+                    "props": { "widthPercent": 100.0, "heightPercent": 100.0, "minHeight": 270, "alignment": "stretch", "gap": 6 },
                     "children": [
                       {
                         "id": "manager_header",
@@ -391,7 +391,7 @@
                           "rowSpan": 20
                         },
                         "props": {
-                          "gap": 3,
+                          "gap": 5,
                           "shrink": 0
                         },
                         "children": [
@@ -514,7 +514,7 @@
                           "rowSpan": 20
                         },
                         "props": {
-                          "gap": 3,
+                          "gap": 5,
                           "shrink": 0
                         },
                         "children": [
@@ -629,7 +629,7 @@
                         "type": "fallacy:dropdown",
                         "layout": {
                           "columnSpan": 220,
-                          "rowSpan": 20
+                          "rowSpan": 22
                         },
                         "props": {
                           "shrink": 0,
@@ -653,10 +653,10 @@
                         "type": "fallacy:column",
                         "layout": {
                           "columnSpan": 220,
-                          "rowSpan": 41
+                          "rowSpan": 45
                         },
                         "props": {
-                          "gap": 1,
+                          "gap": 5,
                           "shrink": 0,
                           "alignment": "stretch"
                         },
@@ -694,7 +694,7 @@
                               "rowSpan": 20
                             },
                             "props": {
-                              "gap": 3,
+                              "gap": 5,
                               "shrink": 0
                             },
                             "children": [
