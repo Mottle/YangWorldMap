@@ -78,6 +78,9 @@ public final class MapWidgets {
         if ("minecraft:the_end".equals(d)) return 8;
         return 15;
     }
+    public static TerrainEngine.ViewRequest currentViewRequest(MapClient m, MapViewState s, String dimension) {
+        return viewRequest(m, s, dimension, false);
+    }
     private static TerrainEngine.ViewRequest viewRequest(MapClient m,MapViewState s,String d,boolean minimap) {
         String mode=minimap?"color":s.colorLayer;
         if(!minimap && "color".equals(mode)) mode=bool(m,"layers.height",d)?"height":bool(m,"layers.biome",d)?"biome":bool(m,"layers.light",d)?"light":"color";

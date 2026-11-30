@@ -171,10 +171,13 @@ public final class UiResourceVerification {
                 }
             }
             if(document.id().equals("yangworldmap:exploration")) {
-                for(int[] size:List.of(new int[]{360,170},new int[]{420,214},new int[]{427,220})) {
-                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
-                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
-                    checkActionBounds(layout);
+                var exportDoc = document.withRoot(projectExplorationPage(document.root(), "export"));
+                for(int[] size:List.of(new int[]{360,170},new int[]{420,224},new int[]{427,220})) {
+                    for (var doc : List.of(document, exportDoc)) {
+                        var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(doc.root(),size[0],size[1],
+                                type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                        checkActionBounds(layout);
+                    }
                 }
             }
             if(document.id().equals("yangworldmap:profiles")) {
@@ -242,6 +245,19 @@ public final class UiResourceVerification {
         for(var child:box.children()){var found=findAbsolute(child,id,x,y);if(found!=null)return found;}
         return null;
     }
+    private static dev.fallacy.lib.ui.api.UiNode projectExplorationPage(dev.fallacy.lib.ui.api.UiNode node, String activePage) {
+        if ("point_row".equals(node.id())) {
+            var bindings = new HashMap<>(node.bindingRefs()); bindings.remove("collapsed");
+            boolean show = Set.of("measure", "route", "portal").contains(activePage);
+            node = node.withBindingRefs(bindings).withProperty("collapsed", !show);
+        }
+        if (node.id().startsWith("page_")) {
+            String page = node.id().substring("page_".length());
+            var bindings = new HashMap<>(node.bindingRefs()); bindings.remove("collapsed");
+            node = node.withBindingRefs(bindings).withProperty("collapsed", !page.equals(activePage));
+        }
+        return node.withChildren(node.children().stream().map(child -> projectExplorationPage(child, activePage)).toList());
+    }
     private static dev.fallacy.lib.ui.api.UiNode projectMapVisibility(dev.fallacy.lib.ui.api.UiNode node,boolean visible,boolean iso,boolean layers,boolean portal) {
         if(node.id().equals("sidebar_panel")) {
             var bindings=new HashMap<>(node.bindingRefs());bindings.remove("visible");
@@ -276,7 +292,7 @@ public final class UiResourceVerification {
     private static void checkActionBounds(dev.fallacy.lib.ui.layout.LayoutBox box) {
         var bounds=new dev.fallacy.lib.ui.api.GridRect(0,0,box.grid().columnSpan(),box.grid().rowSpan());
         for(var child:box.children()) {
-            if((child.node().type().equals("fallacy:button") || child.node().type().equals("fallacy:dropdown") || child.node().type().equals("fallacy:text_field"))
+            if((child.node().type().equals("fallacy:button") || child.node().type().equals("fallacy:dropdown") || child.node().type().equals("fallacy:text_field") || child.node().type().equals("fallacy:toggle"))
                     && !contains(bounds,child.grid()))throw new AssertionError("Control clipped by "+box.node().id()+": "+child.node().id()+" "+child.grid()+" in "+bounds);
             checkActionBounds(child);
         }

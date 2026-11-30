@@ -724,5 +724,11 @@
   "yangworldmap.ui.policy_exempt_operators_short": "Exempt operators",
   "yangworldmap.ui.entity_toggle_short": "Toggle entity",
   "yangworldmap.ui.hud_auto_size_short": "Auto size",
-  "yangworldmap.setting.worldmap.lighting": "Terrain day/night lighting"
+  "yangworldmap.setting.worldmap.lighting": "Terrain day/night lighting",
+  "yangworldmap.ui.exploration.export_lighting": "Lighting",
+  "yangworldmap.ui.exploration.export_claims": "Claims",
+  "yangworldmap.ui.exploration.export_explored": "Explored",
+  "yangworldmap.ui.exploration.export_explored_tip": "Fill bounds covering all recorded regions",
+  "yangworldmap.ui.exploration.explored_bounds_filled": "Filled explored bounds",
+  "yangworldmap.ui.exploration.no_explored_bounds": "No recorded terrain for this layer"
 }

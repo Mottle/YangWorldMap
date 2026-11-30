@@ -25,7 +25,7 @@
     "anchor": "center",
     "initialSize": [
       420,
-      214
+      224
     ],
     "draggable": true,
     "resizable": true,
@@ -43,7 +43,7 @@
       "column": 0,
       "row": 0,
       "columnSpan": 420,
-      "rowSpan": 214
+      "rowSpan": 224
     },
     "props": {
       "showScrollbar": true,
@@ -55,7 +55,7 @@
         "type": "fallacy:column",
         "layout": {
           "columnSpan": 420,
-          "rowSpan": 214,
+          "rowSpan": 224,
           "column": 0,
           "row": 0
         },
@@ -1100,10 +1100,10 @@
             "type": "fallacy:column",
             "layout": {
               "columnSpan": 404,
-              "rowSpan": 120
+              "rowSpan": 130
             },
             "props": {
-              "gap": 6,
+              "gap": 4,
               "alignment": "stretch",
               "grow": 1
             },
@@ -1256,6 +1256,186 @@
                 ]
               },
               {
+                "id": "export_overlays_row1",
+                "type": "fallacy:row",
+                "layout": {
+                  "columnSpan": 404,
+                  "rowSpan": 16
+                },
+                "props": {
+                  "gap": 4
+                },
+                "children": [
+                  {
+                    "id": "exp_lighting",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 78,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.export_lighting"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportLightingOn",
+                        "mode": "write"
+                      }
+                    }
+                  },
+                  {
+                    "id": "exp_chunk",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 78,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.chunk"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportChunkGridOn",
+                        "mode": "write"
+                      }
+                    }
+                  },
+                  {
+                    "id": "exp_region",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 78,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.region"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportRegionGridOn",
+                        "mode": "write"
+                      }
+                    }
+                  },
+                  {
+                    "id": "exp_waypoints",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 76,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.waypoints"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportWaypointsOn",
+                        "mode": "write"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "export_overlays_row2",
+                "type": "fallacy:row",
+                "layout": {
+                  "columnSpan": 404,
+                  "rowSpan": 16
+                },
+                "props": {
+                  "gap": 4
+                },
+                "children": [
+                  {
+                    "id": "exp_claims",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 78,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.export_claims"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportClaimsOn",
+                        "mode": "write"
+                      }
+                    }
+                  },
+                  {
+                    "id": "exp_routes",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 78,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.routes"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportRoutesOn",
+                        "mode": "write"
+                      }
+                    }
+                  },
+                  {
+                    "id": "exp_track",
+                    "type": "fallacy:toggle",
+                    "layout": {
+                      "columnSpan": 78,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.trackLayer"
+                      }
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportTrackOn",
+                        "mode": "write"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
                 "id": "export_row",
                 "type": "fallacy:row",
                 "layout": {
@@ -1274,7 +1454,9 @@
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 60
                     },
                     "bindings": {
                       "text": {
@@ -1284,10 +1466,29 @@
                     }
                   },
                   {
+                    "id": "exportExplored",
+                    "type": "fallacy:button",
+                    "layout": {
+                      "columnSpan": 76,
+                      "rowSpan": 20
+                    },
+                    "props": {
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.export_explored"
+                      },
+                      "tooltip": {
+                        "translate": "yangworldmap.ui.exploration.export_explored_tip"
+                      }
+                    },
+                    "events": {
+                      "activate": "exportExplored"
+                    }
+                  },
+                  {
                     "id": "export",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 56,
+                      "columnSpan": 50,
                       "rowSpan": 20
                     },
                     "props": {
@@ -1303,7 +1504,7 @@
                     "id": "cancel",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 48,
+                      "columnSpan": 44,
                       "rowSpan": 20
                     },
                     "props": {

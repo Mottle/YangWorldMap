@@ -7,8 +7,10 @@ import dev.fallacy.lib.ui.binding.MutableValue;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.client.render.MapViewState;
+import moe.liar.yangworldmap.client.render.MapWidgets;
 import moe.liar.yangworldmap.client.ui.UiLabels;
 import moe.liar.yangworldmap.core.*;
+import moe.liar.yangworldmap.terrain.TerrainEngine;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -17,10 +19,11 @@ import net.minecraft.network.chat.Component;
 /** Exploration tools. The caller owns registration and supplies the active map view. */
 public final class ExplorationUi {
     private static final String ID = "yangworldmap:exploration";
-    private static final String[] ACTIONS = {"measureAdd", "measureCursor", "measureClear", "route", "routeAdd", "up", "down", "skip", "navigate", "track", "trackClear", "trackSave", "trackNext", "trackRestore", "portalFirst", "portalLink", "portalNavigate", "teleport", "export", "cancel", "chunk", "region", "waypoints", "radar", "routes", "trackLayer", "height", "biome", "light"};
+    private static final String[] ACTIONS = {"measureAdd", "measureCursor", "measureClear", "route", "routeAdd", "up", "down", "skip", "navigate", "track", "trackClear", "trackSave", "trackNext", "trackRestore", "portalFirst", "portalLink", "portalNavigate", "teleport", "exportExplored", "export", "cancel", "chunk", "region", "waypoints", "radar", "routes", "trackLayer", "height", "biome", "light"};
     private static final String[] FIELDS = {"name", "minX", "minZ", "maxX", "maxZ"};
     private static final String[] PAGES = {"measure", "route", "portal", "track", "layers", "export"};
     private static final String[] LAYERS = {"chunk", "region", "waypoints", "radar", "routes", "trackLayer", "height", "biome", "light", "track"};
+    private static final String[] EXPORT_TOGGLES = {"exportLighting", "exportChunkGrid", "exportRegionGrid", "exportWaypoints", "exportClaims", "exportRoutes", "exportTrack"};
     private static final BindingSchema SCHEMA = schema();
     private ExplorationUi() {}
     private static Component t(String key) { return Component.translatable("yangworldmap.ui.exploration." + key); }
@@ -33,6 +36,7 @@ public final class ExplorationUi {
         for (String p : PAGES) b.value("hide_" + p, Boolean.class, false);
         b.value("hide_point", Boolean.class, false);
         for (String l : LAYERS) b.value(l + "On", Boolean.class, true);
+        for (String e : EXPORT_TOGGLES) b.value(e + "On", Boolean.class, true);
         for (String a : ACTIONS) b.action(a);
         return b.build();
     }
@@ -62,6 +66,13 @@ public final class ExplorationUi {
             List<Path> snapshots = List.of();
             int snapshotIndex;
             boolean confirmTrackClear;
+            boolean exportLighting = live && client() != null && client().active() ? client().enabled("worldmap.lighting") : true;
+            boolean exportChunkGrid = view.chunkGrid;
+            boolean exportRegionGrid = view.regionGrid;
+            boolean exportWaypoints = true;
+            boolean exportClaims = true;
+            boolean exportRoutes = view.showRoutes;
+            boolean exportTrack = view.showTrack;
             final List<Waypoint> measurement = view.measurement;
             {
                 if (view.pendingExportBounds != null && view.pendingExportBounds.length == 4) {
@@ -110,6 +121,60 @@ public final class ExplorationUi {
             }
             void ensureSnapshots() { MapClient c = client(); if (c != null && c.active() && !Objects.equals(snapshotInstance, c.instanceId())) refreshSnapshots(); }
             Path snapshot() { ensureSnapshots(); return snapshots.isEmpty() ? null : snapshots.get(Math.floorMod(snapshotIndex, snapshots.size())); }
+            boolean exportToggle(String key) { return switch (key) {
+                case "exportLighting" -> exportLighting; case "exportChunkGrid" -> exportChunkGrid;
+                case "exportRegionGrid" -> exportRegionGrid; case "exportWaypoints" -> exportWaypoints;
+                case "exportClaims" -> exportClaims; case "exportRoutes" -> exportRoutes;
+                default -> exportTrack; }; }
+            void setExportToggle(String key, boolean val) { switch (key) {
+                case "exportLighting" -> exportLighting = val; case "exportChunkGrid" -> exportChunkGrid = val;
+                case "exportRegionGrid" -> exportRegionGrid = val; case "exportWaypoints" -> exportWaypoints = val;
+                case "exportClaims" -> exportClaims = val; case "exportRoutes" -> exportRoutes = val;
+                default -> exportTrack = val; }; }
+            TerrainEngine.ExportOptions buildExportOptions(MapClient c) {
+                TerrainEngine.ViewRequest base = MapWidgets.currentViewRequest(c, view, c.dimension());
+                TerrainEngine.ViewRequest effective = exportLighting ? base
+                        : new TerrainEngine.ViewRequest(base.style(), base.mode(), base.shading(), base.unlitOverlay(), base.contours(), base.opaqueCoverage(), -1);
+                String dim = c.dimension();
+                List<TerrainEngine.ExportMarker> markers = new ArrayList<>();
+                if (exportWaypoints && c.enabled("waypoint.enabled") && c.enabled("waypoint.showOnMap")) {
+                    Set<String> disabledGroups = new HashSet<>();
+                    for (var grp : c.groups()) if (!grp.enabled) disabledGroups.add(grp.name);
+                    for (Waypoint w : c.waypoints()) if (w.deletedAt == 0 && w.enabled && w.globalVisible && Objects.equals(w.dimension, dim)
+                            && view.groupVisibility.getOrDefault(w.group, true) && !disabledGroups.contains(w.group))
+                        markers.add(new TerrainEngine.ExportMarker(w.x, w.z, w.name, w.color));
+                    if (view.showPublic) for (Waypoint w : c.publicWaypoints()) if (w.deletedAt == 0 && w.enabled && w.globalVisible && Objects.equals(w.dimension, dim)
+                            && view.groupVisibility.getOrDefault(w.group, true) && !disabledGroups.contains(w.group))
+                        markers.add(new TerrainEngine.ExportMarker(w.x, w.z, w.name, w.color));
+                }
+                List<TerrainEngine.ExportArea> claims = new ArrayList<>();
+                if (exportClaims) {
+                    for (var cl : c.claims()) if (Objects.equals(cl.dimension(), dim))
+                        claims.add(new TerrainEngine.ExportArea(cl.minX(), cl.minZ(), cl.maxX(), cl.maxZ(), cl.label(), cl.color()));
+                }
+                List<TerrainEngine.ExportPolyline> polylines = new ArrayList<>();
+                if (exportRoutes && c.enabled("navigation.routes")) {
+                    for (Route r : c.routes()) {
+                        List<double[]> seg = new ArrayList<>();
+                        for (Waypoint wp : r.points) {
+                            if (Objects.equals(wp.dimension, dim)) seg.add(new double[]{wp.x, wp.z});
+                            else { if (seg.size() >= 2) polylines.add(new TerrainEngine.ExportPolyline(seg, 0x55ccff, 2.5f)); seg = new ArrayList<>(); }
+                        }
+                        if (seg.size() >= 2) polylines.add(new TerrainEngine.ExportPolyline(seg, 0x55ccff, 2.5f));
+                    }
+                }
+                if (exportTrack && c.enabled("navigation.track")) {
+                    for (List<Track.Point> raw : c.track().segments) {
+                        List<double[]> seg = new ArrayList<>();
+                        for (Track.Point pt : raw) {
+                            if (Objects.equals(pt.dimension(), dim)) seg.add(new double[]{pt.x(), pt.z()});
+                            else { if (seg.size() >= 2) polylines.add(new TerrainEngine.ExportPolyline(seg, 0xf2b33d, 2.0f)); seg = new ArrayList<>(); }
+                        }
+                        if (seg.size() >= 2) polylines.add(new TerrainEngine.ExportPolyline(seg, 0xf2b33d, 2.0f));
+                    }
+                }
+                return new TerrainEngine.ExportOptions(effective, exportChunkGrid, exportRegionGrid, markers, claims, polylines);
+            }
         }
         State s = new State();
         BindingContext.Builder b = BindingContext.builder(SCHEMA)
@@ -138,6 +203,7 @@ public final class ExplorationUi {
         for (String p : PAGES) b.value("hide_" + p, Boolean.class, () -> !p.equals(s.page));
         b.value("hide_point", Boolean.class, () -> !Set.of("measure", "route", "portal").contains(s.page));
         for (String l : LAYERS) b.value(l + "On", Boolean.class, MutableValue.of(() -> s.layer(l), v -> { if (v != null && v != s.layer(l)) s.flip(l); }));
+        for (String e : EXPORT_TOGGLES) b.value(e + "On", Boolean.class, MutableValue.of(() -> s.exportToggle(e), v -> { if (v != null) s.setExportToggle(e, v); }));
         b.value("pointId",String.class,MutableValue.of(() -> s.pointId,v -> s.pointId=Objects.toString(v,"")))
          .value("routeId",String.class,MutableValue.of(() -> s.routeId,v -> { s.routeId=Objects.toString(v,""); s.routePoint=-1; }))
          .value("routePointId",String.class,MutableValue.of(() -> s.routePoint < 0 ? "" : Integer.toString(s.routePoint),v -> { try { int n=Integer.parseInt(v); Route r=s.route(); s.routePoint=r!=null && n>=0 && n<r.points.size() ? n : -1; } catch(RuntimeException e) { s.routePoint=-1; } }))
@@ -162,7 +228,8 @@ public final class ExplorationUi {
          .action("portalLink", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c == null || c.readOnly() || p == null || s.portal == null) return; Waypoint first = c.waypoints().stream().filter(w -> w.id.equals(s.portal) && w.deletedAt == 0).findFirst().orElse(null); if (first == null || first == p || Objects.equals(first.dimension,p.dimension) || first.linkedPortalId != null || p.linkedPortalId != null) { s.message("portal_invalid"); return; } first.linkedPortalId = p.id; p.linkedPortalId = first.id; first.type = "portal"; p.type = "portal"; c.markWaypointsChanged(); if (c.saveAllWaypoints()) { s.portal = null; s.message("saved"); } else s.message("save_failed"); })
          .action("portalNavigate", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && !c.navigateViaPortal(p)) s.message("portal_route_missing"); })
          .action("teleport", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && c.canTeleport(p) && c.teleportTo(p)) c.notify("yangworldmap.ui.exploration.teleported", p.name, "success"); })
-         .action("export", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled") || view.dimension != null && !view.dimension.equals(c.dimension()) || c.terrain().exportProgress().running() || s.export != null && !s.export.isDone()) return; try { int[] v = s.bounds(); long w = (long)v[2]-v[0]+1, h = (long)v[3]-v[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) throw new IllegalArgumentException(); Path dir = c.root().resolve("exports"); Files.createDirectories(dir); Path out = dir.resolve("region-" + UUID.randomUUID() + ".png"); s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1, v[0],v[1],v[2],v[3]); s.message("exporting"); CompletableFuture<Path> task = s.export; task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> { if (s.export != task) return; if (error == null) s.status = t("saved").getString() + ": " + path; else s.message(task.isCancelled() ? "cancelled" : "export_failed"); })); } catch (Exception e) { s.message("invalid_bounds"); } })
+         .action("exportExplored", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || (view.dimension != null && !view.dimension.equals(c.dimension()))) return; int[] bounds = c.terrain().recordedHorizontalBounds(c.dimension(), c.caveMode() ? c.layer() : -1); if (bounds == null) { s.message("no_explored_bounds"); return; } s.minX = Integer.toString(bounds[0]); s.minZ = Integer.toString(bounds[1]); s.maxX = Integer.toString(bounds[2]); s.maxZ = Integer.toString(bounds[3]); s.message("explored_bounds_filled"); })
+         .action("export", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled") || view.dimension != null && !view.dimension.equals(c.dimension()) || c.terrain().exportProgress().running() || s.export != null && !s.export.isDone()) return; try { int[] v = s.bounds(); long w = (long)v[2]-v[0]+1, h = (long)v[3]-v[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) throw new IllegalArgumentException(); Path dir = c.root().resolve("exports"); Files.createDirectories(dir); Path out = dir.resolve("region-" + UUID.randomUUID() + ".png"); s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1, v[0],v[1],v[2],v[3], s.buildExportOptions(c)); s.message("exporting"); CompletableFuture<Path> task = s.export; task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> { if (s.export != task) return; if (error == null) s.status = t("saved").getString() + ": " + path; else s.message(task.isCancelled() ? "cancelled" : "export_failed"); })); } catch (Exception e) { s.message("invalid_bounds"); } })
          .action("cancel", a -> { if (s.export != null) s.export.cancel(false); })
          .action("chunk", a -> view.chunkGrid = !view.chunkGrid).action("region", a -> view.regionGrid = !view.regionGrid)
          .action("waypoints", a -> view.showWaypoints = !view.showWaypoints).action("radar", a -> view.showRadar = !view.showRadar)

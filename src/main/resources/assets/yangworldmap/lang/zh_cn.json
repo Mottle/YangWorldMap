@@ -724,5 +724,11 @@
   "yangworldmap.ui.policy_exempt_operators_short": "豁免管理员",
   "yangworldmap.ui.entity_toggle_short": "切换实体",
   "yangworldmap.ui.hud_auto_size_short": "自动尺寸",
-  "yangworldmap.setting.worldmap.lighting": "地形昼夜与光源照明"
+  "yangworldmap.setting.worldmap.lighting": "地形昼夜与光源照明",
+  "yangworldmap.ui.exploration.export_lighting": "昼夜光照",
+  "yangworldmap.ui.exploration.export_claims": "领地",
+  "yangworldmap.ui.exploration.export_explored": "已探索范围",
+  "yangworldmap.ui.exploration.export_explored_tip": "自动填入当前维度/层所有已探索区域的范围",
+  "yangworldmap.ui.exploration.explored_bounds_filled": "已填入已探索区域范围",
+  "yangworldmap.ui.exploration.no_explored_bounds": "当前层尚无已记录地形"
 }
