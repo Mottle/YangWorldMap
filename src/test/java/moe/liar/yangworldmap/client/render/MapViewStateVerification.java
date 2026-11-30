@@ -149,6 +149,60 @@ public final class MapViewStateVerification {
         v.reset();
         check(v.measurement.isEmpty() && v.pendingExportBounds == null,
                 "reset clears measurement and pending export state");
+        int[] q1 = IsometricCache.quantizedHeightBounds(-5, 70);
+        int[] q2 = IsometricCache.quantizedHeightBounds(-60, 120);
+        int[] q3 = IsometricCache.quantizedHeightBounds(-65, 130);
+        check(q1[0] == -64 && q1[1] == 127 && q2[0] == -64 && q2[1] == 127,
+                "heights inside same 64-block bucket share cache bounds");
+        check(q3[0] == -128 && q3[1] == 191,
+                "crossing 64-block bucket expands quantized height bounds");
+        check(IsometricCache.suspendedMaxTiles() == 24,
+                "isometric suspend retains a bounded hotspot cache");
+        var vr5 = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false);
+        var vr7 = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 12);
+        check(vr5.lightingLevel() == -1 && vr7.lightingLevel() == 12,
+                "ViewRequest preserves legacy defaults and explicit lighting level");
+        check(!MapWidgets.useLinearFilter(1.0, 512)
+                && !MapWidgets.useLinearFilter(0.5, 1024)
+                && MapWidgets.useLinearFilter(0.75, 512)
+                && !MapWidgets.useLinearFilter(2.0, 512),
+                "Flat texture filter follows effective pixel-to-texel scale across LODs");
+        check(!IsometricCache.useLinearFilter(1.0, 0)
+                && !IsometricCache.useLinearFilter(0.5, 1)
+                && IsometricCache.useLinearFilter(0.75, 0)
+                && IsometricCache.useLinearFilter(0.25, 1),
+                "Isometric texture filter follows effective pixel-to-texel scale across LODs");
+        try (var iso = new IsometricCache()) {
+            var viewType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$View");
+            var keyType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$Key");
+            var tileType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$Tile");
+            var viewCtor = viewType.getDeclaredConstructor(moe.liar.yangworldmap.terrain.TerrainEngine.class, String.class, String.class,
+                    int.class, double.class, int.class, moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest.class, int.class, int.class);
+            var keyCtor = keyType.getDeclaredConstructor(viewType, int.class, int.class, long.class);
+            var tileCtor = tileType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, Object.class, boolean.class);
+            viewCtor.setAccessible(true); keyCtor.setAccessible(true); tileCtor.setAccessible(true);
+            Object view = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vr5, -64, 319);
+            var replaceTile = IsometricCache.class.getDeclaredMethod("replaceTile", keyType, tileType);
+            replaceTile.setAccessible(true);
+            for (int i = 0; i < 30; i++) {
+                Object k = keyCtor.newInstance(view, i, 0, 1L);
+                Object t = tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-test/" + i), new Object(), false);
+                replaceTile.invoke(iso, k, t);
+            }
+            var oldField = IsometricCache.class.getDeclaredField("old");
+            oldField.setAccessible(true);
+            oldField.set(iso, view);
+            iso.suspend();
+            var tilesField = IsometricCache.class.getDeclaredField("tiles");
+            tilesField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            java.util.Map<Object, Object> retained = (java.util.Map<Object, Object>) tilesField.get(iso);
+            check(retained.size() == 24, "isometric suspend trims GPU tile cache down to 24 hotspots (" + retained.size() + ")");
+            check(oldField.get(iso) == null, "isometric suspend clears pending rotation transition state");
+            check(!retained.containsKey(keyCtor.newInstance(view, 0, 0, 1L))
+                    && retained.containsKey(keyCtor.newInstance(view, 29, 0, 1L)),
+                    "isometric suspend evicts oldest entries and keeps most recent tiles");
+        }
         System.out.println("Map view regression checks passed.");
     }
 }

@@ -521,6 +521,6 @@ public final class MapUi {
         else if(needed==informationBand) informationBandShrink=0;
         return informationBand;
     }
-    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; STATE.reset(); MapWidgets.closeMinimapCache(); }
+    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; STATE.reset(); MapWidgets.closeMinimapCache(); MapWidgets.closeIsometricCache(); }
     public static void refreshHud() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; }
 }

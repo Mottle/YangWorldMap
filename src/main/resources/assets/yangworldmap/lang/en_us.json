@@ -723,5 +723,6 @@
   "yangworldmap.ui.exploration.teleport_short": "Teleport",
   "yangworldmap.ui.policy_exempt_operators_short": "Exempt operators",
   "yangworldmap.ui.entity_toggle_short": "Toggle entity",
-  "yangworldmap.ui.hud_auto_size_short": "Auto size"
+  "yangworldmap.ui.hud_auto_size_short": "Auto size",
+  "yangworldmap.setting.worldmap.lighting": "Terrain day/night lighting"
 }

@@ -58,7 +58,8 @@ final class MinimapCache implements AutoCloseable {
         lastUploadBytes=0;
         if(pinned) { GpuBudget.unpin(this); pinned=false; }
         int wanted=1; while(wanted<64 && coverage*1.5/wanted>SIZE) wanted*=2;
-        if(texture==null || !Objects.equals(instance,inst) || !Objects.equals(dimension,dim) || layer!=currentLayer || step!=wanted || !Objects.equals(request,view)) {
+        boolean structuralReset=texture==null || !Objects.equals(instance,inst) || !Objects.equals(dimension,dim) || layer!=currentLayer || step!=wanted;
+        if(structuralReset) {
             close(); instance=inst;dimension=dim;layer=currentLayer;step=wanted;request=view;
             GpuBudget.register(this,2,this::close);
             if(!GpuBudget.reserve(this,(long)SIZE*SIZE*4)) { GpuBudget.release(this); return; }
@@ -67,6 +68,9 @@ final class MinimapCache implements AutoCloseable {
             Minecraft.getInstance().getTextureManager().register(id,texture);
             // Initialize every physical slot before the ring can be drawn.
             upload(texture.getPixels(),0,0,SIZE,SIZE);
+        } else if(!Objects.equals(request,view)) {
+            request=view;
+            if(window) markRect(firstX,firstZ,(long)firstX+span,(long)firstZ+span,true);
         }
         GpuBudget.pin(this); pinned=true;
         NativeImage output=texture.getPixels(); if(output==null)return;

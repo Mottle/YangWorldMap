@@ -37,6 +37,8 @@ public final class MapWidgets {
     }
     /** Releases the shared live minimap ring cache on disconnect. */
     public static void closeMinimapCache() { Minimap.closeSharedCache(); }
+    /** Releases the shared live isometric cache on disconnect. */
+    public static void closeIsometricCache() { Canvas.closeSharedCache(); }
     /** Dispatches world-map shortcuts even when toolbar or sidebar widgets currently hold focus. */
     public static boolean handleCanvasKey(dev.fallacy.lib.ui.runtime.UiView view, KeyEvent e, MapViewState s) {
         MapClient m = MapClient.get();
@@ -61,10 +63,26 @@ public final class MapWidgets {
         return bool(m,"radar.showNames",d) && (!"player".equals(category) || bool(m,"player.showNames",d));
     }
     private static Waypoint target(MapClient m,String d) { return bool(m,"navigation.enabled",d)?m.navigation().target():null; }
+    private static int ambientSkyLight(MapClient m, String d) {
+        var level = Minecraft.getInstance().level;
+        if (level != null && Objects.equals(d, m.dimension())) {
+            if (!level.dimensionType().hasSkyLight()) return "minecraft:the_end".equals(d) ? 8 : 4;
+            int raw = Math.max(4, 15 - level.getSkyDarken());
+            if (raw >= 14) return 15;
+            if (raw >= 11) return 12;
+            if (raw >= 8) return 9;
+            if (raw >= 6) return 6;
+            return 4;
+        }
+        if ("minecraft:the_nether".equals(d)) return 4;
+        if ("minecraft:the_end".equals(d)) return 8;
+        return 15;
+    }
     private static TerrainEngine.ViewRequest viewRequest(MapClient m,MapViewState s,String d,boolean minimap) {
         String mode=minimap?"color":s.colorLayer;
         if(!minimap && "color".equals(mode)) mode=bool(m,"layers.height",d)?"height":bool(m,"layers.biome",d)?"biome":bool(m,"layers.light",d)?"light":"color";
-        return new TerrainEngine.ViewRequest(text(m,"worldmap.colorMode",d),mode,bool(m,"worldmap.heightShading",d),!minimap && (s.unlitOverlay || bool(m,"layers.unlit",d)),!minimap && s.contours,!minimap && s.displayedLayer()<0);
+        int lighting = "color".equals(mode) && bool(m,"worldmap.lighting",d) ? ambientSkyLight(m, d) : -1;
+        return new TerrainEngine.ViewRequest(text(m,"worldmap.colorMode",d),mode,bool(m,"worldmap.heightShading",d),!minimap && (s.unlitOverlay || bool(m,"layers.unlit",d)),!minimap && s.contours,!minimap && s.displayedLayer()<0,lighting);
     }
     private static final java.time.format.DateTimeFormatter RECORDED_TIME=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault());
     private static double cx(PixelRect b) { return b.x() + b.width() / 2.0; }
@@ -242,8 +260,11 @@ public final class MapWidgets {
         else r.fill(b,0xff22252a);
         drawTiles(r,b,tiles,x,z,zoom);
     }
+    static boolean useLinearFilter(double zoom, int sourceSize) { return zoom * (sourceSize / 512.0) < 0.99; }
     private static void drawTiles(UiRenderContext r, PixelRect b, List<MapTile> tiles, double x, double z, double zoom) {
+        var textures = Minecraft.getInstance().getTextureManager();
         for (MapTile t : tiles) {
+            if (textures.getTexture(t.texture()) instanceof FilterableDynamicTexture filterable) filterable.setLinearFilter(useLinearFilter(zoom, t.sourceSize()));
             int left=ir(cx(b)+(t.x()-x)*zoom), top=ir(cy(b)+(t.z()-z)*zoom);
             int right=ir(cx(b)+(t.x()+(double)t.size()-x)*zoom);
             int bottom=ir(cy(b)+(t.z()+(double)t.size()-z)*zoom);
@@ -491,6 +512,15 @@ public final class MapWidgets {
         return best;
     }
     private static final class Canvas implements WidgetType {
+        private static IsometricCache sharedIsoCache;
+        static void closeSharedCache() { if (sharedIsoCache != null) { sharedIsoCache.close(); sharedIsoCache = null; } }
+        private static void suspendOrCloseIso(WidgetContext c) {
+            if (c.state("map.isoCache") instanceof IsometricCache cache) {
+                if (cache == sharedIsoCache) cache.suspend();
+                else cache.close();
+                c.putState("map.isoCache", null);
+            }
+        }
         private record Press(double x, double y, double lastX, double lastY, boolean doubleClick, boolean dragged, boolean selecting, int startChunkX, int startChunkZ) {}
         public String id(){return "yangworldmap:map_canvas";} public LayoutKind layoutKind(){return LayoutKind.LEAF;} public boolean focusable(){return true;}
         private static void clearCursor(MapViewState s,String dimension,String status) {
@@ -532,7 +562,7 @@ public final class MapWidgets {
             }
             return true;
         }
-        public void unmounted(WidgetContext c) { if(state(c).ownsContextMenu(c.state("map.menuSession"))) state(c).closeContextMenu(); if(c.state("map.isoCache") instanceof IsometricCache cache) cache.close(); c.putState("map.isoCache",null); if(c.state("map.flatPins") instanceof FlatPins pins) pins.close(); c.putState("map.flatPins",null); clearCursor(state(c),null,"outside"); }
+        public void unmounted(WidgetContext c) { if(state(c).ownsContextMenu(c.state("map.menuSession"))) state(c).closeContextMenu(); suspendOrCloseIso(c); if(c.state("map.flatPins") instanceof FlatPins pins) pins.close(); c.putState("map.flatPins",null); clearCursor(state(c),null,"outside"); }
         private static final int MENU_ROW=14, MENU_SEP=5;
         private static int menuHeaderHeight(MenuContext target) { return target != null && target.waypoint() == null ? 24 : 14; }
         private static String[] menuActions(WidgetContext c, MapViewState s) {
@@ -711,13 +741,13 @@ public final class MapWidgets {
             MapClient m=MapClient.get(); if(m==null || m.terrain()==null) return;
             MapViewState s=state(c);
             s.canvasBounds=c.bounds(); s.canvasMouseX=c.mouseX(); s.canvasMouseY=c.mouseY();
-            if(!m.active()) { if(c.state("map.isoCache") instanceof IsometricCache cache) { cache.close(); c.putState("map.isoCache",null); } c.render().fill(c.bounds(),0xff22252a); c.render().text(m.recordingStatus(),c.bounds().x()+5,c.bounds().y()+5,0xffffffff,true); return; }
+            if(!m.active()) { suspendOrCloseIso(c); c.render().fill(c.bounds(),0xff22252a); c.render().text(m.recordingStatus(),c.bounds().x()+5,c.bounds().y()+5,0xffffffff,true); return; }
             Coordinates.Position pos=m.currentPosition();
             if(s.following && pos!=null && pos.dimension()!=null && !Objects.equals(dim(s,m),pos.dimension())) { s.setDimension(pos.dimension()); s.follow(); }
             String d=dim(s,m); if(d==null) return;
             var enabled=m.settings().effective("worldmap.enabled",instance(m),d);
             if(!Boolean.TRUE.equals(enabled.value())) {
-                if(c.state("map.isoCache") instanceof IsometricCache cache) { cache.close(); c.putState("map.isoCache",null); }
+                suspendOrCloseIso(c);
                 clearCursor(s,d,"disabled");
                 PixelRect b=c.bounds(); var r=c.render(); r.fill(b,0xff22252a);
                 boolean server=enabled.source()!=null && enabled.source().startsWith("server_");
@@ -729,7 +759,7 @@ public final class MapWidgets {
             s.synchronize(); s.setIsometric(s.isometric); s.advanceZoom();
             String disabledKey=s.disabledLayerKey(m,d,s.displayedLayer());
             if(disabledKey!=null) {
-                if(c.state("map.isoCache") instanceof IsometricCache cache) { cache.close(); c.putState("map.isoCache",null); }
+                suspendOrCloseIso(c);
                 s.closeContextMenu();
                 var rule=m.settings().effective(disabledKey,instance(m),d);
                 clearCursor(s,d,"disabled");
@@ -746,11 +776,19 @@ public final class MapWidgets {
             }
             if(s.isometric) {
                 if(c.state("map.flatPins") instanceof FlatPins pins) {pins.close();c.putState("map.flatPins",null);}
-                IsometricCache cache=(IsometricCache)c.state("map.isoCache");
-                if(cache==null) {cache=new IsometricCache();c.putState("map.isoCache",cache);}
+                boolean live=c.service(MapViewState.class)!=null;
+                IsometricCache cache;
+                if(live) {
+                    if(sharedIsoCache==null) sharedIsoCache=new IsometricCache();
+                    cache=sharedIsoCache;
+                    c.putState("map.isoCache",cache);
+                } else {
+                    cache=(IsometricCache)c.state("map.isoCache");
+                    if(cache==null) {cache=new IsometricCache();c.putState("map.isoCache",cache);}
+                }
                 cache.render(r,b,m.terrain(),instance(m),d,s,viewRequest(m,s,d,false));
             } else {
-                if(c.state("map.isoCache") instanceof IsometricCache cache) {cache.close();c.putState("map.isoCache",null);}
+                suspendOrCloseIso(c);
                 FlatPins pins=(FlatPins)c.state("map.flatPins");
                 if(pins==null) {pins=new FlatPins();c.putState("map.flatPins",pins);}
                 tiles(r,b,m,s,d,s.centerX,s.centerZ,s.zoom,s.displayedLayer(),pins);

@@ -447,7 +447,7 @@ public final class MapSettings {
             choice(m,"minimap.preset."+name+".shape","square","square","circle"); add(m,"minimap.preset."+name,false,"rotate");
             integer(m,"minimap.preset."+name+".x",0,-10000,10000); integer(m,"minimap.preset."+name+".y",0,-10000,10000);
         }
-        add(m,"worldmap",true,"enabled","showPlayer","heightShading","smoothZoom"); add(m,"worldmap",false,"chunkGrid","regionGrid","isometric");
+        add(m,"worldmap",true,"enabled","showPlayer","heightShading","smoothZoom","lighting"); add(m,"worldmap",false,"chunkGrid","regionGrid","isometric");
         decimal(m,"worldmap.isometric.heightScale",1.0,0.5,2.0);
         choice(m,"worldmap.mapType","auto","auto","surface","cave"); choice(m,"worldmap.colorMode","texture","texture","vanilla");
         add(m,"mapType",true,"surfaceEnabled","caveEnabled");
