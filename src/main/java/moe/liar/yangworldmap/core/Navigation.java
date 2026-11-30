@@ -38,6 +38,8 @@ public class Navigation {
         if (target != null && target.deletedAt != 0) { clear(); return false; }
         if (target == null || arrived || !Objects.equals(dimension, target.dimension) || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z) || !Double.isFinite(target.x) || !Double.isFinite(target.z) || (target.y != null && !Double.isFinite(target.y))) return false;
         if (Math.hypot(x - target.x, z - target.z) > horizontal || (target.y != null && Math.abs(y - target.y) > vertical)) return false;
-        arrived = true; if (!keepOnArrival) target = null; return true;
+        if (keepOnArrival) arrived = true;
+        else clear();
+        return true;
     }
 }

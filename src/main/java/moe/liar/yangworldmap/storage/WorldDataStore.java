@@ -58,11 +58,20 @@ public class WorldDataStore {
     private static String id(String id) { if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw new IllegalArgumentException("Invalid internal ID"); return id; }
     private Path instanceDir(String instance) { return root.resolve("instances").resolve(id(instance)); }
     private Path data(String instance, String kind) { return instanceDir(instance).resolve(kind + ".json"); }
-    public byte[] readRawProfiles() throws IOException { Path path = profilesPath(); if (Files.size(path) > MAX_FILE) throw new IOException("File too large"); return Files.readAllBytes(path); }
+    public synchronized byte[] readRawProfiles() throws IOException { Path path = profilesPath(); if (Files.size(path) > MAX_FILE) throw new IOException("File too large"); return Files.readAllBytes(path); }
     /** Inspect an unsupported file without interpreting or modifying it. */
-    public byte[] readRaw(String instance, String kind) throws IOException {
+    public synchronized byte[] readRaw(String instance, String kind) throws IOException {
         if (!Set.of("waypoints", "groups", "routes", "track").contains(kind)) throw new IllegalArgumentException("Unknown data kind");
         Path path = data(instance, kind); if (Files.size(path) > MAX_FILE) throw new IOException("File too large"); return Files.readAllBytes(path);
+    }
+    private static void atomicMove(Path from, Path to, boolean replace) throws IOException {
+        try {
+            if (replace) Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING);
+            else Files.move(from, to, ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            if (replace) Files.move(from, to, REPLACE_EXISTING);
+            else Files.move(from, to);
+        }
     }
     private static JsonObject envelope(Object value) { JsonObject o = new JsonObject(); o.addProperty("version", VERSION); o.add("data", GSON.toJsonTree(value)); return o; }
     private static JsonElement read(Path path) throws IOException {
@@ -70,7 +79,10 @@ public class WorldDataStore {
         try (Reader r = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             JsonObject o = JsonParser.parseReader(r).getAsJsonObject();
             JsonElement v = o.get("version");
-            if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber() || !"1".equals(v.getAsString())) throw new UnsupportedVersionException("Unsupported data version: " + path);
+            if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber()) throw new IOException("Missing data version: " + path);
+            double version = v.getAsDouble();
+            if (!Double.isFinite(version) || version != Math.rint(version) || version < 1) throw new IOException("Invalid data version: " + path);
+            if (version > VERSION) throw new UnsupportedVersionException("Unsupported data version: " + path);
             if (!o.has("data") || o.get("data").isJsonNull()) throw new IOException("Missing data: " + path);
             return o.get("data");
         } catch (JsonParseException | IllegalStateException | NumberFormatException e) { throw new IOException("Invalid data: " + path, e); }
@@ -95,10 +107,10 @@ public class WorldDataStore {
             try (FileChannel c = FileChannel.open(tmp, WRITE, TRUNCATE_EXISTING)) { ByteBuffer b = ByteBuffer.wrap(bytes); while (b.hasRemaining()) c.write(b); c.force(true); }
             if (Files.exists(path)) {
                 Path backupTmp = Files.createTempFile(path.getParent(), ".ywm-backup-", ".tmp");
-                try { Files.copy(path, backupTmp, REPLACE_EXISTING); try (FileChannel c = FileChannel.open(backupTmp, WRITE)) { c.force(true); } Files.move(backupTmp, path.resolveSibling(path.getFileName() + ".bak"), ATOMIC_MOVE, REPLACE_EXISTING); } finally { Files.deleteIfExists(backupTmp); }
+                try { Files.copy(path, backupTmp, REPLACE_EXISTING); try (FileChannel c = FileChannel.open(backupTmp, WRITE)) { c.force(true); } atomicMove(backupTmp, path.resolveSibling(path.getFileName() + ".bak"), true); } finally { Files.deleteIfExists(backupTmp); }
             }
             failureHook.check("write", path);
-            Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING);
+            atomicMove(tmp, path, true);
             // The bytes were validated before writing, so the new file needs no re-parse.
             verified.remove(path);
             try { failureHook.check("stamp", path); verified.put(path, stamp(path)); }
@@ -169,7 +181,7 @@ public class WorldDataStore {
         }
     }
     static void validateWaypoint(Waypoint p) throws IOException {
-        if (p == null || p.id == null || p.id.isBlank() || p.name == null || p.dimension == null || p.dimension.isBlank() || p.group == null || !Double.isFinite(p.x) || !Double.isFinite(p.z) || (p.y != null && !Double.isFinite(p.y))) throw new IOException("Invalid waypoint");
+        if (p == null || p.id == null || p.id.isBlank() || p.name == null || p.dimension == null || p.dimension.isBlank() || p.group == null || p.deletedAt < 0 || !Double.isFinite(p.x) || !Double.isFinite(p.z) || (p.y != null && !Double.isFinite(p.y))) throw new IOException("Invalid waypoint");
     }
     private static void validateProfiles(List<?> profiles) throws IOException {
         Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), bindings = new HashSet<>();
@@ -235,14 +247,14 @@ public class WorldDataStore {
         if (Files.exists(path)) try { read(path); } catch (UnsupportedVersionException e) { throw e; } catch (IOException corrupt) { /* explicit recovery of corrupt data */ }
         // Preserve the backup and install a validated copy even when the primary is corrupt.
         Path tmp = Files.createTempFile(path.getParent(), ".restore-", ".tmp");
-        try { Files.copy(backup, tmp, REPLACE_EXISTING); try (FileChannel c = FileChannel.open(tmp, WRITE)) { c.force(true); } Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING); } finally { Files.deleteIfExists(tmp); }
+        try { Files.copy(backup, tmp, REPLACE_EXISTING); try (FileChannel c = FileChannel.open(tmp, WRITE)) { c.force(true); } atomicMove(tmp, path, true); } finally { Files.deleteIfExists(tmp); }
     }
-    public synchronized void restoreProfilesBackup() throws IOException { Path p = profilesPath(), b = p.resolveSibling("profiles.json.bak"); validate(b, "profiles"); if (Files.exists(p)) try { read(p); } catch (UnsupportedVersionException e) { throw e; } catch (IOException corrupt) { /* explicit recovery */ } Path t = Files.createTempFile(root, ".restore-", ".tmp"); try { Files.copy(b,t,REPLACE_EXISTING); try (FileChannel c = FileChannel.open(t, WRITE)) { c.force(true); } Files.move(t,p,ATOMIC_MOVE,REPLACE_EXISTING); profiles = null; } finally { Files.deleteIfExists(t); } }
+    public synchronized void restoreProfilesBackup() throws IOException { Path p = profilesPath(), b = p.resolveSibling("profiles.json.bak"); validate(b, "profiles"); if (Files.exists(p)) try { read(p); } catch (UnsupportedVersionException e) { throw e; } catch (IOException corrupt) { /* explicit recovery */ } Path t = Files.createTempFile(root, ".restore-", ".tmp"); try { Files.copy(b,t,REPLACE_EXISTING); try (FileChannel c = FileChannel.open(t, WRITE)) { c.force(true); } atomicMove(t,p,true); profiles = null; } finally { Files.deleteIfExists(t); } }
     public synchronized void bind(WorldProfile profile, String binding) throws IOException { Objects.requireNonNull(binding); if (binding.isBlank()) throw new IllegalArgumentException("Empty binding"); for (WorldProfile p : profiles()) if (p != profile && p.bindings.contains(binding)) throw new IllegalArgumentException("Binding already belongs to another profile"); if (!profile.bindings.contains(binding)) profile.bindings.add(binding); }
-    public List<MapInstance> match(WorldProfile p, String dimension, String fingerprint) { if (dimension == null || fingerprint == null || fingerprint.isBlank()) return List.of(); return p.instances.stream().filter(i -> i.fingerprints.getOrDefault(dimension, List.of()).contains(fingerprint)).toList(); }
-    public void addFingerprint(MapInstance instance, String dimension, String fingerprint) { if (dimension == null || dimension.isBlank() || fingerprint == null || fingerprint.isBlank()) throw new IllegalArgumentException("Empty fingerprint"); List<String> values = instance.fingerprints.computeIfAbsent(dimension, k -> new ArrayList<>()); if (!values.contains(fingerprint)) values.add(fingerprint); }
+    public synchronized List<MapInstance> match(WorldProfile p, String dimension, String fingerprint) { if (dimension == null || fingerprint == null || fingerprint.isBlank()) return List.of(); return p.instances.stream().filter(i -> i.fingerprints.getOrDefault(dimension, List.of()).contains(fingerprint)).toList(); }
+    public synchronized void addFingerprint(MapInstance instance, String dimension, String fingerprint) { if (dimension == null || dimension.isBlank() || fingerprint == null || fingerprint.isBlank()) throw new IllegalArgumentException("Empty fingerprint"); List<String> values = instance.fingerprints.computeIfAbsent(dimension, k -> new ArrayList<>()); if (!values.contains(fingerprint)) values.add(fingerprint); }
     public record MergePreview(List<String> duplicateBindings, List<String> duplicateInstanceIds) {}
-    public MergePreview previewMerge(WorldProfile target, WorldProfile source) { Set<String> ids = new HashSet<>(); target.instances.forEach(i -> ids.add(i.id)); return new MergePreview(source.bindings.stream().filter(target.bindings::contains).toList(), source.instances.stream().map(i -> i.id).filter(ids::contains).toList()); }
+    public synchronized MergePreview previewMerge(WorldProfile target, WorldProfile source) { Set<String> ids = new HashSet<>(); target.instances.forEach(i -> ids.add(i.id)); return new MergePreview(source.bindings.stream().filter(target.bindings::contains).toList(), source.instances.stream().map(i -> i.id).filter(ids::contains).toList()); }
     /** Backup both profiles and instance files before modifying metadata. */
     public synchronized void merge(WorldProfile target, WorldProfile source, Path backupZip) throws IOException {
         if (target == source || !profiles().contains(target) || !profiles().contains(source)) throw new IllegalArgumentException("Unknown or identical profiles");
@@ -262,7 +274,7 @@ public class WorldDataStore {
         try {
             for (MapInstance instance:profile.instances) for (Path original:instanceTrees(instance.id, true)) {
                 if (!Files.exists(original)) continue;
-                Path target=staging.resolve(UUID.randomUUID().toString()); Files.move(original,target,ATOMIC_MOVE); moved.put(original,target);
+                Path target=staging.resolve(UUID.randomUUID().toString()); atomicMove(original,target,false); moved.put(original,target);
             }
             profiles.remove(profile);
             try { saveProfiles(); }
@@ -272,10 +284,12 @@ public class WorldDataStore {
                 try {
                     if (Files.exists(entry.getValue())) {
                         failureHook.check("delete-restore", entry.getKey());
-                        Files.createDirectories(entry.getKey().getParent()); Files.move(entry.getValue(),entry.getKey(),ATOMIC_MOVE);
+                        Files.createDirectories(entry.getKey().getParent()); atomicMove(entry.getValue(),entry.getKey(),false);
                     }
                 } catch (IOException | RuntimeException restore) { ex.addSuppressed(restore); }
             }
+            try (var remaining = Files.list(staging)) { if (remaining.findAny().isEmpty()) Files.deleteIfExists(staging); }
+            catch (IOException ignored) { }
             throw ex;
         }
         try { failureHook.check("delete-cleanup", staging); deleteTree(staging); }
@@ -320,6 +334,18 @@ public class WorldDataStore {
         int height = Integer.parseInt(m.group(3));
         return height >= 1 && height <= 256 && (p[3].equals("surface") || p[3].endsWith("_h" + height));
     }
+    private static boolean ignorableFile(Path f) {
+        String name = f.getFileName().toString();
+        return name.endsWith(".tmp") || name.equals(".DS_Store") || name.equals("Thumbs.db") || name.equals("desktop.ini");
+    }
+    private static boolean instanceEntry(String name) {
+        String[] p = name.split("/", -1);
+        if (p.length == 3 && p[0].equals("instances") && p[1].matches("[A-Za-z0-9_-]{1,128}"))
+            return p[2].matches("(?:waypoints|groups|routes|track)\\.json(?:\\.bak)?");
+        if (p.length == 4 && p[0].equals("instances") && p[1].matches("[A-Za-z0-9_-]{1,128}") && p[2].equals("tracks"))
+            return p[3].matches("[A-Za-z0-9._-]{1,160}\\.json");
+        return false;
+    }
     private static void exportTree(ZipOutputStream zip, Path dir, String prefix, boolean terrain, long[] limits) throws IOException {
         if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return;
         if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unsafe archive directory: " + dir);
@@ -328,6 +354,7 @@ public class WorldDataStore {
                 if (Files.isSymbolicLink(f)) throw new IOException("Symbolic link in archive source: " + f);
                 if (Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) continue;
                 if (!Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unsafe archive file: " + f);
+                if (ignorableFile(f)) continue;
                 String entry = prefix + dir.relativize(f).toString().replace(File.separatorChar, '/');
                 if (terrain && !terrainName(entry)) throw new IOException("Invalid terrain path: " + entry);
                 long size = Files.size(f); if (size > MAX_FILE || (limits[0] += size) > MAX_ARCHIVE || ++limits[1] > 10000) throw new IOException("Archive too large");
@@ -350,15 +377,18 @@ public class WorldDataStore {
             }
         }
         Path temp = Files.createTempFile(parent, ".export-", ".tmp");
-        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temp))) {
-            byte[] manifest = bytes(selected); if (manifest.length > MAX_FILE) throw new IOException("Manifest too large");
-            zip.putNextEntry(new ZipEntry("profiles.json")); zip.write(manifest); zip.closeEntry(); long[] limits = {manifest.length, 1};
-            for (WorldProfile p : selected) for (MapInstance i : p.instances) { String iid = id(i.id), hashed = hash(iid);
-                exportTree(zip, instanceDir(iid), "instances/" + iid + "/", false, limits);
-                exportTree(zip, root.resolve("terrain").resolve(hashed), "terrain/" + hashed + "/", true, limits);
+        try {
+            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temp))) {
+                byte[] manifest = bytes(selected); if (manifest.length > MAX_FILE) throw new IOException("Manifest too large");
+                zip.putNextEntry(new ZipEntry("profiles.json")); zip.write(manifest); zip.closeEntry(); long[] limits = {manifest.length, 1};
+                for (WorldProfile p : selected) for (MapInstance i : p.instances) { String iid = id(i.id), hashed = hash(iid);
+                    exportTree(zip, instanceDir(iid), "instances/" + iid + "/", false, limits);
+                    exportTree(zip, root.resolve("terrain").resolve(hashed), "terrain/" + hashed + "/", true, limits);
+                }
             }
-        } catch (IOException | RuntimeException e) { Files.deleteIfExists(temp); throw e; }
-        try { Files.move(temp, destination, ATOMIC_MOVE); } finally { Files.deleteIfExists(temp); }
+            try (FileChannel c = FileChannel.open(temp, WRITE)) { c.force(true); }
+            atomicMove(temp, destination, false);
+        } finally { Files.deleteIfExists(temp); }
     }
     /** Import is staged and rejects IDs/bindings that already exist. No archive path can escape staging. */
     public synchronized List<WorldProfile> importArchive(Path archive) throws IOException {
@@ -373,24 +403,24 @@ public class WorldDataStore {
                     String clean = entry.isDirectory() && name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
                     Path relative = Path.of(clean); Path out = staging.resolve(relative).normalize(); if (!out.startsWith(staging) || out.equals(staging) || !relative.normalize().toString().replace(File.separatorChar, '/').equals(clean)) throw new IOException("Unsafe archive path");
                     if (entry.isDirectory()) {
-                        if (!clean.matches("instances(?:/[A-Za-z0-9_-]{1,128}(?:/[^/]+)*)?") && !clean.matches("terrain(?:/[0-9a-f]{64}(?:/[0-9a-f]{64}(?:/(?:surface|layer_[0-9]+_h[0-9]+))?)?)?")) throw new IOException("Unexpected archive directory: " + name);
+                        if (!clean.matches("instances(?:/[A-Za-z0-9_-]{1,128}(?:/tracks)?)?") && !clean.matches("terrain(?:/[0-9a-f]{64}(?:/[0-9a-f]{64}(?:/(?:surface|layer_[0-9]+_h[0-9]+))?)?)?")) throw new IOException("Unexpected archive directory: " + name);
                         if (zip.read() != -1) throw new IOException("Directory entry contains data");
                         Files.createDirectories(out); continue;
                     }
-                    if (!name.equals("profiles.json") && !name.matches("instances/[A-Za-z0-9_-]{1,128}/[^/]+(?:/[^/]+)*") && !terrainName(name)) throw new IOException("Unexpected archive entry: " + name);
+                    if (!name.equals("profiles.json") && !instanceEntry(name) && !terrainName(name)) throw new IOException("Unexpected archive entry: " + name);
                     Files.createDirectories(out.getParent()); long size = 0;
                     try (OutputStream os = Files.newOutputStream(out, CREATE_NEW)) { int n; while ((n = zip.read(buffer)) != -1) { size += n; total += n; if (size > MAX_FILE || total > MAX_ARCHIVE) throw new IOException("Archive too large"); os.write(buffer,0,n); } }
                 }
             }
             Path manifest = staging.resolve("profiles.json"); if (!Files.isRegularFile(manifest)) throw new IOException("Missing manifest");
             List<WorldProfile> imported = loadValidated(manifest, "profiles", typeFor("profiles"));
-            Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), bindings = new HashSet<>();
-            for (WorldProfile p : profiles()) { profileIds.add(id(p.id)); bindings.addAll(p.bindings); for (MapInstance i : p.instances) instanceIds.add(id(i.id)); }
+            Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), instanceIdsLower = new HashSet<>(), bindings = new HashSet<>();
+            for (WorldProfile p : profiles()) { profileIds.add(id(p.id)); bindings.addAll(p.bindings); for (MapInstance i : p.instances) { String iid = id(i.id); instanceIds.add(iid); instanceIdsLower.add(iid.toLowerCase(Locale.ROOT)); } }
             Set<String> importedInstances = new HashSet<>();
             for (WorldProfile p : imported) {
                 if (p == null || !profileIds.add(id(p.id)) || p.bindings == null || p.instances == null) throw new IOException("Invalid or conflicting profile");
                 for (String b : p.bindings) if (b == null || b.isBlank() || !bindings.add(b)) throw new IOException("Conflicting binding");
-                for (MapInstance i : p.instances) { if (i == null || !instanceIds.add(id(i.id)) || i.fingerprints == null) throw new IOException("Conflicting instance"); importedInstances.add(i.id); if (Files.exists(instanceDir(i.id), LinkOption.NOFOLLOW_LINKS)) throw new IOException("Instance directory exists"); }
+                for (MapInstance i : p.instances) { if (i == null || !instanceIds.add(id(i.id)) || !instanceIdsLower.add(i.id.toLowerCase(Locale.ROOT)) || i.fingerprints == null) throw new IOException("Conflicting instance"); importedInstances.add(i.id); if (Files.exists(instanceDir(i.id), LinkOption.NOFOLLOW_LINKS)) throw new IOException("Instance directory exists"); }
             }
             Path dirs = staging.resolve("instances"); if (Files.exists(dirs)) try (var children = Files.list(dirs)) { for (Path dir : children.toList()) if (!Files.isDirectory(dir) || !importedInstances.contains(dir.getFileName().toString())) throw new IOException("Unreferenced instance data"); }
             Path terrain = staging.resolve("terrain"); Set<String> hashes = new HashSet<>(); for (String iid : importedInstances) hashes.add(hash(iid));
@@ -408,8 +438,8 @@ public class WorldDataStore {
             for (String h : hashes) if (Files.exists(terrain.resolve(h)) && Files.exists(root.resolve("terrain").resolve(h), LinkOption.NOFOLLOW_LINKS)) throw new IOException("Terrain directory exists");
             if (Files.isSymbolicLink(root.resolve("instances")) || Files.isSymbolicLink(root.resolve("terrain"))) throw new IOException("Unsafe destination directory");
             Files.createDirectories(root.resolve("instances"));
-            for (String iid : importedInstances) { Path from = staging.resolve("instances").resolve(iid); if (Files.exists(from)) { Path to = instanceDir(iid); Files.move(from,to,ATOMIC_MOVE); installed.add(to); } }
-            if (Files.exists(terrain)) { Files.createDirectories(root.resolve("terrain")); for (String h : hashes) { Path from = terrain.resolve(h); if (Files.exists(from)) { Path to = root.resolve("terrain").resolve(h); Files.move(from, to, ATOMIC_MOVE); installed.add(to); } } }
+            for (String iid : importedInstances) { Path from = staging.resolve("instances").resolve(iid); if (Files.exists(from)) { Path to = instanceDir(iid); atomicMove(from,to,false); installed.add(to); } }
+            if (Files.exists(terrain)) { Files.createDirectories(root.resolve("terrain")); for (String h : hashes) { Path from = terrain.resolve(h); if (Files.exists(from)) { Path to = root.resolve("terrain").resolve(h); atomicMove(from, to, false); installed.add(to); } } }
             profiles.addAll(imported);
             try { saveProfiles(); } catch (IOException | RuntimeException e) { profiles.removeAll(imported); throw e; }
             return imported;

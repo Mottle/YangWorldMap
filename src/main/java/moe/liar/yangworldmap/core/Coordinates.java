@@ -7,8 +7,8 @@ public final class Coordinates {
     public record Position(double x, Double y, double z, String dimension) {}
     private static final String NUMBER = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)";
     private static final Pattern LABEL = Pattern.compile("(?i)(?<![\\w])([xyz])\\s*[:=]\\s*(" + NUMBER + ")(?![\\w.])");
-    private static final Pattern DIM = Pattern.compile("(?i)(?<![\\w])dim(?:ension)?\\s*[:=]\\s*([a-z0-9_.-]+:[a-z0-9_./-]+)");
-    private static final Pattern PLAIN = Pattern.compile("^\\s*(" + NUMBER + ")\\s*[, ]\\s*(" + NUMBER + ")(?:\\s*[, ]\\s*(" + NUMBER + "))?\\s*$");
+    private static final Pattern DIM = Pattern.compile("(?i)(?<![\\w])dim(?:ension)?\\s*[:=]\\s*([a-z0-9_.-]+:[a-z0-9_./-]*[a-z0-9_/-])");
+    private static final Pattern PLAIN = Pattern.compile("^\\s*(" + NUMBER + ")[ \\t]*[, \\t][ \\t]*(" + NUMBER + ")(?:[ \\t]*[, \\t][ \\t]*(" + NUMBER + "))?\\s*$");
     private static final Pattern CHAT_TRIPLE = Pattern.compile("(?<![\\w.+-])([+-]?\\d{1,8})[ \\t]+([+-]?\\d{1,5})[ \\t]+([+-]?\\d{1,8})(?![\\w.]|[ \\t]+[+-]?\\d)");
     private static final Pattern TRAILING_NUMBER = Pattern.compile("[+-]?\\d[ \\t]+$");
     /** Chat has sender prefixes and prose. Never infer a two-number position from prose. */
@@ -30,7 +30,7 @@ public final class Coordinates {
     public static Optional<Position> parse(String text) {
         if (text == null) return Optional.empty();
         try {
-            Matcher d = DIM.matcher(text); String dimension = d.find() ? d.group(1) : null;
+            Matcher d = DIM.matcher(text); String dimension = d.find() ? d.group(1).toLowerCase(java.util.Locale.ROOT) : null;
             Matcher m = LABEL.matcher(text); Double x = null, y = null, z = null; int count = 0;
             while (m.find()) {
                 double v = Double.parseDouble(m.group(2)); if (!Double.isFinite(v)) return Optional.empty();

@@ -60,7 +60,12 @@ public final class WaypointValidationVerification {
             List<Waypoint> legacy = WaypointExchange.importJson(new StringReader("[{\"x\":1,\"z\":2,\"y\":null}]"));
             check(legacy.get(0).group != null && legacy.get(0).id != null && legacy.get(0).y == null, "JSON defaults and unknown height");
             List<Waypoint> csv = WaypointExchange.importCsv(new StringReader("name,dimension,x,z,group,id,y\nHome,minecraft:overworld,3,4,,,\n"));
-            check(csv.get(0).group != null && csv.get(0).id != null && csv.get(0).y == null, "CSV empty fields retain defaults");
+            check(csv.get(0).group != null && csv.get(0).group.isEmpty() && csv.get(0).id != null && csv.get(0).y == null, "CSV empty group preserves empty string and empty id/y use defaults");
+            Waypoint brokenPortal = new Waypoint(); brokenPortal.type = "public"; brokenPortal.deletedAt = 1234L; brokenPortal.deathPending = true; brokenPortal.linkedPortalId = "missing";
+            List<Waypoint> sanitized = new ArrayList<>();
+            WaypointExchange.append(WaypointExchange.preview(List.of(brokenPortal), sanitized), List.of(0), sanitized);
+            check("normal".equals(sanitized.get(0).type) && sanitized.get(0).deletedAt == 0 && !sanitized.get(0).deathPending && sanitized.get(0).linkedPortalId == null,
+                    "append sanitizes internal fields and dangling portal links");
             Waypoint portalA = new Waypoint(), portalB = new Waypoint();
             portalA.linkedPortalId = portalB.id; portalB.linkedPortalId = portalA.id;
             StringWriter csvOutput = new StringWriter();

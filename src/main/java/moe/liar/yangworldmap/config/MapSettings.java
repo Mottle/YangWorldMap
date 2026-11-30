@@ -7,13 +7,16 @@ import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
-import java.io.Writer;
 import java.lang.reflect.Type;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 /** User settings and a transient, transport-independent server policy snapshot. */
@@ -33,7 +36,9 @@ public final class MapSettings {
     private final Path file;
     private final Map<String, Object> global = new LinkedHashMap<>();
     private final Map<String, Map<String, Object>> worlds = new LinkedHashMap<>();
-    private final Map<CacheKey, Effective> effectiveCache = new HashMap<>();
+    private final Map<CacheKey, Effective> effectiveCache = new LinkedHashMap<>(128, .75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<CacheKey, Effective> eldest) { return size() > 2048; }
+    };
     private long revision;
     private ServerPolicy policy = new ServerPolicy();
     private boolean readOnly;
@@ -355,8 +360,15 @@ public final class MapSettings {
                 java.util.logging.Logger.getLogger(MapSettings.class.getName()).warning("Corrupt settings preserved at " + corrupt + ": " + ex.getMessage());
                 Path backup = file.resolveSibling(file.getFileName() + ".bak");
                 if (Files.exists(backup)) {
-                    try { readDocument(backup); Files.copy(backup, file); }
-                    catch (JsonParseException | IllegalArgumentException | ClassCastException invalid) {
+                    try {
+                        readDocument(backup);
+                        Path restoreTmp = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-restore-", ".tmp");
+                        try {
+                            Files.copy(backup, restoreTmp, StandardCopyOption.REPLACE_EXISTING);
+                            try (FileChannel ch = FileChannel.open(restoreTmp, StandardOpenOption.WRITE)) { ch.force(true); }
+                            atomicMove(restoreTmp, file);
+                        } finally { Files.deleteIfExists(restoreTmp); }
+                    } catch (JsonParseException | IllegalArgumentException | ClassCastException invalid) {
                         global.clear(); worlds.clear(); readOnly = false;
                         java.util.logging.Logger.getLogger(MapSettings.class.getName()).warning("Cannot restore settings backup: " + invalid.getMessage());
                     }
@@ -364,30 +376,38 @@ public final class MapSettings {
             } catch (IOException io) { throw new UncheckedIOException("Cannot preserve corrupt settings " + file, io); }
         }
     }
+    private static void atomicMove(Path from, Path to) throws IOException {
+        try { Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
+        catch (AtomicMoveNotSupportedException e) { Files.move(from, to, StandardCopyOption.REPLACE_EXISTING); }
+    }
     private void readDocument(Path source) {
         Type type = new TypeToken<Map<String, Object>>() {}.getType();
-        try (Reader reader = Files.newBufferedReader(source, StandardCharsets.UTF_8)) {
-            Map<String, Object> document = GSON.fromJson(reader, type);
-            if (document == null) throw new JsonParseException("Empty settings file");
-            Object version = document.get("version");
-            if (version != null && (!(version instanceof Number n) || !Double.isFinite(n.doubleValue()) || n.doubleValue() < 1 || n.doubleValue() != Math.rint(n.doubleValue()))) throw new JsonParseException("Invalid settings version: " + version);
-            readOnly = version instanceof Number n && n.doubleValue() > 1;
-            readValues(document.get("global"), global, readOnly);
-            Object all = document.get("worlds");
-            if (all != null) {
-                if (!(all instanceof Map<?, ?>)) {
-                    if (readOnly) return;
-                    throw new JsonParseException("worlds must be an object");
-                }
-                Map<?, ?> map = (Map<?, ?>) all;
-                for (var entry : map.entrySet()) {
-                    if (readOnly && !(entry.getValue() instanceof Map<?, ?>)) continue;
-                    Map<String, Object> values = new LinkedHashMap<>();
-                    readValues(entry.getValue(), values, readOnly);
-                    worlds.put((String) entry.getKey(), values);
+        try {
+            if (Files.size(source) > 64L * 1024 * 1024) throw new JsonParseException("Settings file too large: " + source);
+            try (Reader reader = Files.newBufferedReader(source, StandardCharsets.UTF_8)) {
+                Map<String, Object> document = GSON.fromJson(reader, type);
+                if (document == null) throw new JsonParseException("Empty settings file");
+                Object version = document.get("version");
+                if (version != null && (!(version instanceof Number n) || !Double.isFinite(n.doubleValue()) || n.doubleValue() < 1 || n.doubleValue() != Math.rint(n.doubleValue()))) throw new JsonParseException("Invalid settings version: " + version);
+                readOnly = version instanceof Number n && n.doubleValue() > 1;
+                readValues(document.get("global"), global, readOnly);
+                Object all = document.get("worlds");
+                if (all != null) {
+                    if (!(all instanceof Map<?, ?>)) {
+                        if (readOnly) return;
+                        throw new JsonParseException("worlds must be an object");
+                    }
+                    Map<?, ?> map = (Map<?, ?>) all;
+                    for (var entry : map.entrySet()) {
+                        if (readOnly && !(entry.getValue() instanceof Map<?, ?>)) continue;
+                        Map<String, Object> values = new LinkedHashMap<>();
+                        readValues(entry.getValue(), values, readOnly);
+                        worlds.put((String) entry.getKey(), values);
+                    }
                 }
             }
-        } catch (IOException e) { throw new UncheckedIOException("Cannot load " + source, e); }
+        } catch (CharacterCodingException e) { throw new JsonParseException("Invalid UTF-8 settings file: " + source, e); }
+        catch (IOException e) { throw new UncheckedIOException("Cannot load " + source, e); }
     }
     private static void readValues(Object raw, Map<String, Object> target, boolean tolerant) {
         if (raw == null) return;
@@ -413,19 +433,21 @@ public final class MapSettings {
         try {
             Files.createDirectories(file.toAbsolutePath().getParent());
             temporary = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-", ".tmp");
-            try (Writer writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
-                GSON.toJson(Map.of("version", 1, "global", global, "worlds", worlds), writer);
+            byte[] data = GSON.toJson(Map.of("version", 1, "global", global, "worlds", worlds)).getBytes(StandardCharsets.UTF_8);
+            try (FileChannel ch = FileChannel.open(temporary, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                ByteBuffer buf = ByteBuffer.wrap(data);
+                while (buf.hasRemaining()) ch.write(buf);
+                ch.force(true);
             }
             if (Files.exists(file)) {
                 Path backupTemporary = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-backup-", ".tmp");
                 try {
                     Files.copy(file, backupTemporary, StandardCopyOption.REPLACE_EXISTING);
-                    try { Files.move(backupTemporary, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
-                    catch (AtomicMoveNotSupportedException e) { Files.move(backupTemporary, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING); }
+                    try (FileChannel ch = FileChannel.open(backupTemporary, StandardOpenOption.WRITE)) { ch.force(true); }
+                    atomicMove(backupTemporary, file.resolveSibling(file.getFileName() + ".bak"));
                 } finally { Files.deleteIfExists(backupTemporary); }
             }
-            try { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
-            catch (AtomicMoveNotSupportedException e) { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING); }
+            atomicMove(temporary, file);
         } catch (IOException e) { throw new UncheckedIOException("Cannot save " + file, e); }
         finally { if (temporary != null) try { Files.deleteIfExists(temporary); } catch (IOException ignored) { } }
     }

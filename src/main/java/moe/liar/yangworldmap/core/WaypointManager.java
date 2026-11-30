@@ -16,7 +16,7 @@ public class WaypointManager {
     public void delete(Collection<String> ids, long now) { if (now <= 0) throw new IllegalArgumentException("Invalid time"); points.stream().filter(p -> ids.contains(p.id) && p.deletedAt == 0).forEach(p -> { p.deletedAt = now; p.updatedAt = now; }); }
     public void restore(Collection<String> ids, long now) { points.stream().filter(p -> ids.contains(p.id) && p.deletedAt != 0).forEach(p -> { p.deletedAt = 0; p.updatedAt = now; }); }
     public int purge(long now) { int before = points.size(); points.removeIf(p -> p.deletedAt > 0 && now >= p.deletedAt && now - p.deletedAt >= TRASH_RETENTION); return before - points.size(); }
-    public void move(Collection<String> ids, String group, long now) { points.stream().filter(p -> ids.contains(p.id) && p.deletedAt == 0).forEach(p -> { p.group = group; p.updatedAt = now; }); }
+    public void move(Collection<String> ids, String group, long now) { Objects.requireNonNull(group, "group"); points.stream().filter(p -> ids.contains(p.id) && p.deletedAt == 0).forEach(p -> { p.group = group; p.updatedAt = now; }); }
     public List<Waypoint> search(String query) { String q = query.toLowerCase(Locale.ROOT); return active().stream().filter(p -> (Objects.toString(p.name, "") + " " + Objects.toString(p.group, "") + " " + Objects.toString(p.note, "")).toLowerCase(Locale.ROOT).contains(q)).toList(); }
     public List<Waypoint> visible(String dimension, Map<String, Boolean> groups) { return active().stream().filter(p -> p.enabled && Objects.equals(p.dimension, dimension) && groups.getOrDefault(p.group, true)).toList(); }
     /** Caller supplies a durable unique death event ID to deduplicate across reconnects. */
@@ -25,7 +25,7 @@ public class WaypointManager {
         String id = "death:" + eventId;
         for (Waypoint p : points) if (id.equals(p.id)) return p;
         Waypoint p = new Waypoint(); p.id = id; p.name = name; p.dimension = dimension; p.x = x; p.y = y; p.z = z; p.ySource = "player"; p.group = GROUP_DEATHS; p.type = "death"; p.createdAt = p.updatedAt = now; points.add(p);
-        List<Waypoint> deaths = points.stream().filter(w -> "death".equals(w.type) && GROUP_DEATHS.equals(w.group) && w.deletedAt == 0).sorted(Comparator.comparingLong((Waypoint w) -> w.createdAt).reversed()).collect(Collectors.toList());
+        List<Waypoint> deaths = points.stream().filter(w -> "death".equals(w.type) && GROUP_DEATHS.equals(w.group) && w.deletedAt == 0).sorted(Comparator.comparingLong((Waypoint w) -> w.createdAt).reversed().thenComparingInt(w -> w == p ? 0 : 1)).collect(Collectors.toList());
         for (int i = retain; i < deaths.size(); i++) { Waypoint old = deaths.get(i); old.group = GROUP_ARCHIVED_DEATHS; old.globalVisible = old.minimapVisible = old.worldVisible = false; old.updatedAt = now; }
         return p;
     }

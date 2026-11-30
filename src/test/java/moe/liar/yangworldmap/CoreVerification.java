@@ -48,13 +48,17 @@ public final class CoreVerification {
         check(Coordinates.parseChat("1 2 3 4").isEmpty(),"Chat rejects a four-number list");
         check(Coordinates.parseChat("1 2 3 or 4 5 6").isEmpty(),"Chat rejects ambiguous multiple positions");
         check(Coordinates.parseChat("x:30000001 z:0").isEmpty(),"Chat rejects coordinates beyond world boundary");
+        p=Coordinates.parse("10\t20\t30").orElseThrow();
+        check(p.x()==10 && p.y()==20 && p.z()==30,"Tab-separated coordinates parse cleanly");
+        p=Coordinates.parse("x:1 z:2 dim:MINECRAFT:THE_END.").orElseThrow();
+        check("minecraft:the_end".equals(p.dimension()),"Dimension normalizes to lowercase and trims trailing period");
     }
     private static void navigation() {
         Navigation n = new Navigation(); Waypoint p = new Waypoint(); p.x = 100; p.z = -100; p.y = 20d;
         n.setTarget(p);
         check(!n.update("minecraft:the_nether",100,20,-100),"No cross-dimension arrival");
         check(!n.update(p.dimension,100,50,-100),"Vertical arrival constraint");
-        check(n.update(p.dimension,102,22,-102) && n.target()==null,"Arrival clears target once");
+        check(n.update(p.dimension,102,22,-102) && n.target()==null && n.targetDimension()==null,"Arrival clears target and dimension once");
         check(!n.update(p.dimension,102,22,-102),"Arrival not repeated");
         p.y = null; n.setTarget(p);
         check(n.update(p.dimension,100,200,-100),"Unknown Y arrival uses horizontal distance");
@@ -93,6 +97,8 @@ public final class CoreVerification {
         check(deaths.size()==1,"Repeated death event deduplicated");
         manager.delete(List.of(deaths.getFirst().id),2000); manager.restore(List.of(deaths.getFirst().id),3000);
         check(manager.active().size()==1,"Deleted waypoint can be restored");
+        Waypoint secondDeath = manager.recordDeath("tie-event","Death 2",p.dimension,4,5,6,1000,1);
+        check(WaypointManager.GROUP_DEATHS.equals(secondDeath.group),"Same-timestamp new death stays active when retain=1");
         MapInstance clean=s.createInstance(b,"Clean"); s.saveProfiles();
         s.saveWaypoints(clean.id,List.of(p));
         Path cleanFile=root.resolve("instances").resolve(clean.id).resolve("waypoints.json");
@@ -128,9 +134,26 @@ public final class CoreVerification {
         String dimensionHash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest("minecraft:overworld".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         Path terrain=root.resolve("terrain").resolve(hash).resolve(dimensionHash).resolve("surface").resolve("-1_0.ywm");
         Files.createDirectories(terrain.getParent()); byte[] terrainBytes={1,2,3,4}; Files.write(terrain,terrainBytes);
+        Files.write(cleanFile.getParent().resolve(".DS_Store"), new byte[]{0});
+        Files.write(cleanFile.getParent().resolve("temp.tmp"), new byte[]{0});
         Path archive=root.resolve("migration.zip"); s.exportProfile(migrated,archive);
         Path destination=root.resolve("imported"); WorldDataStore migratedStore=new WorldDataStore(destination); migratedStore.importArchive(archive);
         check(Arrays.equals(terrainBytes,Files.readAllBytes(destination.resolve("terrain").resolve(hash).resolve(dimensionHash).resolve("surface/-1_0.ywm"))),"Full profile migration includes recorded terrain");
+
+        Files.writeString(cleanFile,"{\"data\":[]}");
+        s.restoreBackup(clean.id,"waypoints");
+        check("New home".equals(s.loadWaypoints(clean.id).getFirst().name),"Missing version field recovers from backup");
+
+        Path extraZip = root.resolve("extra.zip");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(extraZip))) {
+            zip.putNextEntry(new ZipEntry("profiles.json"));
+            zip.write("{\"version\":1,\"data\":[]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("instances/id1/extra.txt"));
+            zip.write(1);
+            zip.closeEntry();
+        }
+        refuses(() -> s.importArchive(extraZip), "Non-allowlisted instance file rejected on import");
     }
     private static void deaths() {
         DeathTracker tracker=new DeathTracker();
@@ -158,6 +181,8 @@ public final class CoreVerification {
         check(pages.accept(1,0,1,full).orElseThrow().size()==128,"Public data supports all 128 entries irrespective of JSON page count");
         refuses(()->pages.accept(2,0,129,List.of(1)),"Snapshot page count is bounded");
         refuses(()->pages.accept(3,0,1,java.util.stream.IntStream.range(0,129).boxed().toList()),"Snapshot total item count is bounded");
+        pages.clear();
+        check(pages.accept(Long.MIN_VALUE,0,1,List.of(7)).orElseThrow().equals(List.of(7)),"First page sequence accepts Long.MIN_VALUE");
     }
     private static void retries() {
         RetryBackoff<String> retries=new RetryBackoff<>(2,250,1000);
@@ -167,6 +192,8 @@ public final class CoreVerification {
         check(retries.ready("new-content-revision",251),"Changed tile content is not blocked by an old failure");
         retries.succeeded("tile");check(retries.ready("tile",251),"Successful tiles clear backoff state");
         retries.failed("tile",1000);retries.clear();check(retries.ready("tile",1001),"Closing a world clears retry keys and their references");
+        retries.failed("wrap",Long.MAX_VALUE-10);
+        check(!retries.ready("wrap",Long.MAX_VALUE) && !retries.ready("wrap",Long.MIN_VALUE) && retries.ready("wrap",Long.MIN_VALUE+240),"RetryBackoff handles nanoTime sign wrap cleanly");
     }
     private static void gpuBudget() {
         var planar=new Object();var minimap=new Object();var iso=new Object();
@@ -299,5 +326,15 @@ public final class CoreVerification {
         check(settings.bool("radar.enabled","world","minecraft:overworld"),"Unknown settings and modes do not disable local features");
         settings.setWorld("world","radar.enabled",false);settings.resetWorld("world","radar.enabled");
         check(settings.bool("radar.enabled","world","minecraft:overworld"),"Per-setting reset restores inheritance");
+
+        Path utfRoot = root.resolve("utf8-recover");
+        MapSettings base = new MapSettings(utfRoot);
+        base.setGlobal("radar.horizontalRange", 256);
+        base.save();
+        base.save();
+        Files.write(utfRoot.resolve("settings.json"), new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0x80});
+        MapSettings recovered = new MapSettings(utfRoot);
+        check(recovered.integer("radar.horizontalRange", null, "minecraft:overworld") == 256 && !recovered.isReadOnly(),
+                "Malformed UTF-8 settings recovers from backup");
     }
 }
