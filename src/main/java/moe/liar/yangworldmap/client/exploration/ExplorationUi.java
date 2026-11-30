@@ -7,6 +7,7 @@ import dev.fallacy.lib.ui.binding.MutableValue;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.client.render.MapViewState;
+import moe.liar.yangworldmap.client.ui.UiLabels;
 import moe.liar.yangworldmap.core.*;
 import java.nio.file.*;
 import java.util.*;
@@ -56,6 +57,7 @@ public final class ExplorationUi {
             String snapshotInstance;
             List<Path> snapshots = List.of();
             int snapshotIndex;
+            boolean confirmTrackClear;
             final List<Waypoint> measurement = new ArrayList<>();
             CompletableFuture<Path> export;
             MapClient client() { return live ? MapClient.get() : null; }
@@ -77,7 +79,7 @@ public final class ExplorationUi {
                 default -> toggle("layers." + l);
             } }
             boolean planar() { if (!view.isometric) return true; status = t("planar_only").getString(); return false; }
-            String selection() { Waypoint p = point(); Route r = route(); return t("selection").getString() + ": " + (p == null ? "—" : p.name + " [" + p.dimension + "]") + "  /  " + (r == null ? "—" : r.name + " (" + (routePoint < 0 || routePoint >= r.points.size() ? 0 : routePoint + 1) + "/" + r.points.size() + ") " + (routePoint < 0 || routePoint >= r.points.size() ? "" : r.points.get(routePoint).name)); }
+            String selection() { Waypoint p = point(); Route r = route(); return t("selection").getString() + ": " + (p == null ? "—" : p.name + " [" + UiLabels.dimension(p.dimension) + "]") + "  /  " + (r == null ? "—" : r.name + " (" + (routePoint < 0 || routePoint >= r.points.size() ? 0 : routePoint + 1) + "/" + r.points.size() + ") " + (routePoint < 0 || routePoint >= r.points.size() ? "" : r.points.get(routePoint).name)); }
             String measure() {
                 double h = 0, d = 0; boolean three = measurement.size() >= 2, connected = true;
                 for (int i = 1; i < measurement.size(); i++) { Waypoint a = measurement.get(i-1), b = measurement.get(i); if (!Objects.equals(a.dimension,b.dimension)) { connected = false; three = false; continue; } h += Math.hypot(a.x-b.x,a.z-b.z); var v = Route.distance3d(a,b); if (v.isPresent()) d += v.getAsDouble(); else three = false; }
@@ -87,7 +89,7 @@ public final class ExplorationUi {
             String estimate() { try { int[] b = bounds(); long w = (long)b[2]-b[0]+1, h = (long)b[3]-b[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) return t("too_large").getString(); return t("estimate").getString() + ": " + w + " × " + h + " px · " + String.format(Locale.ROOT,"%.1f MiB", w*h*4.0/1048576); } catch (RuntimeException e) { return t("invalid_bounds").getString(); } }
             void save() { client().saveJourney(); }
             void toggle(String key) { MapClient c = client(); if (c == null || !c.active()) return; c.settings().setWorld(c.instanceId(), key, !c.enabled(key)); c.settings().save(); }
-            void message(String key) { status = t(key).getString(); }
+            void message(String key) { confirmTrackClear = false; status = t(key).getString(); }
             void refreshSnapshots() {
                 MapClient c = client(); if (c == null || !c.active()) { snapshots = List.of(); snapshotInstance = null; return; }
                 try { snapshots = TrackSnapshots.list(c.root(), c.instanceId()); snapshotInstance = c.instanceId(); snapshotIndex = 0; }
@@ -118,7 +120,7 @@ public final class ExplorationUi {
             .value("legendSource", String.class, () -> t("legend_source").getString())
             .value("legendHeight", String.class, () -> t("legend_height").getString())
             .value("legend", String.class, () -> t("legend").getString() + " · " + (view.chunkGrid ? "✓ " : "○ ") + t("chunk").getString() + " · " + (view.regionGrid ? "✓ " : "○ ") + t("region").getString() + " · " + (view.showWaypoints ? "✓ " : "○ ") + t("waypoints").getString() + " · " + (view.showRadar ? "✓ " : "○ ") + t("radar").getString());
-        b.value("page", String.class, MutableValue.of(() -> s.page, v -> s.page = v == null || v.isBlank() ? "measure" : v))
+        b.value("page", String.class, MutableValue.of(() -> s.page, v -> { s.confirmTrackClear = false; s.page = v == null || v.isBlank() ? "measure" : v; }))
          .value("measureHint", String.class, () -> t("measure_hint").getString()).value("portalHint", String.class, () -> t("portal_hint").getString()).value("exportHint", String.class, () -> t("export_hint").getString());
         for (String p : PAGES) b.value("hide_" + p, Boolean.class, () -> !p.equals(s.page));
         b.value("hide_point", Boolean.class, () -> !Set.of("measure", "route", "portal").contains(s.page));
@@ -126,7 +128,7 @@ public final class ExplorationUi {
         b.value("pointId",String.class,MutableValue.of(() -> s.pointId,v -> s.pointId=Objects.toString(v,"")))
          .value("routeId",String.class,MutableValue.of(() -> s.routeId,v -> { s.routeId=Objects.toString(v,""); s.routePoint=-1; }))
          .value("routePointId",String.class,MutableValue.of(() -> s.routePoint < 0 ? "" : Integer.toString(s.routePoint),v -> { try { int n=Integer.parseInt(v); Route r=s.route(); s.routePoint=r!=null && n>=0 && n<r.points.size() ? n : -1; } catch(RuntimeException e) { s.routePoint=-1; } }))
-         .value("pointOptions",List.class,() -> s.points().stream().map(p -> Map.of("value",p.id,"label",Objects.toString(p.name,"")+" ["+p.dimension+"]")).toList())
+         .value("pointOptions",List.class,() -> s.points().stream().map(p -> Map.of("value",p.id,"label",Objects.toString(p.name,"")+" ["+UiLabels.dimension(p.dimension)+"]")).toList())
          .value("routeOptions",List.class,() -> { MapClient c=s.client(); return c==null || !c.active() ? List.of() : c.routes().stream().map(r -> Map.of("value",r.id,"label",Objects.toString(r.name,""))).toList(); })
          .value("routePointOptions",List.class,() -> { Route r=s.route(); return r==null ? List.of() : java.util.stream.IntStream.range(0,r.points.size()).mapToObj(i -> Map.of("value",Integer.toString(i),"label",(i+1)+" · "+Objects.toString(r.points.get(i).name,""))).toList(); });
         b.action("measureAdd", a -> { Waypoint p = s.point(); if (p != null && s.allowed("navigation.measurement") && s.planar()) s.measurement.add(p); })
@@ -138,15 +140,15 @@ public final class ExplorationUi {
          .action("down", a -> { Route r = s.route(); if (r != null && s.allowed("navigation.routes") && s.routePoint >= 0 && s.routePoint+1 < r.points.size() && s.planar()) { Waypoint before = r.points.get(s.routePoint+1), selected = r.points.get(s.routePoint); int current = r.current; r.move(s.routePoint, s.routePoint+1); s.routePoint++; if (before != selected || current != r.current) s.client().markRoutesChanged(); s.save(); } })
          .action("skip", a -> { Route r = s.route(); if (r != null && s.allowed("navigation.routes") && s.planar()) { int current = r.current; r.skip(); if (current != r.current) s.client().markRoutesChanged(); s.routePoint = Math.min(r.current, Math.max(0,r.points.size()-1)); if (!s.client().navigateRoute(r) && r.target() != null && s.client().enabled("navigation.enabled")) s.message("portal_route_missing"); s.save(); } })
          .action("navigate", a -> { Route r = s.route(); if (r != null && r.target() != null && s.allowed("navigation.routes") && s.planar() && s.client().enabled("navigation.enabled") && !s.client().navigateRoute(r)) s.message("portal_route_missing"); })
-         .action("track", a -> { if (s.client() != null && s.client().active()) { s.toggle("navigation.track"); s.client().track().disconnect(); } })
-         .action("trackClear", a -> { if (s.client() != null && s.client().active()) { Track track = s.client().track(); boolean changed = !track.segments.isEmpty(); track.clear(); if (changed) s.client().markTrackChanged(); s.save(); } })
-         .action("trackSave", a -> { MapClient c = s.client(); if (c == null || !c.active()) return; try { Path path = TrackSnapshots.save(c.root(), c.instanceId(), c.track()); s.refreshSnapshots(); s.status = t("saved").getString() + ": " + path; } catch (Exception e) { c.report("yangworldmap.ui.exploration.save_failed", e); s.message("save_failed"); } })
-         .action("trackNext", a -> { s.ensureSnapshots(); if (!s.snapshots.isEmpty()) s.snapshotIndex = (s.snapshotIndex + 1) % s.snapshots.size(); })
-         .action("trackRestore", a -> { MapClient c = s.client(); Path path = s.snapshot(); if (c == null || !c.active() || path == null) return; try { Track saved = TrackSnapshots.read(path); Track current = c.track(); boolean changed = !Objects.equals(current.segments, saved.segments) || current.maxPoints != saved.maxPoints || current.enabled != saved.enabled; current.segments = saved.segments; current.maxPoints = saved.maxPoints; current.enabled = saved.enabled; current.disconnect(); if (changed) c.markTrackChanged(); s.save(); s.message("track_restored"); } catch (Exception e) { c.report("yangworldmap.ui.exploration.snapshot_failed", e); s.message("snapshot_failed"); } })
-         .action("portalFirst", a -> { Waypoint p = s.point(); if (p != null) { s.portal = p.id; s.message("portal_selected"); } })
+         .action("track", a -> { s.confirmTrackClear = false; if (s.client() != null && s.client().active()) { s.toggle("navigation.track"); s.client().track().disconnect(); } })
+         .action("trackClear", a -> { if (s.client() != null && s.client().active()) { if (!s.confirmTrackClear) { s.confirmTrackClear = true; s.status = t("track_clear_confirm").getString(); return; } s.confirmTrackClear = false; Track track = s.client().track(); boolean changed = !track.segments.isEmpty(); track.clear(); if (changed) s.client().markTrackChanged(); s.save(); s.message("saved"); } })
+         .action("trackSave", a -> { s.confirmTrackClear = false; MapClient c = s.client(); if (c == null || !c.active()) return; try { Path path = TrackSnapshots.save(c.root(), c.instanceId(), c.track()); s.refreshSnapshots(); s.status = t("saved").getString() + ": " + path; } catch (Exception e) { c.report("yangworldmap.ui.exploration.save_failed", e); s.message("save_failed"); } })
+         .action("trackNext", a -> { s.confirmTrackClear = false; s.ensureSnapshots(); if (!s.snapshots.isEmpty()) s.snapshotIndex = (s.snapshotIndex + 1) % s.snapshots.size(); })
+         .action("trackRestore", a -> { s.confirmTrackClear = false; MapClient c = s.client(); Path path = s.snapshot(); if (c == null || !c.active() || path == null) return; try { Track saved = TrackSnapshots.read(path); Track current = c.track(); boolean changed = !Objects.equals(current.segments, saved.segments) || current.maxPoints != saved.maxPoints || current.enabled != saved.enabled; current.segments = saved.segments; current.maxPoints = saved.maxPoints; current.enabled = saved.enabled; current.disconnect(); if (changed) c.markTrackChanged(); s.save(); s.message("track_restored"); } catch (Exception e) { c.report("yangworldmap.ui.exploration.snapshot_failed", e); s.message("snapshot_failed"); } })
+         .action("portalFirst", a -> { Waypoint p = s.point(); if (p != null) { s.portal = p.id; s.status = Component.translatable("yangworldmap.ui.exploration.portal_first_label", p.name).getString(); } })
          .action("portalLink", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c == null || c.readOnly() || p == null || s.portal == null) return; Waypoint first = c.waypoints().stream().filter(w -> w.id.equals(s.portal) && w.deletedAt == 0).findFirst().orElse(null); if (first == null || first == p || Objects.equals(first.dimension,p.dimension) || first.linkedPortalId != null || p.linkedPortalId != null) { s.message("portal_invalid"); return; } first.linkedPortalId = p.id; p.linkedPortalId = first.id; first.type = "portal"; p.type = "portal"; c.markWaypointsChanged(); if (c.saveAllWaypoints()) { s.portal = null; s.message("saved"); } else s.message("save_failed"); })
          .action("portalNavigate", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && !c.navigateViaPortal(p)) s.message("portal_route_missing"); })
-         .action("teleport", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && c.canTeleport(p)) c.teleportTo(p); })
+         .action("teleport", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && c.canTeleport(p) && c.teleportTo(p)) c.notify("yangworldmap.ui.exploration.teleported", p.name, "success"); })
          .action("export", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled") || view.dimension != null && !view.dimension.equals(c.dimension()) || c.terrain().exportProgress().running() || s.export != null && !s.export.isDone()) return; try { int[] v = s.bounds(); long w = (long)v[2]-v[0]+1, h = (long)v[3]-v[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) throw new IllegalArgumentException(); Path dir = c.root().resolve("exports"); Files.createDirectories(dir); Path out = dir.resolve("region-" + UUID.randomUUID() + ".png"); s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1, v[0],v[1],v[2],v[3]); s.message("exporting"); CompletableFuture<Path> task = s.export; task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> { if (s.export != task) return; if (error == null) s.status = t("saved").getString() + ": " + path; else s.message(task.isCancelled() ? "cancelled" : "export_failed"); })); } catch (Exception e) { s.message("invalid_bounds"); } })
          .action("cancel", a -> { if (s.export != null) s.export.cancel(false); })
          .action("chunk", a -> view.chunkGrid = !view.chunkGrid).action("region", a -> view.regionGrid = !view.regionGrid)

@@ -3,7 +3,7 @@
   "id": "yangworldmap:settings_preset_preview",
   "surface": "window",
   "grid": {
-    "cellSize": 6
+    "cellSize": 4
   },
   "window": {
     "title": {
@@ -12,7 +12,7 @@
     "contentSizing": "fixed",
     "contentSize": [
       100,
-      65
+      52
     ],
     "minSize": [
       8,
@@ -35,7 +35,7 @@
           "column": 0,
           "row": 0,
           "columnSpan": 100,
-          "rowSpan": 50
+          "rowSpan": 39
         },
         "props": {
           "itemsSource": "preset_rows",
@@ -79,7 +79,7 @@
         "type": "fallacy:label",
         "layout": {
           "column": 0,
-          "row": 51,
+          "row": 40,
           "columnSpan": 100,
           "rowSpan": 5
         },
@@ -95,7 +95,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 0,
-          "row": 57,
+          "row": 46,
           "columnSpan": 25,
           "rowSpan": 5
         },
@@ -113,7 +113,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 27,
-          "row": 57,
+          "row": 46,
           "columnSpan": 25,
           "rowSpan": 5
         },

@@ -3,7 +3,7 @@
   "id": "yangworldmap:policy",
   "surface": "window",
   "grid": {
-    "cellSize": 6
+    "cellSize": 4
   },
   "window": {
     "title": {
@@ -12,7 +12,7 @@
     "contentSizing": "fixed",
     "contentSize": [
       96,
-      76
+      52
     ],
     "minSize": [
       8,
@@ -35,7 +35,7 @@
           "column": 0,
           "row": 0,
           "columnSpan": 48,
-          "rowSpan": 4
+          "rowSpan": 5
         },
         "bindings": {
           "text": {
@@ -51,7 +51,7 @@
           "column": 49,
           "row": 0,
           "columnSpan": 47,
-          "rowSpan": 4
+          "rowSpan": 5
         },
         "props": {
           "text": {
@@ -70,7 +70,7 @@
         "type": "fallacy:dropdown",
         "layout": {
           "column": 0,
-          "row": 5,
+          "row": 6,
           "columnSpan": 30,
           "rowSpan": 5
         },
@@ -90,7 +90,7 @@
         "type": "fallacy:dropdown",
         "layout": {
           "column": 31,
-          "row": 5,
+          "row": 6,
           "columnSpan": 65,
           "rowSpan": 5
         },
@@ -110,7 +110,7 @@
         "type": "fallacy:dropdown",
         "layout": {
           "column": 0,
-          "row": 11,
+          "row": 12,
           "columnSpan": 65,
           "rowSpan": 5
         },
@@ -130,7 +130,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 66,
-          "row": 11,
+          "row": 12,
           "columnSpan": 14,
           "rowSpan": 5
         },
@@ -148,7 +148,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 81,
-          "row": 11,
+          "row": 12,
           "columnSpan": 15,
           "rowSpan": 5
         },
@@ -166,9 +166,9 @@
         "type": "fallacy:property_inspector",
         "layout": {
           "column": 0,
-          "row": 17,
+          "row": 18,
           "columnSpan": 96,
-          "rowSpan": 43
+          "rowSpan": 22
         },
         "props": {
           "targetType": "yangworldmap:policy_rule"
@@ -185,9 +185,9 @@
         "type": "fallacy:label",
         "layout": {
           "column": 0,
-          "row": 61,
+          "row": 41,
           "columnSpan": 96,
-          "rowSpan": 5
+          "rowSpan": 4
         },
         "bindings": {
           "text": {
@@ -201,7 +201,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 0,
-          "row": 68,
+          "row": 46,
           "columnSpan": 28,
           "rowSpan": 5
         },
@@ -219,7 +219,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 30,
-          "row": 68,
+          "row": 46,
           "columnSpan": 30,
           "rowSpan": 5
         },
