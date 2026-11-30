@@ -707,5 +707,41 @@ final class TerrainVerification {
             var flatPixels = (moe.liar.yangworldmap.client.render.CpuBudget.Pixels<?>) field(engine, "flatPixels");
             check(flatPixels.size() <= 24, "flatPixels cache enforces bounded entry cap (" + flatPixels.size() + ")");
         }
+        String cOwner = "chunk-ops", cDim = "test:chunk_ops";
+        Path cRoot = root.resolve("chunk-ops");
+        Path cRegion = cRoot.resolve("terrain").resolve(hash(cOwner)).resolve(hash(cDim)).resolve("surface/-1_0.ywm");
+        Files.createDirectories(cRegion.getParent());
+        Files.copy(fixture, cRegion);
+        try (TerrainEngine engine = new TerrainEngine(cRoot)) {
+            engine.activate(cOwner, cDim);
+            // Fixture contains (-1, 0) in chunk (-1, 0); seed a neighbouring column in chunk (-2, 0).
+            engine.column(cDim, -1, -1, 0);
+            engine.flushResult();
+            var regionKey = construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), cOwner, cDim, -1, 16, -1, 0);
+            var regionMap = (Map<Object, Object>) field(engine, "regions");
+            Object rd = regionMap.get(regionKey);
+            var rdCols = field(rd, "columns");
+            var idx = method(TerrainEngine.class, "index", int.class, int.class);
+            var neighborCol = colCtor.newInstance(-17, 0, 70, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff112233, "minecraft:stone", 0x112233, 0x334455, 0x112233, "stone", 0xffffff, 0);
+            put.invoke(rdCols, (int) idx.invoke(null, -17, 0), neighborCol);
+            var dirtyField = rd.getClass().getDeclaredField("dirty"); dirtyField.setAccessible(true); dirtyField.setBoolean(rd, true);
+            engine.flushResult();
+            int queued = engine.refreshChunks(cDim, -1, -1, 0, -1, 0);
+            check(queued == 0, "refreshChunks returns 0 when chunk is not loaded in client world");
+            long revBefore = engine.dataRevision();
+            int cleared = engine.clearChunks(cDim, -1, -1, 0, -1, 0).get();
+            check(cleared == 1, "clearChunks removes the targeted chunk (" + cleared + ")");
+            check(engine.dataRevision() > revBefore, "clearChunks advances terrain revision");
+            check(engine.column(cDim, -1, -1, 0) == null, "cleared chunk column is absent immediately");
+            check(engine.column(cDim, -1, -17, 0) != null, "neighbouring chunk in the same region remains intact");
+            engine.flushResult();
+        }
+        try (TerrainEngine engine = new TerrainEngine(cRoot)) {
+            engine.activate(cOwner, cDim);
+            engine.column(cDim, -1, -17, 0);
+            engine.flushResult();
+            check(engine.column(cDim, -1, -1, 0) == null && engine.column(cDim, -1, -17, 0) != null,
+                    "partial chunk clear persists across cold restart");
+        }
     }
 }

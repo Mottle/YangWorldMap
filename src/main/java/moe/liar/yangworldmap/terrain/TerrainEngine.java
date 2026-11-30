@@ -724,6 +724,96 @@ public final class TerrainEngine implements AutoCloseable {
             } catch (IOException ex) { throw new CompletionException(ex); }
         }, worker);
     }
+    /** Queue currently loaded chunks inside the given inclusive chunk rectangle for resampling and refresh visible tiles. */
+    public int refreshChunks(String dim, int layer, int minCx, int minCz, int maxCx, int maxCz) {
+        if (dim == null || minCx > maxCx || minCz > maxCz) throw new IllegalArgumentException("chunk range");
+        long count = (long) (maxCx - minCx + 1) * (long) (maxCz - minCz + 1);
+        if (count > 1024) throw new IllegalArgumentException("chunk range too large");
+        int queued = 0;
+        synchronized (lock) {
+            if (closed || instance.isEmpty()) return 0;
+            if (dim.equals(dimension)) {
+                for (int cx = minCx; cx <= maxCx; cx++) for (int cz = minCz; cz <= maxCz; cz++) {
+                    long p = pack(cx, cz);
+                    if (loadedChunks.contains(p) || unloadedChunks.containsKey(p)) {
+                        chunkFaults.remove(p); chunkFailures.remove(p); enqueueChunk(p); queued++;
+                    }
+                }
+            }
+            int rx0 = Math.floorDiv(minCx, 32), rz0 = Math.floorDiv(minCz, 32);
+            int rx1 = Math.floorDiv(maxCx, 32), rz1 = Math.floorDiv(maxCz, 32);
+            for (int rx = rx0; rx <= rx1; rx++) for (int rz = rz0; rz <= rz1; rz++)
+                touchTiles(new Key(instance, dim, layer, layerHeight, rx, rz));
+        }
+        return queued;
+    }
+    /** Clear recorded columns inside the given inclusive chunk rectangle while keeping neighbouring chunks intact. */
+    public CompletableFuture<Integer> clearChunks(String dim, int layer, int minCx, int minCz, int maxCx, int maxCz) {
+        if (dim == null || minCx > maxCx || minCz > maxCz) throw new IllegalArgumentException("chunk range");
+        long count = (long) (maxCx - minCx + 1) * (long) (maxCz - minCz + 1);
+        if (count > 1024) throw new IllegalArgumentException("chunk range too large");
+        long gen; String inst; int lh;
+        synchronized (lock) {
+            if (closed || instance.isEmpty()) return CompletableFuture.completedFuture(0);
+            gen = generation.get(); inst = instance; lh = layerHeight;
+        }
+        return CompletableFuture.supplyAsync(() -> {
+            int clearedChunks = 0; boolean anyChanged = false;
+            int rx0 = Math.floorDiv(minCx, 32), rz0 = Math.floorDiv(minCz, 32);
+            int rx1 = Math.floorDiv(maxCx, 32), rz1 = Math.floorDiv(maxCz, 32);
+            try {
+                for (int rx = rx0; rx <= rx1; rx++) for (int rz = rz0; rz <= rz1; rz++) {
+                    Key key = new Key(inst, dim, layer, lh, rx, rz);
+                    boolean needLoad;
+                    synchronized (lock) {
+                        if (!active(key, gen)) throw new CancellationException();
+                        if (readOnly.contains(key)) throw new IOException(translate("unsupported_rebuild"));
+                        needLoad = diskWrites && regions.get(key) == null;
+                    }
+                    if (needLoad && Files.exists(path(key))) loadNow(key, gen);
+                    synchronized (lock) {
+                        if (!active(key, gen)) throw new CancellationException();
+                        if (readOnly.contains(key)) throw new IOException(translate("unsupported_rebuild"));
+                        RegionData region = regions.get(key);
+                        if (region == null) continue;
+                        int cxStart = Math.max(minCx, rx * 32), cxEnd = Math.min(maxCx, rx * 32 + 31);
+                        int czStart = Math.max(minCz, rz * 32), czEnd = Math.min(maxCz, rz * 32 + 31);
+                        boolean regionChanged = false;
+                        for (int cx = cxStart; cx <= cxEnd; cx++) for (int cz = czStart; cz <= czEnd; cz++) {
+                            boolean chunkChanged = false;
+                            int bx = cx * 16, bz = cz * 16;
+                            for (int dx = 0; dx < 16; dx++) for (int dz = 0; dz < 16; dz++) {
+                                int colIdx = index(bx + dx, bz + dz);
+                                if (region.columns.containsKey(colIdx)) {
+                                    region.columns.remove(colIdx);
+                                    chunkChanged = true;
+                                }
+                            }
+                            if (chunkChanged) {
+                                clearedChunks++; regionChanged = true;
+                                region.chunkRevisions[Math.floorMod(cx, 32) + Math.floorMod(cz, 32) * 32] = ++region.revision;
+                            }
+                        }
+                        if (regionChanged) {
+                            anyChanged = true;
+                            region.dirty = true;
+                            renderEpoch++;
+                            setAvailability(key, region.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
+                            summaries.put(key, summarize(region, region.revision));
+                            summaryBoundsDirty = true;
+                            summaryMissing.remove(key);
+                            regionRevisions.merge(key, 1L, Long::sum);
+                            revision++;
+                            touchTiles(key);
+                            publishTerrain();
+                        }
+                    }
+                }
+                if (anyChanged && diskWrites) scheduleSave();
+                return clearedChunks;
+            } catch (IOException ex) { throw new CompletionException(ex); }
+        }, worker);
+    }
     public record DimensionMetadata(int minY, int maxY, double coordinateScale, String defaultMode) {
         public DimensionMetadata { if (minY > maxY || !Double.isFinite(coordinateScale) || coordinateScale <= 0) throw new IllegalArgumentException("dimension metadata"); Objects.requireNonNull(defaultMode); }
     }
