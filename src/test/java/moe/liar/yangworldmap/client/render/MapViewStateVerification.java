@@ -102,6 +102,31 @@ public final class MapViewStateVerification {
         check(MapViewState.disabledLayerKey(0,false,true,true)==null,"surface policy must not block a cave layer");
         check("cave.enabled".equals(MapViewState.disabledLayerKey(0,true,false,true)),"disabled caves must block cave layers");
         check("mapType.caveEnabled".equals(MapViewState.disabledLayerKey(3,true,true,false)),"disabled cave type must block cave layers");
+        MapViewState v=new MapViewState();
+        v.dimension="minecraft:overworld";
+        v.center(800,-1600);
+        v.setDimension("minecraft:the_nether");
+        near(v.centerX,100); near(v.centerZ,-200);
+        v.setDimension("minecraft:overworld");
+        near(v.centerX,800); near(v.centerZ,-1600);
+        v.layer=-1;
+        v.stepLayer(1);
+        check("cave".equals(v.mode) && v.layer==1,"stepLayer from surface enters cave layer 1");
+        v.stepLayer(2);
+        check(v.layer==3,"stepLayer increments layer");
+        v.stepLayer(-1);
+        check(v.layer==2,"stepLayer decrements layer");
+        v.stepLayer(-10);
+        check(v.layer==0,"stepLayer clamps at bedrock layer 0");
+        v.selectedWaypoint=new moe.liar.yangworldmap.core.Waypoint();
+        v.hoveredWaypointId="wp";
+        v.cursorX=12.0;
+        v.showHelp=true;
+        v.reset();
+        check(v.centerX==0 && v.centerZ==0 && v.zoom==2.0 && v.dimension==null && v.layer==-1 && "auto".equals(v.mode)
+                && v.following && !v.isometric && !v.showHelp && v.selectedWaypoint==null
+                && v.hoveredWaypointId==null && v.cursorX==null && v.canvasBounds==null,
+                "reset clears transient map view state");
         System.out.println("Map view regression checks passed.");
     }
 }
