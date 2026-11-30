@@ -3,6 +3,10 @@ package moe.liar.yangworldmap.client.render;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
+import moe.liar.yangworldmap.cache.CpuBudget;
+import moe.liar.yangworldmap.cache.GpuBudget;
+import moe.liar.yangworldmap.client.platform.DynamicMapTexture;
+import moe.liar.yangworldmap.core.MapProjection;
 import moe.liar.yangworldmap.terrain.MapColumn;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import java.util.*;
@@ -184,15 +188,24 @@ final class IsometricCache implements AutoCloseable {
             }
             if(!reserved) { failures.incrementAndGet(); lastFailure="GPU reservation failed for "+d.key+" used="+GpuBudget.usedBytes(); GpuBudget.release(account); discard(d); retries.failed(pos,System.nanoTime());continue; }
             Identifier id=Identifier.fromNamespaceAndPath("yangworldmap","isometric/"+IDS.incrementAndGet());
+            boolean registered=false;
             try {
-                Minecraft.getInstance().getTextureManager().register(id,new FilterableDynamicTexture(()->id.toString(),d.image));
+                DynamicMapTexture.wrap(id,d.image,true);
+                registered=true;
                 CpuBudget.release(d.account);
                 replaceTile(d.key,new Tile(id,account,d.draftColors));
                 plan=select(active,visible);
                 pinPlans(plan,oldPlan);
                 uploaded++;
                 retries.succeeded(pos);
-            } catch(RuntimeException e) { failures.incrementAndGet(); lastFailure="GPU upload failed for "+d.key+": "+e; GpuBudget.release(account); discard(d); retries.failed(pos,System.nanoTime()); }
+            } catch(RuntimeException e) {
+                failures.incrementAndGet();
+                lastFailure="GPU upload failed for "+d.key+": "+e;
+                if(registered) { DynamicMapTexture.release(id); CpuBudget.release(d.account); }
+                else discard(d);
+                GpuBudget.release(account);
+                retries.failed(pos,System.nanoTime());
+            }
         }
         lastVisible=visible;
         long now=System.nanoTime(); Set<String> waitingNow=new HashSet<>();
@@ -531,10 +544,9 @@ final class IsometricCache implements AutoCloseable {
     private void drawView(UiRenderContext out,PixelRect b,MapViewState s,View v,List<Selection> plan) {
         double[] center=project(s.centerX,s.centerZ,64,v.orientation,v.heightScale);
         double originX=b.x()+b.width()/2.0-center[0]*s.zoom, originY=b.y()+b.height()/2.0-center[1]*s.zoom;
-        var textures=Minecraft.getInstance().getTextureManager();
         for(Selection selection:plan) {
             GpuBudget.touch(selection.tile.account);
-            if(textures.getTexture(selection.tile.id) instanceof FilterableDynamicTexture filterable) filterable.setLinearFilter(useLinearFilter(s.zoom,selection.source.view.lod));
+            DynamicMapTexture.setLinearFilter(selection.tile.id, useLinearFilter(s.zoom, selection.source.view.lod));
             double size=SIZE*s.zoom*(1<<selection.lod);
             int x0=(int)Math.round(originX+selection.x*size), x1=(int)Math.round(originX+((double)selection.x+1)*size);
             int y0=(int)Math.round(originY+selection.y*size), y1=(int)Math.round(originY+((double)selection.y+1)*size);
@@ -542,13 +554,11 @@ final class IsometricCache implements AutoCloseable {
         }
     }
     private static void release(Tile tile) {
-        if(tile.id==null) return;
-        var mc=Minecraft.getInstance();
-        if(mc!=null && mc.getTextureManager()!=null) mc.getTextureManager().release(tile.id);
+        DynamicMapTexture.release(tile.id);
         GpuBudget.release(tile.account);
     }
-    private static double[] rotate(double x,double z,int o) { return switch(Math.floorMod(o,4)){case 1->new double[]{-z,x};case 2->new double[]{-x,-z};case 3->new double[]{z,-x};default->new double[]{x,z};}; }
-    private static double[] project(double x,double z,double h,int o,double scale) { double[] p=rotate(x,z,o); return new double[]{2*(p[0]-p[1]),p[0]+p[1]-2*(h-64)*scale}; }
+    private static double[] rotate(double x,double z,int o) { return MapProjection.rotate(x, z, o); }
+    private static double[] project(double x,double z,double h,int o,double scale) { return MapProjection.projectIso(0, 0, 0, 0, 1.0, scale, o, x, z, h); }
 
     private static NativeImage toImage(View view,int[] pixels,java.util.function.BooleanSupplier cancelled) {
         if(cancelled.getAsBoolean()) throw new CancellationException();
@@ -604,15 +614,15 @@ final class IsometricCache implements AutoCloseable {
         double left=tx*size-4,right=((double)tx+1)*size+4,top=ty*size-4,bottom=((double)ty+1)*size+4;
         double minX=Double.POSITIVE_INFINITY,minZ=minX,maxX=Double.NEGATIVE_INFINITY,maxZ=maxX;
         for(double sx:new double[]{left,right}) for(double sy:new double[]{top,bottom}) for(double h:new double[]{(double)min-4,max}) {
-            double sum=sy+2*(h-64)*v.heightScale, diff=sx/2;
-            double[] w=rotate((sum+diff)/2,(sum-diff)/2,-v.orientation);
+            double sum=sy+2*(h-MapProjection.REFERENCE_Y)*v.heightScale, diff=sx/2;
+            double[] w=MapProjection.unrotate((sum+diff)/2,(sum-diff)/2,v.orientation);
             minX=Math.min(minX,w[0]); maxX=Math.max(maxX,w[0]); minZ=Math.min(minZ,w[1]); maxZ=Math.max(maxZ,w[1]);
         }
         if(!Double.isFinite(minX) || !Double.isFinite(maxX) || !Double.isFinite(minZ) || !Double.isFinite(maxZ) || minX<Integer.MIN_VALUE+4.0 || maxX>Integer.MAX_VALUE-4.0 || minZ<Integer.MIN_VALUE+4.0 || maxZ>Integer.MAX_VALUE-4.0) throw new CancellationException();
         return new int[]{(int)Math.floor(minX)-2,(int)Math.floor(minZ)-2,(int)Math.ceil(maxX)+2,(int)Math.ceil(maxZ)+2};
     }
     private static long depth(int x,int z,int orientation) {
-        return switch(orientation) { case 1 -> (long)x-z; case 2 -> -(long)x-z; case 3 -> (long)z-x; default -> (long)x+z; };
+        return MapProjection.isometricDepth(x, z, orientation);
     }
     private static int[] renderBase(View v,int tx,int ty,int[] area,Object workspace,long fixedBytes,java.util.function.BooleanSupplier cancelled) {
         int[] pixels=new int[SIZE*SIZE];
@@ -690,7 +700,7 @@ final class IsometricCache implements AutoCloseable {
         int result=out<<24; for(int shift=0;shift<24;shift+=8) { int s=(src>>>shift)&255,d=(dst>>>shift)&255; result|=((s*a+d*da*(255-a)/255)/out)<<shift; } return result;
     }
     public void close() {
-        synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); if(active!=null) active.terrain.releaseRenderRegions(this); active=null; old=null; waitingSince.clear(); }
+        synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); diskChecked.clear(); sources.clear(); if(active!=null) active.terrain.releaseRenderRegions(this); active=null; old=null; waitingSince.clear(); }
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
         for(Tile tile:tiles.values()) release(tile); tiles.clear(); positions.clear(); descendants.clear();
     }

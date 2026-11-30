@@ -2,6 +2,7 @@ package moe.liar.yangworldmap.client.render;
 
 import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
+import moe.liar.yangworldmap.core.MapProjection;
 import net.minecraft.resources.Identifier;
 
 final class UnexploredMapBackground {
@@ -49,8 +50,8 @@ final class UnexploredMapBackground {
     private static void drawPaper(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
         double period = PAPER_PERIOD * view.zoom;
         // The projected world origin gives the paper the same motion as the terrain.
-        double[] origin = view.isometric ? MapWidgets.project(bounds, view, 0, 0, 64, orientation)
-                : MapWidgets.point(bounds, view, 0, 0, 64.0);
+        double[] origin = view.isometric ? MapWidgets.project(bounds, view, 0, 0, MapProjection.REFERENCE_Y, orientation)
+                : MapWidgets.point(bounds, view, 0, 0, MapProjection.REFERENCE_Y);
         long tileX = (long) Math.floor((bounds.x() - origin[0]) / period);
         long tileY = (long) Math.floor((bounds.y() - origin[1]) / period);
         double firstX = origin[0] + tileX * period;
@@ -96,10 +97,10 @@ final class UnexploredMapBackground {
             if (alpha == 0) continue;
             int color = alpha << 24 | INK;
             if (view.isometric) {
-                double[] start = constantX ? MapWidgets.project(bounds, view, coordinate, view.centerZ - extent, 64, orientation)
-                        : MapWidgets.project(bounds, view, view.centerX - extent, coordinate, 64, orientation);
-                double[] end = constantX ? MapWidgets.project(bounds, view, coordinate, view.centerZ + extent, 64, orientation)
-                        : MapWidgets.project(bounds, view, view.centerX + extent, coordinate, 64, orientation);
+                double[] start = constantX ? MapWidgets.project(bounds, view, coordinate, view.centerZ - extent, MapProjection.REFERENCE_Y, orientation)
+                        : MapWidgets.project(bounds, view, view.centerX - extent, coordinate, MapProjection.REFERENCE_Y, orientation);
+                double[] end = constantX ? MapWidgets.project(bounds, view, coordinate, view.centerZ + extent, MapProjection.REFERENCE_Y, orientation)
+                        : MapWidgets.project(bounds, view, view.centerX + extent, coordinate, MapProjection.REFERENCE_Y, orientation);
                 drawProjectedLine(render, bounds, start, end, color);
             } else if (constantX) {
                 int x = (int) Math.round(bounds.x() + bounds.width() / 2.0 + (coordinate - center) * view.zoom);

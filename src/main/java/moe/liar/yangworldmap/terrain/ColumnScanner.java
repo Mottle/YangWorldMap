@@ -1,6 +1,5 @@
 package moe.liar.yangworldmap.terrain;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -183,7 +182,7 @@ final class ColumnScanner {
         int tint = 0xffffff;
         var b = bottom.getBlock();
         if (b == net.minecraft.world.level.block.Blocks.GRASS_BLOCK || b == net.minecraft.world.level.block.Blocks.SHORT_GRASS || b == net.minecraft.world.level.block.Blocks.FERN || b == net.minecraft.world.level.block.Blocks.TALL_GRASS || b == net.minecraft.world.level.block.Blocks.LARGE_FERN || b == net.minecraft.world.level.block.Blocks.BUSH || b == net.minecraft.world.level.block.Blocks.SUGAR_CANE) tint = base = holder.value().getGrassColor(wx, wz);
-        else if (b == net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES || b == net.minecraft.world.level.block.Blocks.BIRCH_LEAVES) tint = base = Minecraft.getInstance().getBlockColors().getColor(bottom, null, null, 0) & 0xffffff;
+        else if (b == net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES || b == net.minecraft.world.level.block.Blocks.BIRCH_LEAVES) tint = base = b == net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES ? BlockColors.spruceLeafTint() : BlockColors.birchLeafTint();
         else if (b == net.minecraft.world.level.block.Blocks.OAK_LEAVES || b == net.minecraft.world.level.block.Blocks.JUNGLE_LEAVES || b == net.minecraft.world.level.block.Blocks.ACACIA_LEAVES || b == net.minecraft.world.level.block.Blocks.DARK_OAK_LEAVES || b == net.minecraft.world.level.block.Blocks.MANGROVE_LEAVES || b == net.minecraft.world.level.block.Blocks.VINE) tint = base = holder.value().getFoliageColor();
         int light = -1, lightY = best + 1, lightSection = Math.floorDiv(lightY - s.minY, 16);
         if (lightSection >= 0 && lightSection < s.lights.length && s.lights[lightSection] != null)

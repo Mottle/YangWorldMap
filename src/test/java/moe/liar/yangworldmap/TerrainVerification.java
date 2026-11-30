@@ -1,5 +1,6 @@
 package moe.liar.yangworldmap;
 
+import moe.liar.yangworldmap.terrain.AnvilBackfill;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import java.io.*;
 import java.nio.file.*;
@@ -357,8 +358,8 @@ final class TerrainVerification {
             check(!chunkFaults.contains(retainedPos)&&!retained.containsKey(retainedPos)&&!dirty.contains(retainedPos),"Discarding an unloaded chunk clears its fault and queue state");
             engine.setLayer(-1);engine.setSampleLayer(-1);
 
-            long free=moe.liar.yangworldmap.client.render.CpuBudget.limitBytes()-moe.liar.yangworldmap.client.render.CpuBudget.usedBytes();
-            check(free>8192&&moe.liar.yangworldmap.client.render.CpuBudget.reserve(pressure,free-1024,null),"Create load budget pressure");
+            long free=moe.liar.yangworldmap.cache.CpuBudget.limitBytes()-moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
+            check(free>8192&&moe.liar.yangworldmap.cache.CpuBudget.reserve(pressure,free-1024,null),"Create load budget pressure");
             Class<?> snapshot=Class.forName("moe.liar.yangworldmap.terrain.ColumnScanner$Snapshot");
             Object sections=java.lang.reflect.Array.newInstance(net.minecraft.world.level.chunk.LevelChunkSection.class,0);
             Object lights=java.lang.reflect.Array.newInstance(net.minecraft.world.level.chunk.DataLayer.class,0);
@@ -366,7 +367,7 @@ final class TerrainVerification {
             long gen=((java.util.concurrent.atomic.AtomicLong)field(engine,"generation")).get();
             var sample=method(TerrainEngine.class,"sample",snapshot,String.class,String.class,long.class,java.util.concurrent.CompletableFuture.class);
             check(!result(sample.invoke(engine,snap,instance,dimension,gen,null),"complete"),"Budget failure does not acknowledge a sample");
-            moe.liar.yangworldmap.client.render.CpuBudget.release(pressure);
+            moe.liar.yangworldmap.cache.CpuBudget.release(pressure);
             ((Map<Object,Long>)field(engine,"loadRetryAt")).replaceAll((k,v)->0L);
             Object completed=sample.invoke(engine,snap,instance,dimension,gen,null);
             check(result(completed,"complete")&&result(completed,"changed"),"Sample succeeds after the budget is released");
@@ -375,11 +376,11 @@ final class TerrainVerification {
 
             engine.setDiskWrites(false);
             var paused=TerrainEngine.class.getDeclaredField("memoryPaused");paused.setAccessible(true);paused.setBoolean(engine,true);
-            free=moe.liar.yangworldmap.client.render.CpuBudget.limitBytes()-moe.liar.yangworldmap.client.render.CpuBudget.usedBytes();
-            check(moe.liar.yangworldmap.client.render.CpuBudget.reserve(pressure,free-1024,null),"Create pause pressure");
+            free=moe.liar.yangworldmap.cache.CpuBudget.limitBytes()-moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
+            check(moe.liar.yangworldmap.cache.CpuBudget.reserve(pressure,free-1024,null),"Create pause pressure");
             var recheck=method(TerrainEngine.class,"recheckMemory");recheck.invoke(engine);
             check(paused.getBoolean(engine),"Memory pause remains under pressure without disk writes");
-            moe.liar.yangworldmap.client.render.CpuBudget.release(pressure);recheck.invoke(engine);
+            moe.liar.yangworldmap.cache.CpuBudget.release(pressure);recheck.invoke(engine);
             check(!paused.getBoolean(engine),"Memory pause clears after pressure is released without disk writes");
             var saveFailed=TerrainEngine.class.getDeclaredField("saveFailed");saveFailed.setAccessible(true);
             saveFailed.setBoolean(engine,true);paused.setBoolean(engine,true);recheck.invoke(engine);
@@ -400,14 +401,14 @@ final class TerrainVerification {
             io.submit(()->{}).get();
             engine.dimensionMetadata("test:pending");engine.recordedHeightBounds("test:pending",-1);io.submit(()->{}).get();
             check(((Set<?>)field(engine,"dimensionMissing")).contains("test:pending")&&!((Set<?>)field(engine,"boundsKnown")).isEmpty(),"Cancelled metadata queries can complete in the new generation");
-        }finally{moe.liar.yangworldmap.client.render.CpuBudget.release(pressure);engine.close();}
+        }finally{moe.liar.yangworldmap.cache.CpuBudget.release(pressure);engine.close();}
 
         Files.copy(fixture,dir.resolve("-1_0.ywm"),StandardCopyOption.REPLACE_EXISTING);
         TerrainEngine tiles=new TerrainEngine(root);Object tilePressure=new Object();
         try{
             check(tiles.activateResult(instance,dimension).success(),"Activate tile retry fixture");tiles.setCacheBudgets(64,128);
-            long free=moe.liar.yangworldmap.client.render.CpuBudget.limitBytes()-moe.liar.yangworldmap.client.render.CpuBudget.usedBytes();
-            check(free>8192&&moe.liar.yangworldmap.client.render.CpuBudget.reserve(tilePressure,free-1024,null),"Create tile load pressure");
+            long free=moe.liar.yangworldmap.cache.CpuBudget.limitBytes()-moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
+            check(free>8192&&moe.liar.yangworldmap.cache.CpuBudget.reserve(tilePressure,free-1024,null),"Create tile load pressure");
             Class<?> tileKey=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
             Object key=construct(tileKey,dimension,-1,0,-1,0,new TerrainEngine.ViewRequest("vanilla","color",false,false,false));
             var request=method(TerrainEngine.class,"requestTile",tileKey,long.class);
@@ -416,7 +417,7 @@ final class TerrainVerification {
             check(((Queue<?>)field(tiles,"readyTiles")).isEmpty()&&((Map<?,?>)field(tiles,"emptyTiles")).isEmpty(),"Incomplete tile is not published or cached as empty");
             long count=tiles.tileStats().requested();request.invoke(tiles,key,0L);
             check(tiles.tileStats().requested()==count,"Incomplete tile retries are throttled");
-            moe.liar.yangworldmap.client.render.CpuBudget.release(tilePressure);
+            moe.liar.yangworldmap.cache.CpuBudget.release(tilePressure);
             ((Map<Object,Long>)field(tiles,"loadRetryAt")).replaceAll((k,v)->0L);
             ((Map<Object,Long>)field(tiles,"tileRetryAt")).replaceAll((k,v)->0L);
             request.invoke(tiles,key,0L);worker.submit(()->{}).get();
@@ -452,7 +453,7 @@ final class TerrainVerification {
             request.invoke(tiles,shaded,0L);worker.submit(()->{}).get();
             check(Files.exists(north)&&tiles.regionState(dimension,-1,-1,-1)==TerrainEngine.RegionState.READONLY,"Unsupported neighbouring file is preserved as read-only");
             check(!((Queue<?>)field(tiles,"readyTiles")).isEmpty(),"Valid tile remains renderable without an unsupported shading neighbour");
-        }finally{moe.liar.yangworldmap.client.render.CpuBudget.release(tilePressure);tiles.close();}
+        }finally{moe.liar.yangworldmap.cache.CpuBudget.release(tilePressure);tiles.close();}
 
         TerrainEngine faults=new TerrainEngine(root);
         try{
@@ -500,14 +501,13 @@ final class TerrainVerification {
     static void run()throws Exception{
         Path coverageRoot=Files.createTempDirectory("ywm-coverage-");
         try {tileCoverage(coverageRoot);} finally {Files.deleteIfExists(coverageRoot);}
-        var await=method(TerrainEngine.class,"awaitBackfill",java.util.concurrent.Future.class);
         RuntimeException cause=new IllegalStateException("injected worker failure",new IOException("root cause"));
         var failed=new java.util.concurrent.CompletableFuture<Object>();failed.completeExceptionally(cause);
-        try{await.invoke(null,failed);throw new AssertionError("Backfill worker failure must propagate");}
-        catch(java.lang.reflect.InvocationTargetException ex){check(ex.getCause()==cause&&ex.getCause().getCause()==cause.getCause(),"Backfill unwraps the original execution failure and its cause");}
+        try{AnvilBackfill.await(failed);throw new AssertionError("Backfill worker failure must propagate");}
+        catch(RuntimeException ex){check(ex==cause&&ex.getCause()==cause.getCause(),"Backfill unwraps the original execution failure and its cause");}
         var cancelled=new java.util.concurrent.CompletableFuture<Object>();cancelled.cancel(false);
-        try{await.invoke(null,cancelled);throw new AssertionError("Backfill cancellation must propagate");}
-        catch(java.lang.reflect.InvocationTargetException ex){check(ex.getCause() instanceof java.util.concurrent.CancellationException,"Backfill preserves cancellation");}
+        try{AnvilBackfill.await(cancelled);throw new AssertionError("Backfill cancellation must propagate");}
+        catch(java.util.concurrent.CancellationException ex){check(true,"Backfill preserves cancellation");}
         for(int radius:new int[]{0,1,5,32}){
             int[] order=TerrainEngine.spiralOrder(radius);int diameter=2*radius+1;long previous=-1;
             check(order.length==diameter*diameter&&java.util.Arrays.stream(order).distinct().count()==order.length,"Discovery visits every chunk exactly once at radius "+radius);
@@ -543,14 +543,14 @@ final class TerrainVerification {
                     var selected=engine.renderColumns(dimension,-1,-2,0,-1,0,color,workspace,4096,orientation,depth,depth);
                     check(selected.size()==1 && selected.get(0).x()==-1,"Depth batch includes the column in orientation "+orientation);
                     check(engine.renderColumns(dimension,-1,-2,0,-1,0,color,workspace,4096,orientation,depth+1,depth+1).isEmpty(),"Depth batch excludes other depths in orientation "+orientation);
-                } finally { moe.liar.yangworldmap.client.render.CpuBudget.release(workspace); }
+                } finally { moe.liar.yangworldmap.cache.CpuBudget.release(workspace); }
             }
             engine.setCacheBudgets(64,128);
             engine.column(dimension,-1,0,0,color); engine.flushResult();
             Object pressure=new Object(), workspace=new Object(), minimapLease=new Object();
             try {
-                long free=moe.liar.yangworldmap.client.render.CpuBudget.limitBytes()-moe.liar.yangworldmap.client.render.CpuBudget.usedBytes();
-                check(free>32768 && moe.liar.yangworldmap.client.render.CpuBudget.reserve(pressure,free-8192,null),"Create real budget pressure");
+                long free=moe.liar.yangworldmap.cache.CpuBudget.limitBytes()-moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
+                check(free>32768 && moe.liar.yangworldmap.cache.CpuBudget.reserve(pressure,free-8192,null),"Create real budget pressure");
                 engine.leaseRenderRegions(minimapLease,dimension,-1,0,0,10,10,true);
                 long evictions=engine.renderDiagnostics().evictionCount();
                 check(!engine.reserveRenderWorkspace(workspace,20000,dimension,-1,-2,0,-1,0),"Isometric work cannot evict another visible view's protected region");
@@ -558,13 +558,13 @@ final class TerrainVerification {
                 engine.releaseRenderRegions(minimapLease);
                 check(engine.reserveRenderWorkspace(workspace,20000,dimension,-1,-2,0,-1,0),"Render workspace can evict an unrelated clean region");
                 check(engine.column(dimension,-1,-1,0,color)!=null,"Budget pressure preserves the region needed for rendering");
-            } finally { engine.releaseRenderRegions(minimapLease); moe.liar.yangworldmap.client.render.CpuBudget.release(workspace); moe.liar.yangworldmap.client.render.CpuBudget.release(pressure); }
+            } finally { engine.releaseRenderRegions(minimapLease); moe.liar.yangworldmap.cache.CpuBudget.release(workspace); moe.liar.yangworldmap.cache.CpuBudget.release(pressure); }
             Path invalid=directory.resolve("surface/1_0.ywm");
             try(var out=new DataOutputStream(Files.newOutputStream(invalid))){out.writeInt(0x59574d54);out.writeInt(2);try(var data=new DataOutputStream(new GZIPOutputStream(out))){data.writeInt(Integer.MAX_VALUE);}}
-            long accountedBefore=moe.liar.yangworldmap.client.render.CpuBudget.usedBytes();
+            long accountedBefore=moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
             engine.column(dimension,-1,512,0,color);engine.flushResult();
             check(engine.regionState(dimension,-1,1,0)==TerrainEngine.RegionState.ERROR,"Oversized palette is rejected before allocation");
-            check(moe.liar.yangworldmap.client.render.CpuBudget.usedBytes()<=accountedBefore+4096,"Rejected palette releases temporary memory reservations");
+            check(moe.liar.yangworldmap.cache.CpuBudget.usedBytes()<=accountedBefore+4096,"Rejected palette releases temporary memory reservations");
             check(engine.column(dimension,-1,-1,0,color)!=null,"Malformed region leaves valid neighbouring data available");
             var workerField=TerrainEngine.class.getDeclaredField("worker");workerField.setAccessible(true);
             var worker=(java.util.concurrent.ExecutorService)workerField.get(engine);
@@ -575,11 +575,11 @@ final class TerrainVerification {
             try {
                 engine.renderColumns(dimension,-1,1024,0,1025,1,color,loadingWorkspace,4096,0,Long.MIN_VALUE,Long.MAX_VALUE);
             } catch(TerrainEngine.RegionUnavailableException expected) { loading=true; }
-            finally { continueLoad.countDown();moe.liar.yangworldmap.client.render.CpuBudget.release(loadingWorkspace); }
+            finally { continueLoad.countDown();moe.liar.yangworldmap.cache.CpuBudget.release(loadingWorkspace); }
             check(loading,"Unloaded region reports a typed wait instead of a generation or budget failure");
             engine.flushResult();
             try {check(engine.renderColumns(dimension,-1,1024,0,1025,1,color,loadingWorkspace,4096,0,Long.MIN_VALUE,Long.MAX_VALUE).isEmpty(),"Completed empty-region load is immediately renderable without failure backoff");}
-            finally {moe.liar.yangworldmap.client.render.CpuBudget.release(loadingWorkspace);}
+            finally {moe.liar.yangworldmap.cache.CpuBudget.release(loadingWorkspace);}
             check(engine.renderDiagnostics().loadFailureCount()==failures,"Waiting for valid IO does not count as a load failure");
             engine.setDiskWrites(false);engine.setDimensionMetadata("test:memory",new TerrainEngine.DimensionMetadata(-1000,2000,2,"cave"));
             check(!Files.exists(root.resolve("terrain").resolve(hash("instance-a")).resolve(hash("test:memory")).resolve("dimension.meta")),"Disabled disk cache never writes session metadata");
@@ -666,7 +666,7 @@ final class TerrainVerification {
             Object unpinnedEmptyKey = construct(tileKeyType, dim, -1, 0, 11, 10, MAP_COLORS);
             Class<?> texEntryType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TextureEntry");
             var texCtor = texEntryType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, long.class, long.class,
-                    net.minecraft.client.renderer.texture.DynamicTexture.class, Object.class);
+                    moe.liar.yangworldmap.client.platform.DynamicMapTexture.class, Object.class);
             texCtor.setAccessible(true);
             var pinnedEntry = texCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_pinned"), 1L, 1L, null, new Object());
             var pinsField = texEntryType.getDeclaredField("pins"); pinsField.setAccessible(true); pinsField.setInt(pinnedEntry, 1);
@@ -710,7 +710,7 @@ final class TerrainVerification {
                 var k = construct(tileKeyType, dim, -1, 0, 100 + i, 0, MAP_COLORS);
                 cacheFlat.invoke(engine, k, 1L, epoch, 0L, -1, dummyPixels, true, false, null);
             }
-            var flatPixels = (moe.liar.yangworldmap.client.render.CpuBudget.Pixels<?>) field(engine, "flatPixels");
+            var flatPixels = (moe.liar.yangworldmap.cache.CpuBudget.Pixels<?>) field(engine, "flatPixels");
             check(flatPixels.size() <= 24, "flatPixels cache enforces bounded entry cap (" + flatPixels.size() + ")");
         }
         verifyBlockColorLightingAndOverlays();
@@ -888,7 +888,7 @@ final class TerrainVerification {
             // Step 2: Once TextureEntry is resident, follow-up night request renders night colors in-place in the same cache slot.
             Class<?> texEntryType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TextureEntry");
             var texCtor = texEntryType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, long.class, long.class,
-                    net.minecraft.client.renderer.texture.DynamicTexture.class, Object.class);
+                    moe.liar.yangworldmap.client.platform.DynamicMapTexture.class, Object.class);
             texCtor.setAccessible(true);
             var residentEntry = texCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_lighting"), stamp, 1L, null, new Object());
             Map<Object, Object> textures = (Map<Object, Object>) field(engine, "textures");

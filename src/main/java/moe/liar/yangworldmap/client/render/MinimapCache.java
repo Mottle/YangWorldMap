@@ -1,7 +1,8 @@
 package moe.liar.yangworldmap.client.render;
 
 import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.systems.RenderSystem;
+import moe.liar.yangworldmap.cache.GpuBudget;
+import moe.liar.yangworldmap.client.platform.DynamicMapTexture;
 import moe.liar.yangworldmap.terrain.MapTile;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import java.util.ArrayList;
@@ -10,8 +11,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.Identifier;
 
 /** World-coordinate ring with separately tracked exposed slots and pending refreshes. */
@@ -23,7 +22,7 @@ final class MinimapCache implements AutoCloseable {
     }
     private static final AtomicLong IDS=new AtomicLong();
     private record Source(MapTile tile,NativeImage image) {}
-    private DynamicTexture texture;
+    private DynamicMapTexture texture;
     private Identifier id;
     private String dimension,instance;
     private int layer,step,firstX,firstZ,span;
@@ -44,12 +43,13 @@ final class MinimapCache implements AutoCloseable {
     private int lastCenterX,lastCenterZ;
     /** Whether the pixel under the player is filled; terrain grows outward, so it comes first. */
     boolean centerFilledForTesting() {
-        if(texture==null||texture.getPixels()==null)return false;
-        return (texture.getPixels().getPixel(Math.floorMod(lastCenterX,SIZE),Math.floorMod(lastCenterZ,SIZE))>>>24)!=0;
+        var pixels=texture==null?null:texture.pixels();
+        if(pixels==null)return false;
+        return (pixels.getPixel(Math.floorMod(lastCenterX,SIZE),Math.floorMod(lastCenterZ,SIZE))>>>24)!=0;
     }
     boolean hasTerrainForTesting() {
-        if(texture()==null||texture==null||texture.getPixels()==null)return false;
-        var pixels=texture.getPixels();
+        var pixels=texture==null?null:texture.pixels();
+        if(texture()==null||pixels==null)return false;
         for(int z=0;z<span;z+=4)for(int x=0;x<span;x+=4)
             if((pixels.getPixel(Math.floorMod(firstX+x,SIZE),Math.floorMod(firstZ+z,SIZE))>>>24)!=0)return true;
         return false;
@@ -65,16 +65,15 @@ final class MinimapCache implements AutoCloseable {
             GpuBudget.register(this,2,this::close);
             if(!GpuBudget.reserve(this,(long)SIZE*SIZE*4)) { GpuBudget.release(this); return; }
             id=Identifier.fromNamespaceAndPath("yangworldmap","minimap/"+IDS.incrementAndGet());
-            texture=new DynamicTexture(()->id.toString(),new NativeImage(SIZE,SIZE,true));
-            Minecraft.getInstance().getTextureManager().register(id,texture);
-            // Initialize every physical slot before the ring can be drawn.
-            upload(texture.getPixels(),0,0,SIZE,SIZE);
+            texture=DynamicMapTexture.create(id,SIZE,SIZE,true,false);
+            // DynamicTexture's constructor already uploads the zero-filled initial image.
+            lastUploadBytes+=(long)SIZE*SIZE*4;
         } else if(!Objects.equals(request,view)) {
             request=view;
             if(window) markRect(firstX,firstZ,(long)firstX+span,(long)firstZ+span,true);
         }
         GpuBudget.pin(this); pinned=true;
-        NativeImage output=texture.getPixels(); if(output==null)return;
+        NativeImage output=texture.pixels(); if(output==null)return;
         int centerX=(int)Math.floor(x/step),centerZ=(int)Math.floor(z/step);
         lastCenterX=centerX; lastCenterZ=centerZ;
         int nextSpan=Math.min(SIZE,Math.max(32,(int)Math.ceil(coverage*1.5/step)+8));
@@ -87,23 +86,23 @@ final class MinimapCache implements AutoCloseable {
         planTiles(tiles);
         int remaining=clearExposed(output,PIXEL_BUDGET);
         if(!clearPending.isEmpty()) {
-            flushCleared(output);
+            flushCleared();
             return;
         }
         if(remaining==0) {
-            if(!clearedPendingUpload.isEmpty()) flushCleared(output);
+            if(!clearedPendingUpload.isEmpty()) flushCleared();
             return;
         }
         if(dirty.isEmpty()) {
-            if(!clearedPendingUpload.isEmpty()) flushCleared(output);
+            if(!clearedPendingUpload.isEmpty()) flushCleared();
             return;
         }
         terrain.pinTiles(tiles);
         try {
             List<Source> sources=new ArrayList<>();
             for(MapTile tile:tiles) {
-                var t=Minecraft.getInstance().getTextureManager().getTexture(tile.texture());
-                if(t instanceof DynamicTexture dynamic && dynamic.getPixels()!=null) sources.add(new Source(tile,dynamic.getPixels()));
+                NativeImage pixels=DynamicMapTexture.pixelsOf(tile.texture());
+                if(pixels!=null) sources.add(new Source(tile,pixels));
             }
             // Fill 32x32 cells nearest the player first, so the minimap grows outward instead of top to bottom.
             int originX=Math.floorMod(firstX,SIZE), originZ=Math.floorMod(firstZ,SIZE);
@@ -147,7 +146,7 @@ final class MinimapCache implements AutoCloseable {
                 }
                 if(maxDx>=minDx) {
                     int upX=px+minDx, upY=py+minDy, upW=maxDx-minDx+1, upH=maxDy-minDy+1;
-                    upload(output,upX,upY,upW,upH);
+                    upload(upX,upY,upW,upH);
                     for(int dy=minDy;dy<=maxDy;dy++) {
                         int from=(py+dy)*SIZE+upX, to=from+upW;
                         dirty.clear(from,to);
@@ -158,7 +157,7 @@ final class MinimapCache implements AutoCloseable {
                     for(int dy=0;dy<CELL;dy++) dirty.clear((py+dy)*SIZE+px,(py+dy)*SIZE+px+CELL);
                 }
             }
-            if(!clearedPendingUpload.isEmpty()) flushCleared(output);
+            if(!clearedPendingUpload.isEmpty()) flushCleared();
         } finally { terrain.unpinTiles(tiles); }
     }
 
@@ -182,19 +181,19 @@ final class MinimapCache implements AutoCloseable {
     }
     private static int clamp(double value) { return (int)Math.max(Integer.MIN_VALUE,Math.min(Integer.MAX_VALUE,Math.floor(value))); }
 
-    private void upload(NativeImage image,int x,int y,int width,int height) {
-        if(width>0 && height>0) {
-            RenderSystem.getDevice().createCommandEncoder().writeToTexture(texture.getTexture(),image,0,0,x,y,width,height,x,y);
+    private void upload(int x,int y,int width,int height) {
+        if(width>0 && height>0 && texture!=null) {
+            texture.uploadSubRect(x,y,width,height);
             lastUploadBytes+=(long)width*height*4;
         }
     }
-    private void flushCleared(NativeImage image) {
+    private void flushCleared() {
         while(!clearedPendingUpload.isEmpty()) {
             int bit=clearedPendingUpload.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
             int width=Math.min(SIZE-x,clearedPendingUpload.nextClearBit(bit)-bit);
             int height=1, maxHeight=SIZE-y;
             while(height<maxHeight && clearedPendingUpload.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
-            upload(image,x,y,width,height);
+            upload(x,y,width,height);
             for(int dy=0;dy<height;dy++) clearedPendingUpload.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
         }
     }
@@ -328,7 +327,7 @@ final class MinimapCache implements AutoCloseable {
     }
     public void close() {
         if(leaseTerrain!=null) { leaseTerrain.releaseRenderRegions(this); leaseTerrain=null; }
-        if(id!=null) Minecraft.getInstance().getTextureManager().release(id);
+        DynamicMapTexture.release(id);
         texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();clearedPendingUpload.clear();previousTiles=List.of();GpuBudget.release(this);
     }
 }

@@ -33,19 +33,24 @@ final class BlockColors {
     private boolean initialized;
     private volatile boolean complete;
     private volatile long paletteVersion;
-    private volatile int spruceLeafTint = -1, birchLeafTint = -1;
+    private static volatile int spruceLeafTint = 0x619961, birchLeafTint = 0x80a755;
     private java.security.MessageDigest paletteDigest;
     private final java.nio.ByteBuffer fingerprintBytes = java.nio.ByteBuffer.allocate(Long.BYTES);
 
     boolean initialized() { return initialized; }
     boolean complete() { return complete; }
     long paletteVersion() { return paletteVersion; }
+    static int spruceLeafTint() { return spruceLeafTint; }
+    static int birchLeafTint() { return birchLeafTint; }
 
     /** Queues every block state for sampling again (after a resource reload). */
     void reset(String sources) {
         complete = false;
-        spruceLeafTint = -1;
-        birchLeafTint = -1;
+        var mc = Minecraft.getInstance();
+        if (mc != null && mc.getBlockColors() != null) {
+            spruceLeafTint = mc.getBlockColors().getColor(Blocks.SPRUCE_LEAVES.defaultBlockState(), null, null, 0) & 0xffffff;
+            birchLeafTint = mc.getBlockColors().getColor(Blocks.BIRCH_LEAVES.defaultBlockState(), null, null, 0) & 0xffffff;
+        }
         beginFingerprint(sources);
         textures.clear(); queue.clear();
         List<BlockState> states = new ArrayList<>();
@@ -118,15 +123,8 @@ final class BlockColors {
         TextureColor texture = textures.get(c.stateKey());
         int tint = c.tintColor();
         String under = c.underwaterBlock();
-        if (under.equals("minecraft:spruce_leaves")) {
-            int cached = spruceLeafTint;
-            if (cached < 0) spruceLeafTint = cached = Minecraft.getInstance().getBlockColors().getColor(Blocks.SPRUCE_LEAVES.defaultBlockState(), null, null, 0) & 0xffffff;
-            tint = cached;
-        } else if (under.equals("minecraft:birch_leaves")) {
-            int cached = birchLeafTint;
-            if (cached < 0) birchLeafTint = cached = Minecraft.getInstance().getBlockColors().getColor(Blocks.BIRCH_LEAVES.defaultBlockState(), null, null, 0) & 0xffffff;
-            tint = cached;
-        }
+        if (under.equals("minecraft:spruce_leaves")) tint = spruceLeafTint;
+        else if (under.equals("minecraft:birch_leaves")) tint = birchLeafTint;
         else if (under.equals("minecraft:cherry_leaves") || under.equals("minecraft:azalea_leaves") || under.equals("minecraft:flowering_azalea_leaves")) tint = 0xffffff;
         int rgb = request.style().equalsIgnoreCase("map") || request.style().equalsIgnoreCase("vanilla") ? c.mapColor() : texture == null ? c.baseColor() : texture.color(tint);
         if (c.waterDepth() > 0) rgb = blend(rgb, c.waterColor(), Math.min(.85, .35 + c.waterDepth() * .035));
