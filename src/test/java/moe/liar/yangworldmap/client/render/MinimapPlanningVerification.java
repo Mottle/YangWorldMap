@@ -38,6 +38,17 @@ public final class MinimapPlanningVerification {
         }
         clears.clear();
 
+        MinimapCache clearCleanup = new MinimapCache();
+        var clearCleanupDirty = (BitSet) field.get(clearCleanup);
+        var uploadBitsField = MinimapCache.class.getDeclaredField("clearedPendingUpload");
+        uploadBitsField.setAccessible(true);
+        BitSet pendingUploadBits = (BitSet) uploadBitsField.get(clearCleanup);
+        clearCleanup.planWindow(0, 0, 100);
+        clearCleanupDirty.clear();
+        pendingUploadBits.set(0); // physical ring slot (0, 0) corresponds to world (0, 0)
+        clearCleanup.planWindow(1, 0, 100); // pans right so (0, 0) leaves window
+        if (pendingUploadBits.get(0)) throw new AssertionError("Incremental pan must clear out-of-window pending clear uploads");
+
         MinimapCache revisions=new MinimapCache();
         var stepField=MinimapCache.class.getDeclaredField("step");stepField.setAccessible(true);stepField.setInt(revisions,1);
         BitSet changes=(BitSet)field.get(revisions);
@@ -49,8 +60,13 @@ public final class MinimapPlanningVerification {
         if(changes.cardinality()!=256)throw new AssertionError("16x16 tile diff must dirty exactly 256 samples");
         for(int row=48;row<64;row++) for(int col=32;col<48;col++)
             if(!changes.get(row*1024+col))throw new AssertionError("Tile diff must dirty the changed positions");
-        changes.clear(); revisions.planTiles(List.of(second));
+        changes.clear(); revisions.planTiles(List.of(new MapTile(id,0,0,256,11)));
         if(!changes.isEmpty())throw new AssertionError("Unchanged uploaded revision must not resample");
+        MapTile orderA=new MapTile(id,0,0,128,1);
+        MapTile orderB=new MapTile(id,64,0,128,2);
+        revisions.planTiles(List.of(orderA,orderB)); changes.clear();
+        revisions.planTiles(List.of(orderB,orderA));
+        if(changes.cardinality()!=192*128)throw new AssertionError("Reordering overlapping tiles must invalidate their union");
         MapTile skipped=new MapTile(id,0,0,256,13,new MapTile.Change(12,0,0,1,1,256,256));
         revisions.planTiles(List.of(skipped));
         if(changes.cardinality()!=256*256)throw new AssertionError("Skipped revision must fall back to the full tile");

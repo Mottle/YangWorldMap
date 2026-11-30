@@ -587,7 +587,125 @@ final class TerrainVerification {
             discardedSessionTiles(root, region);
             deletedProfileTiles(root.resolve("profile-deletion"));
             retryChecks(root,region);
+            cacheOptimizationChecks(root.resolve("cache-opt"), region);
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
+    }
+    @SuppressWarnings("unchecked")
+    private static void cacheOptimizationChecks(Path root, Path fixture) throws Exception {
+        Class<?> colsType = Class.forName("moe.liar.yangworldmap.terrain.RegionColumns");
+        var colsCtor = colsType.getDeclaredConstructor(); colsCtor.setAccessible(true);
+        Object cols = colsCtor.newInstance();
+        Class<?> colType = Class.forName("moe.liar.yangworldmap.terrain.MapColumn");
+        var colCtor = colType.getDeclaredConstructor(int.class, int.class, int.class, String.class, String.class,
+                int.class, int.class, long.class, int.class, String.class, int.class, int.class, int.class, String.class, int.class, int.class);
+        colCtor.setAccessible(true);
+        var put = method(colsType, "put", int.class, colType);
+        var remove = method(colsType, "remove", int.class);
+        var summaryMethod = method(colsType, "summary", long.class);
+        var valuesMethod = method(colsType, "values");
+        Object c1 = colCtor.newInstance(0, 0, -50, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff112233, "minecraft:stone", 0x112233, 0x334455, 0x112233, "stone", 0xffffff, 0);
+        Object c2 = colCtor.newInstance(16, 0, 200, "minecraft:dirt", "minecraft:plains", 0, 15, 9000L, 0xff223344, "minecraft:dirt", 0x223344, 0x334455, 0x223344, "dirt", 0xffffff, 0);
+        Object c3 = colCtor.newInstance(32, 32, 64, "minecraft:oak_planks", "minecraft:forest", 0, 10, 500L, 0xff334455, "minecraft:oak_planks", 0x334455, 0x334455, 0x334455, "planks", 0xffffff, 0);
+        put.invoke(cols, 0, c1);
+        put.invoke(cols, 16, c2);
+        put.invoke(cols, 32 * 512 + 32, c3);
+        int paletteBefore = ((Map<?, ?>) field(cols, "palette")).size();
+        put.invoke(cols, 16, colCtor.newInstance(16, 0, 200, "minecraft:dirt", "minecraft:plains", 0, 15, 9000L, 0xff223344, "minecraft:dirt", 0x223344, 0x334455, 0x223344, "dirt", 0xffffff, 0));
+        check(((Map<?, ?>) field(cols, "palette")).size() == paletteBefore, "In-place update with identical strings preserves palette size");
+        Object s1 = summaryMethod.invoke(cols, 7L);
+        check((int) field(s1, "min") == -50 && (int) field(s1, "max") == 200 && (long) field(s1, "last") == 9000L && (int) field(s1, "count") == 3,
+                "Incremental RegionColumns summary tracks extremes on put");
+        remove.invoke(cols, 0);
+        Object s2 = summaryMethod.invoke(cols, 8L);
+        check((int) field(s2, "min") == 64 && (int) field(s2, "max") == 200 && (long) field(s2, "last") == 9000L && (int) field(s2, "count") == 2,
+                "RegionColumns summary recomputes accurately after removing an extreme");
+        Collection<?> iterValues = (Collection<?>) valuesMethod.invoke(cols);
+        check(iterValues.size() == 2 && iterValues.stream().count() == 2, "Sparse RegionColumns iterator visits exact populated entries");
+
+        String owner = "cache-opt", dim = "test:cache_opt";
+        Path region = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface/-1_0.ywm");
+        Files.createDirectories(region.getParent());
+        Files.copy(fixture, region);
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            var worker = (java.util.concurrent.ExecutorService) field(engine, "worker");
+            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
+            var requestTile = method(TerrainEngine.class, "requestTile", tileKeyType, long.class);
+            var tileStamp = method(TerrainEngine.class, "tileStamp", tileKeyType);
+            Queue<Object> readyTiles = (Queue<Object>) field(engine, "readyTiles");
+            for (int dz = 0; dz < 2; dz++) for (int dx = -2; dx < 0; dx++) {
+                Object childKey = construct(tileKeyType, dim, -1, 0, dx, dz, MAP_COLORS);
+                long stamp = (long) tileStamp.invoke(engine, childKey);
+                requestTile.invoke(engine, childKey, stamp);
+            }
+            worker.submit(() -> {}).get();
+            engine.flushResult();
+            readyTiles.clear();
+            ((Map<?, ?>) field(engine, "regions")).clear();
+            Files.deleteIfExists(region);
+            Object parentKey = construct(tileKeyType, dim, -1, 1, -1, 0, MAP_COLORS);
+            long parentStamp = (long) tileStamp.invoke(engine, parentKey);
+            requestTile.invoke(engine, parentKey, parentStamp);
+            worker.submit(() -> {}).get();
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "LOD > 0 tile downsamples from cached LOD 0 pixels without reloading regions");
+            boolean foundDownsampled = false;
+            for (Object tp : readyTiles) {
+                if (field(tp, "key").equals(parentKey) && (boolean) field(tp, "any")) foundDownsampled = true;
+            }
+            check(foundDownsampled, "LOD > 0 downsampling produces non-empty ready tile pixels");
+
+            readyTiles.clear();
+            Object pinnedKey = construct(tileKeyType, dim, -1, 0, 10, 10, MAP_COLORS);
+            Object unpinnedEmptyKey = construct(tileKeyType, dim, -1, 0, 11, 10, MAP_COLORS);
+            Class<?> texEntryType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TextureEntry");
+            var texCtor = texEntryType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, long.class, long.class,
+                    net.minecraft.client.renderer.texture.DynamicTexture.class, Object.class);
+            texCtor.setAccessible(true);
+            var pinnedEntry = texCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_pinned"), 1L, 1L, null, new Object());
+            var pinsField = texEntryType.getDeclaredField("pins"); pinsField.setAccessible(true); pinsField.setInt(pinnedEntry, 1);
+            ((Map<Object, Object>) field(engine, "textures")).put(pinnedKey, pinnedEntry);
+            Object src1 = tileSource(engine, "flat", dim, "pinned");
+            Object src2 = tileSource(engine, "flat", dim, "empty");
+            Class<?> tilePixelsType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TilePixels");
+            long gen = ((java.util.concurrent.atomic.AtomicLong) field(engine, "generation")).get();
+            readyTiles.add(construct(tilePixelsType, pinnedKey, new int[512 * 512], 1L, gen, true, false, src1, false));
+            long emptyStamp = (long) tileStamp.invoke(engine, unpinnedEmptyKey);
+            readyTiles.add(construct(tilePixelsType, unpinnedEmptyKey, new int[0], emptyStamp, gen, false, false, src2, false));
+            method(TerrainEngine.class, "uploadReady").invoke(engine);
+            check(((Map<?, ?>) field(engine, "emptyTiles")).containsKey(unpinnedEmptyKey), "uploadReady defers pinned tile instead of blocking later tiles");
+            check(readyTiles.size() == 1 && field(readyTiles.peek(), "key").equals(pinnedKey), "uploadReady retains skipped pinned tile for retry");
+            ((Map<?, ?>) field(engine, "textures")).clear();
+
+            // Verify stale background .tile writes abort when region stamp advances before ioWorker drains.
+            var staleKey = construct(tileKeyType, dim, -1, 0, -1, 0, MAP_COLORS);
+            long staleStamp = (long) tileStamp.invoke(engine, staleKey);
+            var staleSource = tileSource(engine, "flat", dim, "stale-check");
+            Files.deleteIfExists(staleSource.file());
+            var ioWorker = (java.util.concurrent.ExecutorService) field(engine, "ioWorker");
+            var ioHold = new java.util.concurrent.CountDownLatch(1);
+            var ioEntered = new java.util.concurrent.CountDownLatch(1);
+            ioWorker.submit(() -> { ioEntered.countDown(); try { ioHold.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); } });
+            check(ioEntered.await(5, java.util.concurrent.TimeUnit.SECONDS), "Hold ioWorker before queueing tile write");
+            try {
+                var queueWrite = method(TerrainEngine.class, "queueRenderTileWrite", tileKeyType, long.class, TerrainEngine.TileSource.class, int[].class, boolean.class);
+                queueWrite.invoke(engine, staleKey, staleStamp, staleSource, new int[512 * 512], true);
+                method(TerrainEngine.class, "touchTiles", Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"))
+                        .invoke(engine, construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, -1, 0));
+            } finally { ioHold.countDown(); }
+            engine.flushResult();
+            check(!Files.exists(staleSource.file()), "Touched tile must not persist stale pixels onto disk with a newer region stamp");
+
+            // Verify flatPixels stays bounded by its entry cap.
+            var cacheFlat = method(TerrainEngine.class, "cacheFlatTile", tileKeyType, long.class, long.class, int[].class, boolean.class, boolean.class);
+            long epoch = engine.terrainEpoch();
+            int[] dummyPixels = new int[512 * 512];
+            for (int i = 0; i < 32; i++) {
+                var k = construct(tileKeyType, dim, -1, 0, 100 + i, 0, MAP_COLORS);
+                cacheFlat.invoke(engine, k, 1L, epoch, dummyPixels, true, false);
+            }
+            var flatPixels = (moe.liar.yangworldmap.client.render.CpuBudget.Pixels<?>) field(engine, "flatPixels");
+            check(flatPixels.size() <= 24, "flatPixels cache enforces bounded entry cap (" + flatPixels.size() + ")");
+        }
     }
 }
