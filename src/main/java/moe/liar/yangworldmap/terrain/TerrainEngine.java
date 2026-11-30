@@ -1452,7 +1452,7 @@ public final class TerrainEngine implements AutoCloseable {
             TileFault fault = tileFaults.get(key);
             if (fault != null && fault.generation() == generation.get() && fault.revision() == rev) return;
             tileFaults.remove(key);
-            for (TilePixels result : readyTiles) if (result.key.equals(key)) return;
+            for (TilePixels result : readyTiles) if (result.key.equals(key) && result.lightingLevel == renderRequest.lightingLevel()) return;
             if (coolingDown(tileRetryAt, key, System.nanoTime()) || pendingTiles.size() + readyTiles.size() >= 4 || !pendingTiles.add(key)) return;
             tileRetryAt.remove(key);
             readDisk = !textures.containsKey(key) && !emptyTiles.containsKey(key);
@@ -1625,6 +1625,7 @@ public final class TerrainEngine implements AutoCloseable {
                 if (p.generation != generation.get() || p.source.epoch() != terrainEpoch()) continue;
                 TextureEntry old = textures.get(p.key);
                 if (old != null && old.pins > 0) { if (deferred == null) deferred = new ArrayList<>(4); deferred.add(p); continue; }
+                if (old != null && old.lightingLevel == p.lightingLevel && p.revision < old.revision) continue;
                 count++;
                 if (!p.any) {
                     synchronized (lock) {

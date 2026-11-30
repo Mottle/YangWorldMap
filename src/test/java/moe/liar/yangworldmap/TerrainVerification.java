@@ -906,6 +906,73 @@ final class TerrainVerification {
                 var persistedAfterNight = engine.readRenderTile(source);
                 check(persistedAfterNight != null && persistedAfterNight.pixels()[0 * 512 + 511] == dayPixel,
                         "Non-canonical night pass does not overwrite canonical daytime disk tile");
+
+                // Step 3: Multi-bucket transition across 4 regions (0,0)..(1,1), stale readyTiles non-blocking, and lod=1 downsample.
+                var regionsMap = (Map<Object, Object>) field(engine, "regions");
+                Class<?> regionDataType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$RegionData");
+                var regionDataCtor = regionDataType.getDeclaredConstructor();
+                regionDataCtor.setAccessible(true);
+                var touchTilesMethod = method(TerrainEngine.class, "touchTiles", regionKey.getClass());
+                List<Object> lod0Keys = new ArrayList<>();
+                for (int rz = 0; rz <= 1; rz++) {
+                    for (int rx = 0; rx <= 1; rx++) {
+                        var rk = construct(regionKey.getClass(), owner, dim, -1, 16, rx, rz);
+                        Object reg = regionDataCtor.newInstance();
+                        Object cols = field(reg, "columns");
+                        int bx = rx * 512, bz = rz * 512;
+                        put.invoke(cols, (int) idx.invoke(null, bx, bz),
+                                colCtor.newInstance(bx, bz, 68, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
+                        ((long[]) field(reg, "chunkRevisions"))[0] = 1L;
+                        var dirtyField = regionDataType.getDeclaredField("dirty");
+                        var revField = regionDataType.getDeclaredField("revision");
+                        dirtyField.setAccessible(true); revField.setAccessible(true);
+                        dirtyField.setBoolean(reg, true);
+                        revField.setLong(reg, 1L);
+                        regionsMap.put(rk, reg);
+                        touchTilesMethod.invoke(engine, rk);
+                        Object tk = construct(tileKeyType, dim, -1, 0, rx, rz, dayReq.cacheKey());
+                        lod0Keys.add(tk);
+                        textures.put(tk, residentEntry);
+                    }
+                }
+                // Warm daytime across all 4 tiles, then transition 15 -> 12 -> 9 -> 6 -> 4 without clearing textures.
+                int[] buckets = {15, 12, 9, 6, 4};
+                Map<Object, Integer> daySamples = new HashMap<>();
+                for (int bucket : buckets) {
+                    var req = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, bucket);
+                    readyTiles.clear();
+                    for (Object tk : lod0Keys) {
+                        long st = (long) tileStamp.invoke(engine, tk);
+                        requestTile.invoke(engine, tk, req, st);
+                        worker.submit(() -> {}).get();
+                        Object tp = readyTiles.poll();
+                        check(tp != null && (int) field(tp, "lightingLevel") == bucket,
+                                "Bucket " + bucket + " emits matching lightingLevel for " + tk);
+                        int px = ((int[]) field(tp, "pixels"))[0];
+                        if (bucket == 15) daySamples.put(tk, px);
+                        else if (bucket == 4) check((daySamples.get(tk) & 255) > (px & 255), "Every adjacent region darkens at night");
+                    }
+                }
+                // Stale bucket in readyTiles must not block queueing the newer lighting bucket.
+                Object firstKey = lod0Keys.get(0);
+                long firstStamp = (long) tileStamp.invoke(engine, firstKey);
+                var dusk12 = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, 12);
+                readyTiles.clear();
+                requestTile.invoke(engine, firstKey, dusk12, firstStamp);
+                worker.submit(() -> {}).get();
+                check(readyTiles.size() == 1, "Queued dusk bucket 12 is waiting in readyTiles");
+                requestTile.invoke(engine, firstKey, nightReq, firstStamp);
+                worker.submit(() -> {}).get();
+                check(readyTiles.size() == 2, "Pending dusk readyTile must not block newer night request for same slot");
+                // LOD 1 parent spanning (0,0)..(1,1) downsamples cleanly at night bucket 4.
+                Object lod1Key = construct(tileKeyType, dim, -1, 1, 0, 0, dayReq.cacheKey());
+                textures.put(lod1Key, residentEntry);
+                readyTiles.clear();
+                requestTile.invoke(engine, lod1Key, nightReq, (long) tileStamp.invoke(engine, lod1Key));
+                worker.submit(() -> {}).get();
+                Object lod1Tile = readyTiles.poll();
+                check(lod1Tile != null && (int) field(lod1Tile, "lightingLevel") == 4,
+                        "LOD 1 downsampled tile also picks up night bucket 4");
             } finally {
                 textures.clear();
             }

@@ -79,6 +79,76 @@ final class IsometricCache implements AutoCloseable {
                 +" missing="+lastVisible.stream().filter(k->cached(k.view,k.view.lod,k.x,k.y)==null || lastReasons.containsKey(k)).limit(8).map(k->k+" reason="+lastReasons.getOrDefault(k,"tile pending/upload")).toList();
     }
 
+    static boolean sameViewFamily(View a, View b) {
+        return a != null && b != null
+                && a.terrain == b.terrain
+                && Objects.equals(a.instance, b.instance)
+                && Objects.equals(a.dimension, b.dimension)
+                && a.orientation == b.orientation
+                && Double.compare(a.heightScale, b.heightScale) == 0
+                && Objects.equals(a.request, b.request)
+                && a.minY == b.minY
+                && a.maxY == b.maxY;
+    }
+
+    private static boolean samePositionFamily(Position p, View v) {
+        return p != null && v != null
+                && p.terrain == v.terrain
+                && Objects.equals(p.instance, v.instance)
+                && Objects.equals(p.dimension, v.dimension)
+                && p.orientation == v.orientation
+                && Double.compare(p.heightScale, v.heightScale) == 0
+                && Objects.equals(p.request, v.request)
+                && p.minY == v.minY
+                && p.maxY == v.maxY;
+    }
+
+    static boolean shouldReadDisk(boolean hasTile, boolean diskChecked, boolean canonicalLighting, boolean sameProjectionTransition) {
+        return !hasTile && !diskChecked && (canonicalLighting || !sameProjectionTransition);
+    }
+
+    static boolean countsAsReadyCoverage(boolean hasTile, boolean hasTexture, boolean currentRevision, long shownRevision, boolean canonicalLighting) {
+        return hasTile && (currentRevision || (hasTexture && (canonicalLighting || shownRevision >= 0)));
+    }
+
+    private void pruneSupersededViews(View keepPrimary, View keepSecondary) {
+        List<Key> staleKeys = new ArrayList<>();
+        for (Key key : tiles.keySet()) {
+            if (!sameViewFamily(key.view, keepPrimary) && !sameViewFamily(key.view, keepSecondary)) {
+                staleKeys.add(key);
+            }
+        }
+        for (Key key : staleKeys) {
+            Tile removed = removeTile(key);
+            if (removed != null) release(removed);
+        }
+        diskChecked.removeIf(p -> !samePositionFamily(p, keepPrimary) && !samePositionFamily(p, keepSecondary));
+        sources.keySet().removeIf(p -> !samePositionFamily(p, keepPrimary) && !samePositionFamily(p, keepSecondary));
+        if (keepSecondary == null) {
+            synchronized (this) {
+                levels.clear();
+            }
+        }
+    }
+
+    private List<Selection> selectOldFallback(View oldView, View activeView, PixelRect bounds, MapViewState s) {
+        if (oldView == null) return List.of();
+        List<Key> oldVisible = visible(oldView, bounds, s);
+        if (oldView.orientation == activeView.orientation
+                && Double.compare(oldView.heightScale, activeView.heightScale) == 0
+                && oldView.lod == activeView.lod) {
+            List<Key> uncovered = new ArrayList<>(oldVisible.size());
+            for (Key k : oldVisible) {
+                Key activeKey = cached(activeView, activeView.lod, k.x, k.y);
+                if (activeKey == null || activeKey.revision < 0) {
+                    uncovered.add(k);
+                }
+            }
+            return select(oldView, uncovered);
+        }
+        return select(oldView, oldVisible);
+    }
+
     static int[] quantizedHeightBounds(int minY,int maxY) {
         return new int[]{Math.floorDiv(minY,64)*64,Math.floorDiv(maxY,64)*64+63};
     }
@@ -130,21 +200,28 @@ final class IsometricCache implements AutoCloseable {
             synchronized(this) {
                 generation++; cancelTasks();
                 if(active!=null && active.terrain!=terrain) active.terrain.releaseRenderRegions(this);
-                if(contextChanged) levels.clear();
+                if(contextChanged || displayed==null || !displayed.request.equals(want.request)) levels.clear();
                 active=want;
             }
             if(contextChanged) {
                 old=null;
                 for(Tile tile:tiles.values()) release(tile);
                 tiles.clear(); positions.clear(); descendants.clear(); diskChecked.clear(); sources.clear();
-            } else if(displayed!=null && (displayed.orientation!=want.orientation || !displayed.request.equals(want.request))) old=displayed;
-            else old=null;
+            } else if(displayed!=null && (displayed.orientation!=want.orientation || !displayed.request.equals(want.request))) {
+                old=displayed;
+                pruneSupersededViews(active,old);
+            } else {
+                old=null;
+                pruneSupersededViews(active,null);
+            }
             terrainEpoch=epoch;
         }
+        boolean canonicalLighting=TerrainEngine.isDiskCanonicalLighting(active.dimension,active.request.lightingLevel());
+        boolean sameProjection=old!=null && old.orientation==active.orientation && Double.compare(old.heightScale,active.heightScale)==0;
         List<Key> visible=visible(active,bounds,s);
         if(!visible.equals(lastVisible)) dropOffscreenTasks(visible);
         List<Selection> plan=select(active,visible);
-        List<Selection> oldPlan=old==null ? List.of() : select(old,visible(old,bounds,s));
+        List<Selection> oldPlan=selectOldFallback(old,active,bounds,s);
         pinPlans(plan,oldPlan);
         int uploaded=0;
         Done d;
@@ -167,6 +244,7 @@ final class IsometricCache implements AutoCloseable {
                         if(oldestEmpty!=null) removeTile(oldestEmpty);
                     }
                     plan=select(active,visible);
+                    oldPlan=selectOldFallback(old,active,bounds,s);
                     pinPlans(plan,oldPlan);
                 }
                 continue;
@@ -177,12 +255,14 @@ final class IsometricCache implements AutoCloseable {
             GpuBudget.register(account, 0, ()->{ Tile removed=removeTile(completedKey); if(removed!=null) release(removed); else GpuBudget.release(account); });
             boolean reserved=GpuBudget.reserve(account,BYTES);
             if(!reserved && old!=null) {
-                old=null; oldPlan=List.of();
+                old=null; oldPlan=List.of(); sameProjection=false;
+                pruneSupersededViews(active,null);
                 pinPlans(plan,oldPlan);
                 reserved=GpuBudget.reserve(account,BYTES);
             }
             while(!reserved && evictReplacement(d.key,plan,oldPlan)) {
                 plan=select(active,visible);
+                oldPlan=selectOldFallback(old,active,bounds,s);
                 pinPlans(plan,oldPlan);
                 reserved=GpuBudget.reserve(account,BYTES);
             }
@@ -195,6 +275,7 @@ final class IsometricCache implements AutoCloseable {
                 CpuBudget.release(d.account);
                 replaceTile(d.key,new Tile(id,account,d.draftColors));
                 plan=select(active,visible);
+                oldPlan=selectOldFallback(old,active,bounds,s);
                 pinPlans(plan,oldPlan);
                 uploaded++;
                 retries.succeeded(pos);
@@ -218,14 +299,14 @@ final class IsometricCache implements AutoCloseable {
             Key shown=cached(active,active.lod,key.x,key.y);
             Tile tile=shown==null ? null : tiles.get(shown);
             boolean current=shown!=null && shown.revision==revision;
-            boolean hasCoverage=tile!=null && (tile.id!=null || current);
+            boolean hasCoverage=countsAsReadyCoverage(tile!=null,tile!=null && tile.id!=null,current,shown==null ? -1L : shown.revision,canonicalLighting);
             if(hasCoverage) readyCount++;
             if(current && (!tile.draftColors || !terrain.renderColorsReady(active.request))) continue;
             long interval=Math.max(250_000_000L<<active.lod,terrain.renderRefreshNanos(dimension,source.minX(),source.minZ(),source.maxX(),source.maxZ()));
             if(hasCoverage && shown.revision>=0 && now-tile.builtAt<interval) continue;
             Key requested=new Key(active,key.x,key.y,revision);
             Position pos=position(active,active.lod,key.x,key.y);
-            boolean readDisk=tile==null && !diskChecked.contains(pos);
+            boolean readDisk=shouldReadDisk(tile!=null,diskChecked.contains(pos),canonicalLighting,sameProjection);
             if(!readDisk && !tasks.containsKey(pos)) {
                 minX=Math.min(minX,source.minX()); minZ=Math.min(minZ,source.minZ());
                 maxX=Math.max(maxX,source.maxX()); maxZ=Math.max(maxZ,source.maxZ());
@@ -245,8 +326,11 @@ final class IsometricCache implements AutoCloseable {
         lastReasons=Map.copyOf(reasons);
         waitingSince.entrySet().removeIf(e->{ if(waitingNow.contains(e.getKey())) return false; maxWaitNanos=Math.max(maxWaitNanos,now-e.getValue()); return true; });
         boolean ready=!visible.isEmpty() && readyCount==visible.size();
-        boolean sameProjection=old!=null && old.orientation==active.orientation && old.heightScale==active.heightScale;
-        if(old!=null && (ready || (!sameProjection && centerHasTerrain(visible,plan)))) { old=null; pinPlans(plan,List.of()); }
+        if(old!=null && (ready || (!sameProjection && centerHasTerrain(visible,plan)))) {
+            old=null;
+            pruneSupersededViews(active,null);
+            pinPlans(plan,List.of());
+        }
         View displayed=old!=null && !sameProjection ? old : active;
         UnexploredMapBackground.render(out,bounds,s,displayed.orientation);
         if(old!=null && sameProjection) {

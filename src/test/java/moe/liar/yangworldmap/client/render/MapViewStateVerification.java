@@ -172,6 +172,22 @@ public final class MapViewStateVerification {
                 && IsometricCache.useLinearFilter(0.75, 0)
                 && IsometricCache.useLinearFilter(0.25, 1),
                 "Isometric texture filter follows effective pixel-to-texel scale across LODs");
+        check(WorldMapCanvasWidget.resolveY(null, null, new double[]{10, 20}, false) == null
+                && Double.valueOf(72.0).equals(WorldMapCanvasWidget.resolveY(null, 72.0, new double[]{10, 20}, false))
+                && Double.valueOf(64.0).equals(WorldMapCanvasWidget.resolveY(64, null, new double[]{10, 20}, false))
+                && Double.valueOf(80.5).equals(WorldMapCanvasWidget.resolveY(64, null, new double[]{10, 20, 80.5}, true)),
+                "resolveY handles null, fallback, flat recorded, and isometric picked heights without unboxing NPE");
+        check(IsometricCache.shouldReadDisk(false, false, true, true)
+                && !IsometricCache.shouldReadDisk(false, false, false, true)
+                && IsometricCache.shouldReadDisk(false, false, false, false),
+                "isometric night transitions skip canonical daytime disk previews when same-projection old tiles cover the view");
+        check(!IsometricCache.countsAsReadyCoverage(true, true, false, -1L, false)
+                && IsometricCache.countsAsReadyCoverage(true, true, false, 10L, false)
+                && IsometricCache.countsAsReadyCoverage(true, true, false, -1L, true),
+                "disk placeholders do not mark non-canonical night views complete");
+        var vrDay = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 15);
+        var vrDusk = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 12);
+        var vrNight = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 4);
         try (var iso = new IsometricCache()) {
             var viewType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$View");
             var keyType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$Key");
@@ -202,6 +218,24 @@ public final class MapViewStateVerification {
             check(!retained.containsKey(keyCtor.newInstance(view, 0, 0, 1L))
                     && retained.containsKey(keyCtor.newInstance(view, 29, 0, 1L)),
                     "isometric suspend evicts oldest entries and keeps most recent tiles");
+
+            Object dayView = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrDay, -64, 319);
+            Object duskView = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrDusk, -64, 319);
+            Object nightView = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrNight, -64, 319);
+            replaceTile.invoke(iso, keyCtor.newInstance(dayView, 1, 1, 1L),
+                    tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-day/1"), new Object(), false));
+            replaceTile.invoke(iso, keyCtor.newInstance(duskView, 1, 1, 1L),
+                    tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-dusk/1"), new Object(), false));
+            replaceTile.invoke(iso, keyCtor.newInstance(nightView, 1, 1, 1L),
+                    tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-night/1"), new Object(), false));
+            var prune = IsometricCache.class.getDeclaredMethod("pruneSupersededViews", viewType, viewType);
+            prune.setAccessible(true);
+            prune.invoke(iso, nightView, dayView);
+            check(retained.size() == 2
+                    && retained.containsKey(keyCtor.newInstance(dayView, 1, 1, 1L))
+                    && retained.containsKey(keyCtor.newInstance(nightView, 1, 1, 1L))
+                    && !retained.containsKey(keyCtor.newInstance(duskView, 1, 1, 1L)),
+                    "pruneSupersededViews drops intermediate superseded lighting views while preserving active and fallback");
         }
         System.out.println("Map view regression checks passed.");
     }
