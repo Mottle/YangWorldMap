@@ -15,6 +15,9 @@ final class RegionColumns {
     private final Map<String, PaletteEntry> palette = new HashMap<>();
     private int size, allocated;
     private long paletteBytes;
+    private int minHeight = Integer.MAX_VALUE, maxHeight = Integer.MIN_VALUE;
+    private long lastRecordedAt;
+    private boolean summaryDirty;
     private static final class PaletteEntry { final String value; int refs; PaletteEntry(String value) { this.value = value; } }
     private static int chunk(int i) { return (i / 512 / 16) * 32 + (i % 512 / 16); }
     private static int slot(int i) { return (i / 512 % 16) * 16 + (i % 16); }
@@ -29,18 +32,69 @@ final class RegionColumns {
     long bytes() { return 16384L + allocated * 1100L + size * COLUMN_BYTES + paletteBytes; }
     private String retain(String s) { PaletteEntry e = palette.get(s); if (e == null) { e = new PaletteEntry(s); palette.put(s, e); paletteBytes += stringBytes(s) + PALETTE_ENTRY_BYTES; } e.refs++; return e.value; }
     private void release(String s) { PaletteEntry e = palette.get(s); if (--e.refs == 0) { palette.remove(s); paletteBytes -= stringBytes(s) + PALETTE_ENTRY_BYTES; } }
+    private String replaceString(String prev, String next) { if (prev.equals(next)) return prev; release(prev); return retain(next); }
     void remove(int i) {
         int ci = chunk(i), si = slot(i); MapColumn[] a = chunks[ci]; if (a == null || a[si] == null) return;
         MapColumn c = a[si]; a[si] = null; size--;
         release(c.block()); release(c.biome()); release(c.underwaterBlock()); release(c.stateKey());
+        if (size == 0) { minHeight = Integer.MAX_VALUE; maxHeight = Integer.MIN_VALUE; lastRecordedAt = 0; summaryDirty = false; }
+        else if (!summaryDirty && (c.height() == minHeight || c.height() == maxHeight || c.recordedAt() == lastRecordedAt)) summaryDirty = true;
         boolean empty = true; for (MapColumn value : a) if (value != null) { empty = false; break; }
         if (empty) { chunks[ci] = null; allocated--; }
     }
     void put(int i, MapColumn c) {
-        remove(i); int ci = chunk(i); MapColumn[] a = chunks[ci];
+        int ci = chunk(i), si = slot(i); MapColumn[] a = chunks[ci];
         if (a == null) { chunks[ci] = a = new MapColumn[256]; allocated++; }
-        c = new MapColumn(c.x(), c.z(), c.height(), retain(c.block()), retain(c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), retain(c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), retain(c.stateKey()), c.tintColor(), c.caveDepth());
-        a[slot(i)] = c; size++;
+        MapColumn prev = a[si];
+        if (prev == null) {
+            c = new MapColumn(c.x(), c.z(), c.height(), retain(c.block()), retain(c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), retain(c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), retain(c.stateKey()), c.tintColor(), c.caveDepth());
+            a[si] = c; size++;
+            if (!summaryDirty) {
+                if (c.height() < minHeight) minHeight = c.height();
+                if (c.height() > maxHeight) maxHeight = c.height();
+                if (c.recordedAt() > lastRecordedAt) lastRecordedAt = c.recordedAt();
+            }
+            return;
+        }
+        c = new MapColumn(c.x(), c.z(), c.height(), replaceString(prev.block(), c.block()), replaceString(prev.biome(), c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), replaceString(prev.underwaterBlock(), c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), replaceString(prev.stateKey(), c.stateKey()), c.tintColor(), c.caveDepth());
+        a[si] = c;
+        if (!summaryDirty) {
+            if ((prev.height() == minHeight && c.height() > minHeight) || (prev.height() == maxHeight && c.height() < maxHeight) || (prev.recordedAt() == lastRecordedAt && c.recordedAt() < lastRecordedAt)) summaryDirty = true;
+            else {
+                if (c.height() < minHeight) minHeight = c.height();
+                if (c.height() > maxHeight) maxHeight = c.height();
+                if (c.recordedAt() > lastRecordedAt) lastRecordedAt = c.recordedAt();
+            }
+        }
+    }
+    TerrainFiles.Summary summary(long revision) {
+        if (summaryDirty) {
+            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE; long last = 0;
+            for (MapColumn[] a : chunks) {
+                if (a == null) continue;
+                for (MapColumn c : a) {
+                    if (c == null) continue;
+                    if (c.height() < min) min = c.height();
+                    if (c.height() > max) max = c.height();
+                    if (c.recordedAt() > last) last = c.recordedAt();
+                }
+            }
+            minHeight = min; maxHeight = max; lastRecordedAt = last; summaryDirty = false;
+        }
+        return new TerrainFiles.Summary(minHeight, maxHeight, lastRecordedAt, revision, size);
+    }
+    /** Visits non-null columns in chunks {@code [chunkStart, chunkEnd)}. */
+    void forEachChunk(int chunkStart, int chunkEnd, Consumer<MapColumn> sink) {
+        int end = Math.min(chunks.length, chunkEnd);
+        for (int ci = Math.max(0, chunkStart); ci < end; ci++) {
+            MapColumn[] a = chunks[ci];
+            if (a == null) continue;
+            for (MapColumn c : a) if (c != null) sink.accept(c);
+        }
+    }
+    /** Marks every populated 16x16 chunk revision slot without scanning columns. */
+    void markNonEmptyChunks(long[] chunkRevisions, long value) {
+        for (int ci = 0; ci < chunks.length; ci++) if (chunks[ci] != null) chunkRevisions[ci] = value;
     }
     /** Visits columns inside the inclusive local rectangle, touching only the chunks it intersects. */
     void collect(int lx0, int lz0, int lx1, int lz1, Consumer<MapColumn> sink) {
@@ -55,8 +109,16 @@ final class RegionColumns {
         return new AbstractCollection<>() {
             public int size() { return RegionColumns.this.size; }
             public Iterator<MapColumn> iterator() { return new Iterator<>() {
-                int index; MapColumn next;
-                private void advance() { while (next == null && index < REGION * REGION) next = get(index++); }
+                int ci, si; MapColumn next;
+                private void advance() {
+                    while (next == null && ci < chunks.length) {
+                        MapColumn[] a = chunks[ci];
+                        if (a == null) { ci++; si = 0; continue; }
+                        while (si < a.length && a[si] == null) si++;
+                        if (si < a.length) next = a[si++];
+                        else { ci++; si = 0; }
+                    }
+                }
                 public boolean hasNext() { advance(); return next != null; }
                 public MapColumn next() { advance(); if (next == null) throw new NoSuchElementException(); MapColumn value = next; next = null; return value; }
             }; }

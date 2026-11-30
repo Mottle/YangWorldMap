@@ -22,7 +22,7 @@ final class ColumnScanner {
 
     private static BlockState state(Snapshot s, int x, int y, int z) {
         int i = Math.floorDiv(y - s.minY, 16);
-        return i < 0 || i >= s.sections.length ? null : s.sections[i].getBlockState(x, Math.floorMod(y - s.minY, 16), z);
+        return i < 0 || i >= s.sections.length || s.sections[i] == null ? null : s.sections[i].getBlockState(x, Math.floorMod(y - s.minY, 16), z);
     }
     private static boolean blocksMotion(BlockState state) {
         return state != null && !state.is(net.minecraft.world.level.block.Blocks.COBWEB)

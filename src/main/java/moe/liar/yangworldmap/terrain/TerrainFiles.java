@@ -6,7 +6,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -41,7 +40,12 @@ final class TerrainFiles {
 
     static void writeRegion(DataOutputStream out, Collection<MapColumn> columns) throws IOException {
         Map<String, Integer> palette = new LinkedHashMap<>();
-        for (MapColumn c : columns) for (String value : List.of(c.block(), c.biome(), c.underwaterBlock(), c.stateKey())) palette.computeIfAbsent(value, ignored -> palette.size());
+        for (MapColumn c : columns) {
+            palette.computeIfAbsent(c.block(), ignored -> palette.size());
+            palette.computeIfAbsent(c.biome(), ignored -> palette.size());
+            palette.computeIfAbsent(c.underwaterBlock(), ignored -> palette.size());
+            palette.computeIfAbsent(c.stateKey(), ignored -> palette.size());
+        }
         out.writeInt(MAGIC); out.writeInt(VERSION);
         GZIPOutputStream gzip = new GZIPOutputStream(out);
         DataOutputStream data = new DataOutputStream(gzip);
@@ -76,13 +80,14 @@ final class TerrainFiles {
                 long temporary = 32L + 8L * paletteSize;
                 gate.reserve(temporary);
                 String[] palette = new String[paletteSize];
+                PaletteUtfReader utfStream = new PaletteUtfReader();
+                DataInputStream utfData = new DataInputStream(utfStream);
                 for (int i = 0; i < paletteSize; i++) {
                     int length = data.readUnsignedShort();
                     temporary += 128L + 6L * length;
                     gate.reserve(temporary);
-                    byte[] encoded = new byte[length + 2]; encoded[0] = (byte) (length >>> 8); encoded[1] = (byte) length;
-                    data.readFully(encoded, 2, length);
-                    palette[i] = new DataInputStream(new ByteArrayInputStream(encoded)).readUTF();
+                    utfStream.reset(data, length);
+                    palette[i] = utfData.readUTF();
                 }
                 int count = data.readInt(); if (count < 0 || count > REGION * REGION) throw new IOException("invalid count");
                 if (!gate.admit(temporary + 16384L + 1024L * 1100 + count * RegionColumns.COLUMN_BYTES)) return ReadResult.ABANDONED;
@@ -97,6 +102,25 @@ final class TerrainFiles {
             }
         }
         return ReadResult.OK;
+    }
+    private static final class PaletteUtfReader extends InputStream {
+        private byte[] buf = new byte[256];
+        private int pos, limit;
+        void reset(DataInputStream in, int utfLen) throws IOException {
+            int total = utfLen + 2;
+            if (buf.length < total) buf = new byte[Math.max(total, buf.length * 2)];
+            buf[0] = (byte) (utfLen >>> 8); buf[1] = (byte) utfLen;
+            in.readFully(buf, 2, utfLen);
+            pos = 0; limit = total;
+        }
+        @Override public int read() { return pos < limit ? buf[pos++] & 0xff : -1; }
+        @Override public int read(byte[] b, int off, int len) {
+            int n = Math.min(len, limit - pos);
+            if (n <= 0) return -1;
+            System.arraycopy(buf, pos, b, off, n);
+            pos += n;
+            return n;
+        }
     }
     private static String paletteValue(String[] palette, int index) throws IOException {
         if (index < 0 || index >= palette.length) throw new IOException("invalid palette index");
@@ -113,7 +137,10 @@ final class TerrainFiles {
         }
     }
     static void writeSummary(Path p, int height, Summary s) throws IOException {
-        replace(p, "summary-", out -> { out.writeInt(SIDECAR_VERSION); out.writeInt(height); out.writeInt(s.min); out.writeInt(s.max); out.writeLong(s.last); out.writeLong(s.revision); out.writeInt(s.count); });
+        writeSummary(p, height, s, IoAction::run);
+    }
+    static void writeSummary(Path p, int height, Summary s, Commit commit) throws IOException {
+        replace(p, "summary-", out -> { out.writeInt(SIDECAR_VERSION); out.writeInt(height); out.writeInt(s.min); out.writeInt(s.max); out.writeLong(s.last); out.writeLong(s.revision); out.writeInt(s.count); }, commit);
     }
 
     static int[] readBounds(Path p, int height) throws IOException {
