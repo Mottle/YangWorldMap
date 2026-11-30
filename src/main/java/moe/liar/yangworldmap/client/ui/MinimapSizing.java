@@ -13,21 +13,51 @@ public final class MinimapSizing {
         MapSettings.Effective limit = settings.effective("minimap.size", instance, dimension);
         if (sizeKey == null || sizeKey.equals("minimap.size") || limit.locked()) return limit;
         MapSettings.Effective presetLimit = settings.effective(sizeKey, instance, dimension);
-        if (presetLimit.locked()) return presetLimit;
-        Double min = limit.min() instanceof Number a && presetLimit.min() instanceof Number b ? Math.max(a.doubleValue(), b.doubleValue())
-                : limit.min() != null ? ((Number) limit.min()).doubleValue() : presetLimit.min() != null ? ((Number) presetLimit.min()).doubleValue() : null;
-        Double max = limit.max() instanceof Number a && presetLimit.max() instanceof Number b ? Math.min(a.doubleValue(), b.doubleValue())
-                : limit.max() != null ? ((Number) limit.max()).doubleValue() : presetLimit.max() != null ? ((Number) presetLimit.max()).doubleValue() : null;
+        if (presetLimit.locked()) {
+            long compliant = size(((Number) presetLimit.value()).intValue(), false, false,
+                    0, limit.min() == null ? null : ((Number) limit.min()).intValue(),
+                    limit.max() == null ? null : ((Number) limit.max()).intValue(),
+                    limit.allowed(), Integer.MAX_VALUE / 2, Integer.MAX_VALUE / 2, 0);
+            int value = (int) compliant;
+            String reason = presetLimit.reason() != null ? presetLimit.reason() : limit.reason();
+            return new MapSettings.Effective(value, presetLimit.requested(), presetLimit.source(), true, reason, null, null, List.of());
+        }
+        Double gMin = limit.min() instanceof Number n ? n.doubleValue() : null;
+        Double gMax = limit.max() instanceof Number n ? n.doubleValue() : null;
+        Double pMin = presetLimit.min() instanceof Number n ? n.doubleValue() : null;
+        Double pMax = presetLimit.max() instanceof Number n ? n.doubleValue() : null;
+        Double min = gMin != null && pMin != null ? Math.max(gMin, pMin) : gMin != null ? gMin : pMin;
+        Double max = gMax != null && pMax != null ? Math.min(gMax, pMax) : gMax != null ? gMax : pMax;
+        if (min != null && max != null && min > max) {
+            min = gMin;
+            max = gMax;
+        }
+        List<Object> globalFiltered = filterAllowed(limit.allowed(), gMin, gMax);
         List<Object> allowed;
         if (!limit.allowed().isEmpty() && !presetLimit.allowed().isEmpty()) {
-            allowed = new java.util.ArrayList<>(limit.allowed());
+            allowed = new java.util.ArrayList<>(filterAllowed(limit.allowed(), min, max));
             allowed.retainAll(presetLimit.allowed());
-            if (allowed.isEmpty()) allowed = limit.allowed();
+            if (allowed.isEmpty()) allowed = globalFiltered;
+        } else if (!limit.allowed().isEmpty()) {
+            allowed = filterAllowed(limit.allowed(), min, max);
+            if (allowed.isEmpty()) allowed = globalFiltered;
         } else {
-            allowed = !limit.allowed().isEmpty() ? limit.allowed() : presetLimit.allowed();
+            allowed = filterAllowed(presetLimit.allowed(), min, max);
         }
         return new MapSettings.Effective(limit.value(), limit.requested(), limit.source(), false,
                 presetLimit.reason() != null ? presetLimit.reason() : limit.reason(), min, max, allowed);
+    }
+
+    private static List<Object> filterAllowed(List<Object> raw, Double min, Double max) {
+        if (raw == null || raw.isEmpty()) return List.of();
+        List<Object> out = new java.util.ArrayList<>(raw.size());
+        for (Object entry : raw) {
+            if (entry instanceof Number n) {
+                double d = n.doubleValue();
+                if ((min == null || d >= min) && (max == null || d <= max)) out.add(entry);
+            }
+        }
+        return List.copyOf(out);
     }
 
     /** Automatic size respects the configured maximum. */
@@ -82,10 +112,18 @@ public final class MinimapSizing {
         return new Fit(size, Math.min(info, Math.max(0, height - 8 - size)));
     }
 
+    /** Height of the wrapped information band using a pure line counter, independent of Minecraft's font. */
+    public static int informationHeight(String text, int width,
+                                        java.util.function.BiFunction<String, Integer, Integer> lineCounter,
+                                        int lineHeight) {
+        if (text == null || text.isEmpty()) return 0;
+        return lineCounter.apply(text, Math.max(1, width - 6)) * (lineHeight + 3) + 4;
+    }
+
     /** Height of the wrapped information band, including two pixels of margin on each side. */
     public static int informationHeight(String text, int width) {
         if (text == null || text.isEmpty()) return 0;
         var font = Minecraft.getInstance().font;
-        return font.split(Component.literal(text), Math.max(1, width - 6)).size() * (font.lineHeight + 3) + 4;
+        return informationHeight(text, width, (t, maxW) -> font.split(Component.literal(t), maxW).size(), font.lineHeight);
     }
 }

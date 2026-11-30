@@ -99,7 +99,7 @@ public final class WaypointEditor {
             boolean textFieldEnter = mods == 0 && def != null && "fallacy:text_field".equals(def.type());
             if (ctrlEnter || textFieldEnter) {
                 event.setCanceled(true);
-                if (session.save()) { active = null; session.screen.onClose(); }
+                if (session.save()) { active = null; moe.liar.yangworldmap.client.platform.UiWindows.closeScreen(session.screen); }
                 return;
             }
         }
@@ -119,12 +119,12 @@ public final class WaypointEditor {
     private static BindingContext confirmation(Session session) {
         return BindingContext.builder(CONFIRM_SCHEMA)
                 .action("cancel", a -> closeCurrent())
-                .action("discard", a -> { closeCurrent(); if (session != null) { active = null; session.screen.onClose(); } })
-                .action("save", a -> { if (session != null) { boolean saved=session.save(); closeCurrent(); if(saved) { active=null; session.screen.onClose(); } } })
+                .action("discard", a -> { closeCurrent(); if (session != null) { active = null; moe.liar.yangworldmap.client.platform.UiWindows.closeScreen(session.screen); } })
+                .action("save", a -> { if (session != null) { boolean saved=session.save(); closeCurrent(); if(saved) { active=null; moe.liar.yangworldmap.client.platform.UiWindows.closeScreen(session.screen); } } })
                 .build();
     }
 
-    private static void closeCurrent() { if (Minecraft.getInstance().screen != null) Minecraft.getInstance().screen.onClose(); }
+    private static void closeCurrent() { moe.liar.yangworldmap.client.platform.UiWindows.closeActive(); }
 
     private static BindingSchema schema() {
         BindingSchema.Builder schema = BindingSchema.builder();

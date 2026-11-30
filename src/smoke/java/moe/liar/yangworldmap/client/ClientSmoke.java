@@ -67,8 +67,8 @@ final class ClientSmoke {
                 preview.invoke("sidebar", new ActionContext("sidebar", "click", null));
                 preview.invoke("help", new ActionContext("help", "click", null));
                 preview.write("mode", "isometric");
-                if (ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(document,preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
-            } else if (ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(UiDocuments.resolve(id),preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
+                if (ClientUi.open(moe.liar.yangworldmap.client.ui.FallacyContextMenuBinder.prepare(document,preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
+            } else if (ClientUi.open(moe.liar.yangworldmap.client.ui.FallacyContextMenuBinder.prepare(UiDocuments.resolve(id),preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
         } catch (RuntimeException ex) { finish(ex); }
     }
     private static void checkEditorLiteralView() {

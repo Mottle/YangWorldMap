@@ -2,7 +2,6 @@ package moe.liar.yangworldmap.client.ui;
 
 import dev.fallacy.lib.ui.Ui;
 import dev.fallacy.lib.ui.api.UiDocument;
-import dev.fallacy.lib.ui.api.UiNode;
 import dev.fallacy.lib.ui.binding.*;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.client.MapClient;
@@ -48,25 +47,9 @@ final class WaypointManagerUi {
     }
     static void purgeExpired() {
         MapClient c = MapClient.get();
-        if (c != null && c.active() && !c.dataReadOnly() && new WaypointManager(c.waypoints()).purge(System.currentTimeMillis()) > 0) {
+        if (c.active() && !c.dataReadOnly() && new WaypointManager(c.waypoints()).purge(System.currentTimeMillis()) > 0) {
             c.markWaypointsChanged(); c.saveAllWaypoints();
         }
-    }
-    /** Localized table columns and the "more" menu are set when the window opens. */
-    static UiNode configure(UiNode node) {
-        UiNode configured = switch (node.id()) {
-            case "table" -> node.withProperty("columns", columns());
-            case "more" -> node.withProperty("items", menuItems());
-            default -> node;
-        };
-        return configured.children().isEmpty() ? configured : configured.withChildren(configured.children().stream().map(WaypointManagerUi::configure).toList());
-    }
-    private static List<Map<String,Object>> columns() {
-        // The group tree and editor provide the other details; share remaining width between name and coordinates.
-        return List.of(column("checked",12), column("name",-1), column("coords",-1));
-    }
-    private static Map<String,Object> column(String field, int width) {
-        return Map.of("field",field,"label",field.equals("checked") ? "" : t("column."+field).getString(),"width",width);
     }
     static List<Map<String,Object>> sidebarMenuItems() { return menuItems(); }
     private static List<Map<String,Object>> menuItems() { return menuItems(false); }
@@ -86,7 +69,7 @@ final class WaypointManagerUi {
     private static String distance(double metres) {
         return metres < 1000 ? Math.round(metres)+" m" : String.format(Locale.ROOT,"%.1f km",metres/1000);
     }
-    private static void close() { if (Minecraft.getInstance().screen != null) Minecraft.getInstance().screen.onClose(); }
+    private static void close() { moe.liar.yangworldmap.client.platform.UiWindows.closeActive(); }
     private static BindingContext confirm(int count, String names, Runnable apply, Runnable dismiss) {
         String text = Component.translatable("yangworldmap.ui.delete_confirm_count", count, names).getString();
         return BindingContext.builder(CONFIRM_SCHEMA).value("message",String.class,() -> text).action("confirm", a -> { apply.run(); dismiss.run(); })
@@ -123,8 +106,8 @@ final class WaypointManagerUi {
             List<Waypoint> cache=List.of();
             void refresh() {
                 revision++;
-                observed=live && MapClient.get()!=null ? MapClient.get().waypointRevision() : 0;
-                if (!live || MapClient.get()==null) { cache=List.of(); return; }
+                observed=live ? MapClient.get().waypointRevision() : 0;
+                if (!live) { cache=List.of(); return; }
                 String q=query.toLowerCase(Locale.ROOT);
                 var matching=MapClient.get().waypoints().stream().filter(p -> (p.deletedAt != 0)==trash)
                         .filter(p -> filter.isEmpty() || Objects.equals(filter,p.group))
@@ -137,7 +120,7 @@ final class WaypointManagerUi {
                 if (selected != null && selected()==null) clearSelection();
             }
             void clearSelection() { selected=null; checked.clear(); selectionCleared.run(); }
-            public long version() { if (live && MapClient.get()!=null && observed != MapClient.get().waypointRevision()) refresh(); return revision; }
+            public long version() { if (live && observed != MapClient.get().waypointRevision()) refresh(); return revision; }
             public List<Waypoint> items() { return cache; }
             public String keyOf(Waypoint p) { return p.id; }
             public Object field(Waypoint p, String name) {
@@ -153,7 +136,7 @@ final class WaypointManagerUi {
                 };
             }
             public List<String> roots() {
-                if (!live || MapClient.get()==null) return List.of(ALL_GROUPS);
+                if (!live) return List.of(ALL_GROUPS);
                 Set<String> names=new TreeSet<>();
                 MapClient.get().groups().forEach(g -> { if(g.name!=null && !g.name.isBlank()) names.add(g.name); });
                 MapClient.get().waypoints().stream().filter(p -> p.deletedAt==0 && p.group!=null && !p.group.isBlank()).forEach(p -> names.add(p.group));
@@ -234,10 +217,10 @@ final class WaypointManagerUi {
                 .action("selectAll",a -> { s.cache.forEach(p -> s.checked.add(p.id)); s.revision++; })
                 .action("clear",a -> { s.clearSelection(); s.revision++; })
                 .action("edit",a -> { if(a.value()!=null && !Objects.toString(a.value(),"").isEmpty()) s.selected=Objects.toString(a.value(),""); Waypoint p=s.selected(); if(p==null) { s.message=t("select_waypoint_first").getString(); return; } if(!s.trash) { if(live && MapClient.get().readOnly()) s.message=Objects.toString(MapClient.get().readOnlyReason(),t("save_failed").getString()); else { s.message=""; edit.accept(p); } } })
-                .action("add",a -> { if (!live || !MapClient.get().active() || MapClient.get().dataReadOnly()) return; var c=MapClient.get(); var pos=c.currentPosition(); if(pos==null) { s.message=t("select_world").getString(); return; } Waypoint p=c.newWaypoint(Math.floor(pos.x()),pos.y()==null?null:Math.floor(pos.y()),Math.floor(pos.z()),pos.dimension(),"player"); p.name=Component.translatable("yangworldmap.ui.default_waypoint",c.waypoints().size()+1).getString(); edit.accept(p); })
+                .action("add",a -> { if (!live || !MapClient.get().active() || MapClient.get().dataReadOnly()) return; var c=MapClient.get(); var pos=c.currentPosition(); Waypoint p=c.newWaypoint(Math.floor(pos.x()),pos.y()==null?null:Math.floor(pos.y()),Math.floor(pos.z()),pos.dimension(),"player"); p.name=Component.translatable("yangworldmap.ui.default_waypoint",c.waypoints().size()+1).getString(); edit.accept(p); })
                 .action("navigate",a -> { Waypoint p=s.selected(); s.portalNeeded=false; if(p==null) { s.message=t("select_waypoint_first").getString(); return; } if(live && !s.trash) { var c=MapClient.get(); if (!c.active()) s.message=t("select_world").getString(); else if (!c.enabled("navigation.enabled")) s.message=t("disabled").getString(); else if (c.navigateViaPortal(p)) s.message=""; else { s.portalNeeded=!Objects.equals(c.dimension(),p.dimension); s.message=t("exploration.portal_route_missing").getString(); } } })
-                .action("cancelNavigation",a -> { if(live && MapClient.get()!=null) { MapClient.get().cancelNavigation(); s.portalNeeded=false; s.message=t("cancel_navigation").getString(); } })
-                .action("teleport",a -> { if(!live || MapClient.get()==null) return; Waypoint p=s.selected(); if(p==null) { s.message=t("select_waypoint_first").getString(); } else if(!MapClient.get().canTeleport(p)) { s.message=t("disabled").getString(); } else if(MapClient.get().teleportTo(p)) { MapClient.get().notify("yangworldmap.ui.exploration.teleported",p.name,"success"); dismiss.run(); } })
+                .action("cancelNavigation",a -> { if(live) { MapClient.get().cancelNavigation(); s.portalNeeded=false; s.message=t("cancel_navigation").getString(); } })
+                .action("teleport",a -> { if(!live) return; Waypoint p=s.selected(); if(p==null) { s.message=t("select_waypoint_first").getString(); } else if(!MapClient.get().canTeleport(p)) { s.message=t("disabled").getString(); } else if(MapClient.get().teleportTo(p)) { MapClient.get().notify("yangworldmap.ui.exploration.teleported",p.name,"success"); dismiss.run(); } })
                 .action("portals",a -> { if (s.portalNeeded) portals.run(); })
                 .action("permanent",a -> { if(live) { s.message=MapClient.get().saveTemporaryTarget() ? "" : t("save_failed_retry").getString(); s.refresh(); } })
                 .action("retry",a -> { if(live) s.persist(); })

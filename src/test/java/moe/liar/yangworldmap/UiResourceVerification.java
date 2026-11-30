@@ -39,7 +39,7 @@ public final class UiResourceVerification {
             preview.validateImplementations(document);
             if(document.id().equals("yangworldmap:world_map"))
                 preview.validateImplementations(UiDocuments.prepare(
-                        moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(document,preview),schema));
+                        moe.liar.yangworldmap.client.ui.FallacyContextMenuBinder.prepare(document,preview),schema));
             if(document.id().equals("yangworldmap:settings")) {
                 var properties=preview.service(dev.fallacy.lib.ui.widget.InspectorProperties.class);
                 if(properties==null||properties.properties("yangworldmap:settings_values")==null)throw new AssertionError("Settings preview must provide renderable property metadata, including unbounded values");

@@ -265,19 +265,19 @@ public final class MapUiSmoke {
             bindings.write("search", name);
             window.view().relayout();
             window.view().tick();
-            MenuOptions082.refresh(host);
+            FallacyContextMenuBinder.refresh(host);
             window.view().requestFocus("groups");
             host.keyPressed(new net.minecraft.client.input.KeyEvent(264, 0, 0));
             if("\u0001all".equals(bindings.read("group",String.class)))
                 throw new IllegalStateException("Group dropdown did not accept keyboard selection");
-            MenuOptions082.refresh(host);
+            FallacyContextMenuBinder.refresh(host);
             window.view().tick();
             if(!"groups".equals(window.view().focusedNodeId()))
                 throw new IllegalStateException("Menu options refresh lost group keyboard focus");
             host.keyPressed(new net.minecraft.client.input.KeyEvent(265, 0, 0));
             if(!"\u0001all".equals(bindings.read("group",String.class)))
                 throw new IllegalStateException("Group dropdown could not return to all groups after refresh");
-            MenuOptions082.refresh(host);
+            FallacyContextMenuBinder.refresh(host);
             window.view().tick();
             var table=Objects.requireNonNull(window.view().screenBounds("results"));
             host.mouseMoved(table.x()+10,table.y()+17);
@@ -286,11 +286,11 @@ public final class MapUiSmoke {
             if(state.hoveredWaypointId!=null) throw new IllegalStateException("Sidebar hover highlight remained after pointer leave");
             window.view().requestFocus("results");
             host.keyPressed(new net.minecraft.client.input.KeyEvent(269, 0, 0));
-            if (!second.id.equals(TableView082.selected(window.view(), "results")) || state.selectedWaypoint != second)
+            if (!second.id.equals(FallacyTableView.selected(window.view(), "results")) || state.selectedWaypoint != second)
                 throw new IllegalStateException("Table End key did not select and highlight the second search result");
             bindings.invoke("searchCommit", action);
             window.view().tick();
-            if (!first.id.equals(TableView082.selected(window.view(), "results")))
+            if (!first.id.equals(FallacyTableView.selected(window.view(), "results")))
                 throw new IllegalStateException("Search submit left the old table row highlighted");
             if (state.selectedWaypoint != first || state.centerX != first.x || state.centerZ != first.z
                     || !first.dimension.equals(bindings.read("dimension", String.class)))
@@ -322,7 +322,7 @@ public final class MapUiSmoke {
             try {
                 if(!host.mouseDragged(dragRelease,10,5)) throw new IllegalStateException("Canvas did not accept batch-selection drag");
             } finally { host.mouseReleased(dragRelease); }
-            if(state.selectedWaypoint!=first || !first.id.equals(TableView082.selected(window.view(),"results"))
+            if(state.selectedWaypoint!=first || !first.id.equals(FallacyTableView.selected(window.view(),"results"))
                     || !"✔".equals(rows.field(first,"checked")) || !"✔".equals(rows.field(second,"checked")))
                 throw new IllegalStateException("Canvas drag changed the batch selection");
             state.center(second.x-30,second.z+25);
@@ -331,7 +331,7 @@ public final class MapUiSmoke {
             if(state.selectedWaypoint!=first || !"✔".equals(rows.field(first,"checked")) || !"✔".equals(rows.field(second,"checked")))
                 throw new IllegalStateException("Canvas click selected before release");
             host.mouseReleased(canvasPick);
-            if (state.selectedWaypoint!=second || !second.id.equals(TableView082.selected(window.view(),"results"))
+            if (state.selectedWaypoint!=second || !second.id.equals(FallacyTableView.selected(window.view(),"results"))
                     || !bindings.read("wp_selectedDetails",String.class).contains(second.name))
                 throw new IllegalStateException("Canvas selection did not update the waypoint manager");
             bindings.invoke("editResult",action);
@@ -341,25 +341,25 @@ public final class MapUiSmoke {
             canvasEditor.onClose();
             var canvasRight=new MouseButtonEvent(pointX,pointY,new MouseButtonInfo(1,0));
             host.mouseClicked(canvasRight,false); host.mouseReleased(canvasRight);
-            if (state.selectedWaypoint!=second || !second.id.equals(TableView082.selected(window.view(),"results")))
+            if (state.selectedWaypoint!=second || !second.id.equals(FallacyTableView.selected(window.view(),"results")))
                 throw new IllegalStateException("Right click did not synchronize the canvas selection");
             state.closeContextMenu();
             var canvasEmpty=new MouseButtonEvent(pointX+30,pointY-20,new MouseButtonInfo(0,0));
             host.mouseClicked(canvasEmpty,false); host.mouseReleased(canvasEmpty);
-            if (state.selectedWaypoint!=null || TableView082.selected(window.view(),"results")!=null
+            if (state.selectedWaypoint!=null || FallacyTableView.selected(window.view(),"results")!=null
                     || !bindings.read("wp_selectedDetails",String.class).isEmpty())
                 throw new IllegalStateException("Empty canvas click left a stale waypoint selection");
             bindings.invoke("searchCommit",action);
 
             bindings.write("search", name + " missing");
-            if (state.selectedWaypoint != null || TableView082.selected(window.view(), "results") != null)
+            if (state.selectedWaypoint != null || FallacyTableView.selected(window.view(), "results") != null)
                 throw new IllegalStateException("Changing the search left a stale map or table selection");
             bindings.write("search", name);
             bindings.invoke("searchCommit", action);
             bindings.invoke("wp_trash", action);
-            if (state.selectedWaypoint != null || TableView082.selected(window.view(), "results") != null)
+            if (state.selectedWaypoint != null || FallacyTableView.selected(window.view(), "results") != null)
                 throw new IllegalStateException("Opening the recycle bin left a stale map or table selection");
-            MenuOptions082.refresh(host);
+            FallacyContextMenuBinder.refresh(host);
             var sidebarMenu=window.view().definition("manager_more");
             String backLabel=Component.translatable("yangworldmap.ui.back_to_waypoints").getString();
             if(!(sidebarMenu.props().get("items") instanceof java.util.List<?> trashItems)

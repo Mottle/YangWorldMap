@@ -32,7 +32,7 @@ public final class WaypointDraft {
     public boolean enabled, globalVisible, minimapVisible, worldVisible, beam, processed;
 
     public WaypointDraft(Waypoint point) {
-        original = copy(Objects.requireNonNull(point));
+        original = Objects.requireNonNull(point).copy();
         name = point.name; x = format(point.x); z = format(point.z);
         y = point.y == null ? "" : format(point.y);
         dimension = point.dimension; color = String.format("%06X", point.color & 0xffffff);
@@ -45,7 +45,7 @@ public final class WaypointDraft {
 
     /** Returns a fresh point preserving identity and creation time, or throws a user-facing error. */
     public Waypoint build() {
-        Waypoint result = copy(original);
+        Waypoint result = original.copy();
         result.name = required(name, "yangworldmap.ui.name");
         result.dimension = required(dimension, "yangworldmap.ui.dimension");
         if (!result.dimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"))
@@ -90,17 +90,5 @@ public final class WaypointDraft {
         } catch (NullPointerException | NumberFormatException e) {
             throw new ValidationException("yangworldmap.ui.error.coordinate", "yangworldmap.ui.error.coordinate_field", e, field);
         }
-    }
-
-    private static Waypoint copy(Waypoint p) {
-        Waypoint c = new Waypoint();
-        c.id = p.id; c.name = p.name; c.dimension = p.dimension; c.group = p.group;
-        c.icon = p.icon; c.note = p.note; c.type = p.type; c.ySource = p.ySource;
-        c.linkedPortalId = p.linkedPortalId; c.deathPending = p.deathPending;
-        c.x = p.x; c.y = p.y; c.z = p.z; c.color = p.color; c.layer = p.layer;
-        c.enabled = p.enabled; c.globalVisible = p.globalVisible; c.minimapVisible = p.minimapVisible;
-        c.worldVisible = p.worldVisible; c.beam = p.beam; c.processed = p.processed;
-        c.createdAt = p.createdAt; c.updatedAt = p.updatedAt; c.deletedAt = p.deletedAt;
-        return c;
     }
 }

@@ -3,6 +3,7 @@ package moe.liar.yangworldmap.client.ui;
 import dev.fallacy.lib.ui.binding.*;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.client.platform.UiWindows;
 import moe.liar.yangworldmap.client.render.MapViewState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -24,7 +25,7 @@ final class HudEditorUi {
         event.registerPreview(ID,()->bindings(new MapViewState(),false));
     }
     private static void close(){
-        if(Minecraft.getInstance().screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host){var window=host.window(ID);if(window!=null)host.closeWindow(window);}
+        UiWindows.closeWindow(ID);
     }
     static void open(MapViewState state){MapUi.openDocument(ID,bindings(state,true));}
     static final class Draft {

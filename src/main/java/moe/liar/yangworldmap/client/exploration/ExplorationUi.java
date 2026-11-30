@@ -52,7 +52,7 @@ public final class ExplorationUi {
     }
     private static void openPage(MapViewState state, String page) {
         var context=bindings(Objects.requireNonNull(state),true,page);
-        ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
+        ClientUi.open(moe.liar.yangworldmap.client.ui.FallacyContextMenuBinder.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
     }
     private static BindingContext bindings(MapViewState view, boolean live) {
         return bindings(view, live, "measure");

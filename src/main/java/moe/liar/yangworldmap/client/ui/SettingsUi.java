@@ -50,12 +50,12 @@ final class SettingsUi {
             public Object field(MapSettings.PresetChange p,String name){var e=p.effective();return switch(name){case "key"->labelText(p.key());case "requested"->UiLabels.choice(String.valueOf(p.after()));case "effective"->UiLabels.choice(String.valueOf(e.value()));case "locked"->e.locked()?t("locked").getString():"";case "limit"->(e.min()!=null||e.max()!=null?"["+Objects.toString(e.min(),"−∞")+", "+Objects.toString(e.max(),"∞")+"] ":"")+(e.allowed().isEmpty()?"":e.allowed()+" ")+Objects.toString(e.reason(),"");case "source"->e.source();default->"";};}}
         String[] status={changes.stream().anyMatch(p->p.effective().locked())?t("setting_locked").getString():""};
         return BindingContext.builder(PREVIEW_SCHEMA).source(PREVIEW_ROWS,MapSettings.PresetChange.class,new Rows()).value("status",String.class,()->status[0])
-            .action("confirm",a->{String error=confirm.get();if(error!=null&&!error.isEmpty()){status[0]=error;return;}var screen=net.minecraft.client.Minecraft.getInstance().screen;if(screen!=null)screen.onClose();}).action("cancel",a->{var screen=net.minecraft.client.Minecraft.getInstance().screen;if(screen!=null)screen.onClose();}).build();
+            .action("confirm",a->{String error=confirm.get();if(error!=null&&!error.isEmpty()){status[0]=error;return;}moe.liar.yangworldmap.client.platform.UiWindows.closeActive();}).action("cancel",a->moe.liar.yangworldmap.client.platform.UiWindows.closeActive()).build();
     }
     private static String labelText(String key){String fallback=key.substring(key.indexOf('.')+1).replace('.', ' ').replaceAll("([a-z])([A-Z])","$1 $2");return Component.translatableWithFallback("yangworldmap.setting."+key,fallback).getString();}
     private static BindingContext bindings(boolean live){
         class State implements InspectorProperties {
-            String query="", category="minimap", preset="standard", entity="", info="", preview="", selectedKey="", confirmResetCategory; boolean world; long categoryRevision;
+            String query="", category="minimap", preset="standard", entity="", info="", selectedKey="", confirmResetCategory; boolean world; long categoryRevision;
             Map<String,Object> staged=new LinkedHashMap<>();
             String stagedWorld;
             final Map<String,String> names=new LinkedHashMap<>();
@@ -92,7 +92,6 @@ final class SettingsUi {
             void write(Map value){if(syncWorld())return;Map<String,Object> pending=new LinkedHashMap<>();for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))&&!Objects.equals(current(key),e.getValue()))pending.put(key,e.getValue());}if(!pending.isEmpty()&&live)save(pending);}
             Object current(String key){syncWorld();return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,world?client().instanceId():null,client().dimension()).requested():registry().get(key).defaultValue();}
             void apply(){ save(staged); }
-            boolean applyAndReport(){ return save(staged); }
             boolean save(Map<String,Object> edits){
                 var c=client();
                 if(c==null)return false;
@@ -101,6 +100,7 @@ final class SettingsUi {
                     if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());
                     c.settings().saveEdits(world?c.instanceId():null,c.instanceId(),c.dimension(),edits);
                 } catch(RuntimeException ex) {
+                    if(edits!=staged)staged.putAll(edits);
                     String message=Objects.toString(ex.getMessage(),"");
                     info=registry().containsKey(message)?t("setting_locked").getString()+": "+label(message):message;
                     return false;

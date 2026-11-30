@@ -29,6 +29,7 @@ public final class ClientContractVerification {
         TerrainVerification.run();
         moe.liar.yangworldmap.client.render.MinimapPlanningVerification.run();
         moe.liar.yangworldmap.client.render.MapViewStateVerification.main(args);
+        moe.liar.yangworldmap.client.ui.ProfilesUsageVerification.run();
         System.out.println("Client configuration, protocol and rendering contracts passed.");
     }
 
@@ -78,6 +79,52 @@ public final class ClientContractVerification {
                     "Empty allowed-size intersection must fall back to global minimap.size allowed list");
             check(MinimapSizing.size(200, false, false, limit, 800, 600, 0) == 96,
                     "Disjoint preset limit must still enforce global minimap.size whitelist");
+            check(MinimapSizing.informationHeight("abc", 40, (t, w) -> 2, 9) == 28
+                            && MinimapSizing.informationHeight("", 40, (t, w) -> 2, 9) == 0,
+                    "Pure informationHeight computes wrapped band without Minecraft font");
+
+            // Case (a): locked preset value clamped by global minimap.size max
+            ServerPolicy lockedPolicy = new ServerPolicy();
+            lockedPolicy.version = 2;
+            lockedPolicy.exemptOperators = false;
+            ServerPolicy.Rule gMaxRule = new ServerPolicy.Rule();
+            gMaxRule.key = "minimap.size"; gMaxRule.mode = "limit"; gMaxRule.max = 128;
+            ServerPolicy.Rule pForceRule = new ServerPolicy.Rule();
+            pForceRule.key = "minimap.preset.large.size"; pForceRule.mode = "force"; pForceRule.value = 320;
+            lockedPolicy.rules.add(gMaxRule);
+            lockedPolicy.rules.add(pForceRule);
+            settings.setServerPolicy(lockedPolicy);
+            var lockedEffective = MinimapSizing.sizeLimit(settings, "test", "minecraft:overworld", "minimap.preset.large.size");
+            check(lockedEffective.locked() && ((Number) lockedEffective.value()).intValue() == 128,
+                    "Locked preset value must be clamped by global minimap.size max");
+
+            // Case (b): preset allowed list above global max cannot bypass global max
+            ServerPolicy allowedPolicy = new ServerPolicy();
+            allowedPolicy.version = 3;
+            allowedPolicy.exemptOperators = false;
+            ServerPolicy.Rule pAllowedRule = new ServerPolicy.Rule();
+            pAllowedRule.key = "minimap.preset.large.size"; pAllowedRule.mode = "limit"; pAllowedRule.allowed = List.of(192, 256);
+            allowedPolicy.rules.add(gMaxRule);
+            allowedPolicy.rules.add(pAllowedRule);
+            settings.setServerPolicy(allowedPolicy);
+            var allowedEffective = MinimapSizing.sizeLimit(settings, "test", "minecraft:overworld", "minimap.preset.large.size");
+            check(MinimapSizing.size(200, false, false, allowedEffective, 800, 600, 0) <= 128,
+                    "Preset allowed sizes above global max cannot bypass global max");
+
+            // Case (c): disjoint global [min, max] vs preset [min, max] preserves global min
+            ServerPolicy disjointPolicy = new ServerPolicy();
+            disjointPolicy.version = 4;
+            disjointPolicy.exemptOperators = false;
+            ServerPolicy.Rule gRangeRule = new ServerPolicy.Rule();
+            gRangeRule.key = "minimap.size"; gRangeRule.mode = "limit"; gRangeRule.min = 192; gRangeRule.max = 256;
+            ServerPolicy.Rule pRangeRule = new ServerPolicy.Rule();
+            pRangeRule.key = "minimap.preset.large.size"; pRangeRule.mode = "limit"; pRangeRule.min = 64; pRangeRule.max = 128;
+            disjointPolicy.rules.add(gRangeRule);
+            disjointPolicy.rules.add(pRangeRule);
+            settings.setServerPolicy(disjointPolicy);
+            var disjointEffective = MinimapSizing.sizeLimit(settings, "test", "minecraft:overworld", "minimap.preset.large.size");
+            check(MinimapSizing.size(100, false, false, disjointEffective, 800, 600, 0) == 192,
+                    "Disjoint preset [min, max] must preserve global minimap.size min");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
