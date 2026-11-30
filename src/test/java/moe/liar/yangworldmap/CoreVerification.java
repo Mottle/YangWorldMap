@@ -197,44 +197,44 @@ public final class CoreVerification {
     }
     private static void gpuBudget() {
         var planar=new Object();var minimap=new Object();var iso=new Object();
-        moe.liar.yangworldmap.client.render.GpuBudget.setLimit(10);
-        moe.liar.yangworldmap.client.render.GpuBudget.registerOwner(planar,1,()->moe.liar.yangworldmap.client.render.GpuBudget.release(planar));
-        moe.liar.yangworldmap.client.render.GpuBudget.registerOwner(minimap,3,()->moe.liar.yangworldmap.client.render.GpuBudget.release(minimap));
-        check(moe.liar.yangworldmap.client.render.GpuBudget.reserve(planar,8),"Planar map reserves shared texture budget");
-        moe.liar.yangworldmap.client.render.GpuBudget.pin(planar);
-        check(!moe.liar.yangworldmap.client.render.GpuBudget.reserve(minimap,4),"In-use planar textures cannot be evicted during drawing");
-        moe.liar.yangworldmap.client.render.GpuBudget.unpin(planar);
-        check(moe.liar.yangworldmap.client.render.GpuBudget.reserve(minimap,4)&&moe.liar.yangworldmap.client.render.GpuBudget.usedBytes()==4,"Minimap can evict inactive planar textures across caches");
-        moe.liar.yangworldmap.client.render.GpuBudget.registerOwner(iso,0,()->moe.liar.yangworldmap.client.render.GpuBudget.release(iso));
-        moe.liar.yangworldmap.client.render.GpuBudget.reserve(iso,5);
-        moe.liar.yangworldmap.client.render.GpuBudget.setLimit(4);
-        check(moe.liar.yangworldmap.client.render.GpuBudget.usedBytes()==4,"Reducing budget evicts lower-priority isometric textures");
-        moe.liar.yangworldmap.client.render.GpuBudget.release(planar);moe.liar.yangworldmap.client.render.GpuBudget.release(minimap);moe.liar.yangworldmap.client.render.GpuBudget.release(iso);
-        check(moe.liar.yangworldmap.client.render.GpuBudget.usedBytes()==0,"Closing all views releases all reservations");
-        moe.liar.yangworldmap.client.render.GpuBudget.setLimit(moe.liar.yangworldmap.client.render.GpuBudget.LIMIT);
+        moe.liar.yangworldmap.cache.GpuBudget.setLimit(10);
+        moe.liar.yangworldmap.cache.GpuBudget.register(planar,1,()->moe.liar.yangworldmap.cache.GpuBudget.release(planar));
+        moe.liar.yangworldmap.cache.GpuBudget.register(minimap,3,()->moe.liar.yangworldmap.cache.GpuBudget.release(minimap));
+        check(moe.liar.yangworldmap.cache.GpuBudget.reserve(planar,8),"Planar map reserves shared texture budget");
+        moe.liar.yangworldmap.cache.GpuBudget.pin(planar);
+        check(!moe.liar.yangworldmap.cache.GpuBudget.reserve(minimap,4),"In-use planar textures cannot be evicted during drawing");
+        moe.liar.yangworldmap.cache.GpuBudget.unpin(planar);
+        check(moe.liar.yangworldmap.cache.GpuBudget.reserve(minimap,4)&&moe.liar.yangworldmap.cache.GpuBudget.usedBytes()==4,"Minimap can evict inactive planar textures across caches");
+        moe.liar.yangworldmap.cache.GpuBudget.register(iso,0,()->moe.liar.yangworldmap.cache.GpuBudget.release(iso));
+        moe.liar.yangworldmap.cache.GpuBudget.reserve(iso,5);
+        moe.liar.yangworldmap.cache.GpuBudget.setLimit(4);
+        check(moe.liar.yangworldmap.cache.GpuBudget.usedBytes()==4,"Reducing budget evicts lower-priority isometric textures");
+        moe.liar.yangworldmap.cache.GpuBudget.release(planar);moe.liar.yangworldmap.cache.GpuBudget.release(minimap);moe.liar.yangworldmap.cache.GpuBudget.release(iso);
+        check(moe.liar.yangworldmap.cache.GpuBudget.usedBytes()==0,"Closing all views releases all reservations");
+        moe.liar.yangworldmap.cache.GpuBudget.setLimit(moe.liar.yangworldmap.cache.GpuBudget.LIMIT);
     }
     private static void cpuBudget() {
-        var cache=new moe.liar.yangworldmap.client.render.CpuBudget.Pixels<Object>();Object terrain=new Object();
-        moe.liar.yangworldmap.client.render.CpuBudget.setLimit(4096);
-        check(moe.liar.yangworldmap.client.render.CpuBudget.reserve(terrain,2048,null),"Terrain joins shared CPU accounting before isometric pixels");
+        var cache=new moe.liar.yangworldmap.cache.CpuBudget.Pixels<Object>();Object terrain=new Object();
+        moe.liar.yangworldmap.cache.CpuBudget.setLimit(4096);
+        check(moe.liar.yangworldmap.cache.CpuBudget.reserve(terrain,2048,null),"Terrain joins shared CPU accounting before isometric pixels");
         Object key=new Object();check(cache.put(key,new int[256]),"Isometric pixels reserve only available shared CPU bytes");
         check(cache.get(key)!=null&&cache.size()==1,"Instance-owned pixel cache retains its data");
-        moe.liar.yangworldmap.client.render.CpuBudget.setLimit(2048);
-        check(cache.size()==0&&moe.liar.yangworldmap.client.render.CpuBudget.usedBytes()==2048,"CPU shrink evicts isometric pixels before terrain");
-        moe.liar.yangworldmap.client.render.CpuBudget.release(terrain);moe.liar.yangworldmap.client.render.CpuBudget.setLimit(4096);
+        moe.liar.yangworldmap.cache.CpuBudget.setLimit(2048);
+        check(cache.size()==0&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==2048,"CPU shrink evicts isometric pixels before terrain");
+        moe.liar.yangworldmap.cache.CpuBudget.release(terrain);moe.liar.yangworldmap.cache.CpuBudget.setLimit(4096);
         cache.put(key,new int[512]);cache.close();
-        check(cache.size()==0&&moe.liar.yangworldmap.client.render.CpuBudget.usedBytes()==0,"Closing an isometric view releases pixels and world references");
+        check(cache.size()==0&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==0,"Closing an isometric view releases pixels and world references");
         check(!cache.put(key,new int[1]),"Closed views cannot repopulate their pixel cache");
         Object loading=new Object(),resident=new Object();
-        moe.liar.yangworldmap.client.render.CpuBudget.reserve(resident,1024,null);moe.liar.yangworldmap.client.render.CpuBudget.reserve(loading,2048,null);
-        check(moe.liar.yangworldmap.client.render.CpuBudget.transfer(loading,resident,3072,null)&&moe.liar.yangworldmap.client.render.CpuBudget.usedBytes()==3072,"Region loading transfers into residency without an unaccounted window");
-        moe.liar.yangworldmap.client.render.CpuBudget.reserve(loading,1024,null);
-        check(!moe.liar.yangworldmap.client.render.CpuBudget.transfer(loading,resident,5000,null)&&moe.liar.yangworldmap.client.render.CpuBudget.usedBytes()==4096,"Failed memory transfer preserves source and resident reservations");
-        moe.liar.yangworldmap.client.render.CpuBudget.setLimit(2048);
-        check(moe.liar.yangworldmap.client.render.CpuBudget.usage().shrinkPending()&&moe.liar.yangworldmap.client.render.CpuBudget.usage().effectiveLimitBytes()==4096,"Unflushed memory is reported as pending shrink rather than hidden over-budget usage");
-        moe.liar.yangworldmap.client.render.CpuBudget.release(loading);moe.liar.yangworldmap.client.render.CpuBudget.release(resident);
-        check(!moe.liar.yangworldmap.client.render.CpuBudget.usage().shrinkPending()&&moe.liar.yangworldmap.client.render.CpuBudget.usage().effectiveLimitBytes()==2048,"Budget converges after pending writes release memory");
-        moe.liar.yangworldmap.client.render.CpuBudget.setLimit(256L<<20);
+        moe.liar.yangworldmap.cache.CpuBudget.reserve(resident,1024,null);moe.liar.yangworldmap.cache.CpuBudget.reserve(loading,2048,null);
+        check(moe.liar.yangworldmap.cache.CpuBudget.transfer(loading,resident,3072,null)&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==3072,"Region loading transfers into residency without an unaccounted window");
+        moe.liar.yangworldmap.cache.CpuBudget.reserve(loading,1024,null);
+        check(!moe.liar.yangworldmap.cache.CpuBudget.transfer(loading,resident,5000,null)&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==4096,"Failed memory transfer preserves source and resident reservations");
+        moe.liar.yangworldmap.cache.CpuBudget.setLimit(2048);
+        check(moe.liar.yangworldmap.cache.CpuBudget.usage().shrinkPending()&&moe.liar.yangworldmap.cache.CpuBudget.usage().effectiveLimitBytes()==4096,"Unflushed memory is reported as pending shrink rather than hidden over-budget usage");
+        moe.liar.yangworldmap.cache.CpuBudget.release(loading);moe.liar.yangworldmap.cache.CpuBudget.release(resident);
+        check(!moe.liar.yangworldmap.cache.CpuBudget.usage().shrinkPending()&&moe.liar.yangworldmap.cache.CpuBudget.usage().effectiveLimitBytes()==2048,"Budget converges after pending writes release memory");
+        moe.liar.yangworldmap.cache.CpuBudget.setLimit(256L<<20);
     }
     private static void localIdentity(Path root)throws Exception {
         Path game=root.resolve("game"),world=root.resolve("world");Files.createDirectories(game);Files.createDirectories(world);
@@ -283,8 +283,23 @@ public final class CoreVerification {
         check(settings.revision()>revision&&!settings.bool("radar.enabled","world","minecraft:overworld"),"World edits invalidate effective setting cache");
         settings.resetWorld("world","radar.enabled");
         check(settings.bool("radar.enabled","world","minecraft:overworld"),"Reset invalidates cached world overrides");
-        var beforePreview=settings.effective("radar.enabled","world","minecraft:overworld");settings.previewPreset("fair_play","world","minecraft:overworld");
-        check(settings.effective("radar.enabled","world","minecraft:overworld")==beforePreview,"Preset preview does not pollute effective setting cache");
+        var beforePreview=settings.effective("radar.enabled","world","minecraft:overworld");
+        long beforeRevision=settings.revision();
+        var beforeGlobal=settings.globalValues();
+        var beforeWorld=settings.worldValues("world");
+        settings.previewPreset("fair_play","world","minecraft:overworld");
+        check(settings.effective("radar.enabled","world","minecraft:overworld")==beforePreview
+                        && settings.revision()==beforeRevision
+                        && settings.globalValues().equals(beforeGlobal)
+                        && settings.worldValues("world").equals(beforeWorld),
+                "Preset preview does not pollute effective setting cache or mutate maps/revision");
+        for(var settingKey : moe.liar.yangworldmap.config.SettingKeys.all()) {
+            var def=moe.liar.yangworldmap.config.MapSettings.definitions().get(settingKey.id());
+            check(def!=null && def.defaultValue().getClass()==settingKey.type(),
+                    "Registered SettingKey matches MapSettings definition: "+settingKey.id());
+            check(settings.get(settingKey,null,null)!=null,
+                    "Typed SettingKey lookup returns value: "+settingKey.id());
+        }
         settings.setWorld("world","radar.enabled",true);
         var globalPreview=settings.previewPreset("fair_play",null,"world","minecraft:overworld").stream()
                 .filter(change->change.key().equals("radar.enabled")).findFirst().orElseThrow();
@@ -336,5 +351,28 @@ public final class CoreVerification {
         MapSettings recovered = new MapSettings(utfRoot);
         check(recovered.integer("radar.horizontalRange", null, "minecraft:overworld") == 256 && !recovered.isReadOnly(),
                 "Malformed UTF-8 settings recovers from backup");
+
+        ServerPolicy originalPolicy = new ServerPolicy();
+        originalPolicy.version = 12;
+        ServerPolicy.Rule r1 = rule("minimap.size", "limit", null);
+        r1.min = 64; r1.max = 256; r1.allowed = new ArrayList<>(List.of(128, 192));
+        originalPolicy.rules.add(r1);
+        ServerPolicy clonedPolicy = originalPolicy.copy();
+        check(originalPolicy.rules.equals(clonedPolicy.rules) && originalPolicy.rules.get(0).hashCode() == clonedPolicy.rules.get(0).hashCode(),
+                "ServerPolicy.Rule implements value equality");
+        clonedPolicy.rules.get(0).allowed.add(256);
+        check(originalPolicy.rules.get(0).allowed.size() == 2 && !originalPolicy.rules.equals(clonedPolicy.rules),
+                "ServerPolicy.copy creates an independent deep copy");
+
+        Path atomicTarget = root.resolve("atomic-no-replace.txt");
+        moe.liar.yangworldmap.core.AtomicFiles.writeAtomic(atomicTarget, "keep".getBytes(java.nio.charset.StandardCharsets.UTF_8), true, false);
+        boolean rejectedExisting = false;
+        try {
+            moe.liar.yangworldmap.core.AtomicFiles.writeAtomic(atomicTarget, "overwrite".getBytes(java.nio.charset.StandardCharsets.UTF_8), true, false);
+        } catch (java.nio.file.FileAlreadyExistsException expected) {
+            rejectedExisting = true;
+        }
+        check(rejectedExisting && "keep".equals(Files.readString(atomicTarget)),
+                "AtomicFiles.writeAtomic(..., false) refuses to overwrite an existing file and preserves its contents");
     }
 }

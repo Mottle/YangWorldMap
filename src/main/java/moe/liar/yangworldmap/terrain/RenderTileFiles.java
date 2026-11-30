@@ -8,10 +8,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.Comparator;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import moe.liar.yangworldmap.core.AtomicFiles;
 
 /** Disposable render output. The terrain region files remain the source of truth. */
 final class RenderTileFiles {
@@ -53,17 +52,13 @@ final class RenderTileFiles {
             }
             commit.commit(() -> {
                 Files.createDirectories(path.getParent());
-                try { Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-                catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING); }
+                AtomicFiles.atomicMove(temp, path, true);
             });
         } finally { Files.deleteIfExists(temp); }
     }
 
     static void clear(Path directory) throws IOException {
-        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return;
-        try (var paths = Files.walk(directory)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
-        }
+        AtomicFiles.deleteTree(directory);
     }
 
 }

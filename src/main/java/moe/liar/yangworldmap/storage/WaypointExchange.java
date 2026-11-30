@@ -38,7 +38,7 @@ public final class WaypointExchange {
         for (Waypoint p : destination) if (p.id != null) used.add(p.id);
         for (int row : rows) {
             Waypoint original = preview.points().get(row);
-            Waypoint copy = GSON.fromJson(GSON.toJson(original), Waypoint.class);
+            Waypoint copy = original.copy();
             copy.deletedAt = 0;
             copy.deathPending = false;
             if ("public".equals(copy.type) || "temporary".equals(copy.type) || "tracked".equals(copy.type)) copy.type = "normal";

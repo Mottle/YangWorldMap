@@ -4,9 +4,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.UUID;
+import moe.liar.yangworldmap.core.AtomicFiles;
 
 /** Loaded once per connection; getters and classification do not access the filesystem. */
 public final class LocalWorldIdentity {
@@ -79,13 +79,6 @@ public final class LocalWorldIdentity {
     }
 
     private static void atomicWrite(Path path, String value) throws IOException {
-        Path temporary = Files.createTempFile(path.getParent(), ".ywm-identity-", ".tmp");
-        try {
-            Files.writeString(temporary, value, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
-            try { Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-            catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        AtomicFiles.writeAtomic(path, value.getBytes(StandardCharsets.UTF_8), false, true);
     }
 }

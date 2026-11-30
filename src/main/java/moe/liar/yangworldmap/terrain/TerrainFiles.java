@@ -3,8 +3,8 @@ package moe.liar.yangworldmap.terrain;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Collection;
+import moe.liar.yangworldmap.core.AtomicFiles;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
@@ -28,10 +28,7 @@ final class TerrainFiles {
         Path temp = Files.createTempFile(target.getParent(), prefix, ".tmp");
         try {
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))) { body.write(out); }
-            commit.commit(() -> {
-                try { Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-                catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING); }
-            });
+            commit.commit(() -> AtomicFiles.atomicMove(temp, target, true));
         } finally { Files.deleteIfExists(temp); }
     }
     static void replace(Path target, String prefix, Body body) throws IOException { replace(target, prefix, body, IoAction::run); }

@@ -111,10 +111,6 @@ final class ExportOverlays {
             boolean open = false;
             for (int i = 1; i < points.size(); i++) {
                 double[] a = points.get(i - 1), b = points.get(i);
-                if (a == null || b == null || a.length < 2 || b.length < 2) {
-                    open = false;
-                    continue;
-                }
                 double ax = a[0] - minX, az = a[1] - minZ;
                 double bx = b[0] - minX, bz = b[1] - minZ;
                 boolean near = !(Math.max(ax, bx) < -32 || Math.min(ax, bx) > width + 32

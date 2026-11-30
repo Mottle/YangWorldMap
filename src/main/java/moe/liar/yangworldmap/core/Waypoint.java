@@ -13,4 +13,16 @@ public class Waypoint {
     public Integer layer;
     public boolean deathPending;
     public String linkedPortalId;
+
+    public Waypoint copy() {
+        Waypoint c = new Waypoint();
+        c.id = id; c.name = name; c.dimension = dimension; c.group = group;
+        c.icon = icon; c.note = note; c.type = type; c.ySource = ySource;
+        c.linkedPortalId = linkedPortalId; c.deathPending = deathPending;
+        c.x = x; c.y = y; c.z = z; c.color = color; c.layer = layer;
+        c.enabled = enabled; c.globalVisible = globalVisible; c.minimapVisible = minimapVisible;
+        c.worldVisible = worldVisible; c.beam = beam; c.processed = processed;
+        c.createdAt = createdAt; c.updatedAt = updatedAt; c.deletedAt = deletedAt;
+        return c;
+    }
 }

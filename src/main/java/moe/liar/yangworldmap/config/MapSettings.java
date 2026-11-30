@@ -8,16 +8,13 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Type;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
+import moe.liar.yangworldmap.core.AtomicFiles;
 
 /** User settings and a transient, transport-independent server policy snapshot. */
 public final class MapSettings {
@@ -30,6 +27,7 @@ public final class MapSettings {
     }
     private record CacheKey(String key, String instance, String dimension, String player,
                             Set<String> permissions, int operatorLevel) {}
+    private static final System.Logger LOG = System.getLogger(MapSettings.class.getName());
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Map<String, SettingDefinition> REGISTRY = createRegistry();
     private static final Map<String, Map<String, Object>> PRESETS = createPresets();
@@ -55,6 +53,7 @@ public final class MapSettings {
     public Map<String, SettingDefinition> registry() { return REGISTRY; }
     public Set<String> presets() { return PRESETS.keySet(); }
     public synchronized Object get(String key, String instance, String dimension) { return effective(key, instance, dimension).value(); }
+    public synchronized <T> T get(SettingKey<T> key, String instance, String dimension) { return key.type().cast(get(key.id(), instance, dimension)); }
     public boolean bool(String key, String instance, String dimension) { return (Boolean) get(key, instance, dimension); }
     public int integer(String key, String instance, String dimension) { return (Integer) get(key, instance, dimension); }
     public double decimal(String key, String instance, String dimension) { return ((Number) get(key, instance, dimension)).doubleValue(); }
@@ -75,6 +74,9 @@ public final class MapSettings {
     public synchronized void setLocal(String instance, String key, Object value) {
         if (instance == null) setGlobal(key, value); else setWorld(instance, key, value);
     }
+    public synchronized <T> void setLocal(String instance, SettingKey<T> key, T value) {
+        setLocal(instance, key.id(), value);
+    }
     public synchronized void resetLocal(String instance, String key) {
         if (instance == null) resetGlobal(key); else resetWorld(instance, key);
     }
@@ -83,17 +85,21 @@ public final class MapSettings {
         Object normalized = definition(key).normalize(value);
         if (!Objects.equals(global.put(key, normalized), normalized)) invalidate();
     }
+    public synchronized <T> void setGlobal(SettingKey<T> key, T value) { setGlobal(key.id(), value); }
     public synchronized void setWorld(String instance, String key, Object value) {
         Objects.requireNonNull(instance, "instance");
         Object normalized = definition(key).normalize(value);
         if (!Objects.equals(worlds.computeIfAbsent(instance, ignored -> new LinkedHashMap<>()).put(key, normalized), normalized)) invalidate();
     }
+    public synchronized <T> void setWorld(String instance, SettingKey<T> key, T value) { setWorld(instance, key.id(), value); }
     public synchronized void resetWorld(String instance, String key) {
         definition(key);
         Map<String, Object> values = worlds.get(instance);
         if (values != null) { if (values.remove(key) != null) invalidate(); if (values.isEmpty()) worlds.remove(instance); }
     }
+    public synchronized void resetWorld(String instance, SettingKey<?> key) { resetWorld(instance, key.id()); }
     public synchronized void resetGlobal(String key) { definition(key); if (global.remove(key) != null) invalidate(); }
+    public synchronized void resetGlobal(SettingKey<?> key) { resetGlobal(key.id()); }
 
     /** Persist a UI edit atomically with respect to the in-memory settings. */
     public synchronized void saveEdit(String instance, String dimension, String key, Object value, boolean reset) {
@@ -170,17 +176,12 @@ public final class MapSettings {
         if (snapshot.rules == null) throw new IllegalArgumentException("Missing policy rules");
         for (ServerPolicy.Rule r : snapshot.rules) {
             if (r == null || r.key == null || r.mode == null) throw new IllegalArgumentException("Invalid policy rule");
-            if (!REGISTRY.containsKey(r.key) || !Set.of("force", "default", "limit").contains(r.mode)) {
-                java.util.logging.Logger.getLogger(MapSettings.class.getName()).fine("Ignoring unknown policy key or mode: " + r.key + " / " + r.mode);
+            if (!ServerPolicyValidator.isApplicable(r, REGISTRY)) {
+                LOG.log(System.Logger.Level.DEBUG, "Ignoring unknown policy key or mode: " + r.key + " / " + r.mode);
                 continue;
             }
             if (!validRule(r)) throw new IllegalArgumentException("Invalid policy rule for " + r.key);
-            ServerPolicy.Rule c = new ServerPolicy.Rule();
-            c.key = r.key; c.mode = r.mode; c.reason = r.reason; c.dimension = r.dimension;
-            c.player = r.player; c.permission = r.permission; c.value = r.value;
-            c.min = r.min; c.max = r.max;
-            c.allowed = r.allowed == null ? null : new ArrayList<>(r.allowed);
-            copy.rules.add(c);
+            copy.rules.add(r.copy());
         }
         validateIntersections(copy.rules);
         policy = copy;
@@ -223,30 +224,16 @@ public final class MapSettings {
         return new Limits(min, max, allowed == null ? List.of() : List.copyOf(allowed), reason);
     }
     private static boolean validRule(ServerPolicy.Rule r) {
-        if (r == null || r.key == null || r.mode == null) return false;
-        SettingDefinition def = REGISTRY.get(r.key);
-        if (def == null) return false;
-        try {
-            if ("default".equalsIgnoreCase(r.mode) || "force".equalsIgnoreCase(r.mode)) {
-                def.normalize(r.value);
-                return true;
-            }
-            if (!"limit".equalsIgnoreCase(r.mode)) return false;
-            if (r.min == null && r.max == null && (r.allowed == null || r.allowed.isEmpty())) return false;
-            if (r.allowed != null && r.allowed.isEmpty()) return false;
-            if ((r.min != null || r.max != null) && !(def.defaultValue() instanceof Number)) return false;
-            double min = r.min == null ? Double.NEGATIVE_INFINITY : number(r.min);
-            double max = r.max == null ? Double.POSITIVE_INFINITY : number(r.max);
-            if (min > max) return false;
-            if (r.allowed != null) for (Object value : r.allowed) def.normalize(value);
-            return true;
-        } catch (IllegalArgumentException | NullPointerException ex) { return false; }
+        return ServerPolicyValidator.validateRule(r, REGISTRY, false, false) == null;
     }
     public synchronized void clearServerPolicy() { policy = new ServerPolicy(); player = null; permissions = Set.of(); operatorLevel = 0; invalidate(); }
     public synchronized long serverPolicyVersion() { return policy.version; }
 
     public synchronized Effective effective(String key, String instance, String dimension) {
         return cachedEffective(key, instance, dimension, player, permissions, operatorLevel);
+    }
+    public synchronized Effective effective(SettingKey<?> key, String instance, String dimension) {
+        return effective(key.id(), instance, dimension);
     }
     /** Evaluate for an explicit server-side identity without changing shared context. */
     public synchronized Effective effective(String key, String instance, String dimension, String player, Collection<String> permissions) {
@@ -260,6 +247,12 @@ public final class MapSettings {
         return effectiveCache.computeIfAbsent(cacheKey, ignored -> evaluate(key, instance, dimension, player, permissions, operatorLevel));
     }
     private Effective evaluate(String key, String instance, String dimension, String player, Set<String> permissions, int operatorLevel) {
+        return evaluateWithOverride(key, instance, dimension, player, permissions, operatorLevel, null, false, null);
+    }
+
+    private Effective evaluateWithOverride(String key, String instance, String dimension,
+                                           String player, Set<String> permissions, int operatorLevel,
+                                           String overrideInstance, boolean hasOverride, Object overrideValue) {
         SettingDefinition def = definition(key);
         Object requested = def.defaultValue();
         String source = "builtin";
@@ -272,9 +265,15 @@ public final class MapSettings {
         }
         ServerPolicy.Rule recommended = best(rules, "default");
         if (recommended != null) { requested = def.normalize(recommended.value); source = "server_default"; }
-        if (global.containsKey(key)) { requested = global.get(key); source = "global"; }
-        Map<String, Object> world = worlds.get(instance);
-        if (world != null && world.containsKey(key)) { requested = world.get(key); source = "world"; }
+        boolean overrideGlobal = hasOverride && overrideInstance == null;
+        boolean overrideWorld = hasOverride && overrideInstance != null && overrideInstance.equals(instance);
+        if (overrideGlobal) { requested = overrideValue; source = "global"; }
+        else if (global.containsKey(key)) { requested = global.get(key); source = "global"; }
+        if (overrideWorld) { requested = overrideValue; source = "world"; }
+        else {
+            Map<String, Object> world = worlds.get(instance);
+            if (world != null && world.containsKey(key)) { requested = world.get(key); source = "world"; }
+        }
         ServerPolicy.Rule force = best(rules, "force");
         if (force != null) return new Effective(def.normalize(force.value), requested, "server_force", true, force.reason, null, null, List.of());
         Object value = requested;
@@ -321,18 +320,15 @@ public final class MapSettings {
         Map<String, Object> values = preset(preset);
         List<PresetChange> changes = new ArrayList<>();
         for (var entry : values.entrySet()) {
-            Object before = instance == null ? global.get(entry.getKey()) : worlds.getOrDefault(instance, Map.of()).get(entry.getKey());
-            if (!Objects.equals(before, entry.getValue())) {
-                // Temporarily evaluate the proposed local value, restoring the exact previous state.
-                if (instance == null) global.put(entry.getKey(), entry.getValue());
-                else worlds.computeIfAbsent(instance, ignored -> new LinkedHashMap<>()).put(entry.getKey(), entry.getValue());
-                Effective result;
-                try { result = evaluate(entry.getKey(), policyInstance, dimension, player, permissions, operatorLevel); }
-                finally {
-                    if (instance == null) { if (before == null) global.remove(entry.getKey()); else global.put(entry.getKey(), before); }
-                    else { Map<String, Object> w = worlds.get(instance); if (before == null) w.remove(entry.getKey()); else w.put(entry.getKey(), before); if (w.isEmpty()) worlds.remove(instance); }
-                }
-                changes.add(new PresetChange(entry.getKey(), before, entry.getValue(), result));
+            Object before = instance == null
+                    ? global.get(entry.getKey())
+                    : worlds.getOrDefault(instance, Map.of()).get(entry.getKey());
+            Object proposed = definition(entry.getKey()).normalize(entry.getValue());
+            if (!Objects.equals(before, proposed)) {
+                Effective result = evaluateWithOverride(
+                        entry.getKey(), policyInstance, dimension, player, permissions, operatorLevel,
+                        instance, true, proposed);
+                changes.add(new PresetChange(entry.getKey(), before, proposed, result));
             }
         }
         return List.copyOf(changes);
@@ -357,28 +353,19 @@ public final class MapSettings {
             try {
                 Path corrupt = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-corrupt-", ".json");
                 Files.move(file, corrupt, StandardCopyOption.REPLACE_EXISTING);
-                java.util.logging.Logger.getLogger(MapSettings.class.getName()).warning("Corrupt settings preserved at " + corrupt + ": " + ex.getMessage());
+                LOG.log(System.Logger.Level.WARNING, "Corrupt settings preserved at " + corrupt + ": " + ex.getMessage());
                 Path backup = file.resolveSibling(file.getFileName() + ".bak");
                 if (Files.exists(backup)) {
                     try {
                         readDocument(backup);
-                        Path restoreTmp = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-restore-", ".tmp");
-                        try {
-                            Files.copy(backup, restoreTmp, StandardCopyOption.REPLACE_EXISTING);
-                            try (FileChannel ch = FileChannel.open(restoreTmp, StandardOpenOption.WRITE)) { ch.force(true); }
-                            atomicMove(restoreTmp, file);
-                        } finally { Files.deleteIfExists(restoreTmp); }
+                        AtomicFiles.copyAtomic(backup, file, true);
                     } catch (JsonParseException | IllegalArgumentException | ClassCastException invalid) {
                         global.clear(); worlds.clear(); readOnly = false;
-                        java.util.logging.Logger.getLogger(MapSettings.class.getName()).warning("Cannot restore settings backup: " + invalid.getMessage());
+                        LOG.log(System.Logger.Level.WARNING, "Cannot restore settings backup: " + invalid.getMessage());
                     }
                 }
             } catch (IOException io) { throw new UncheckedIOException("Cannot preserve corrupt settings " + file, io); }
         }
-    }
-    private static void atomicMove(Path from, Path to) throws IOException {
-        try { Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
-        catch (AtomicMoveNotSupportedException e) { Files.move(from, to, StandardCopyOption.REPLACE_EXISTING); }
     }
     private void readDocument(Path source) {
         Type type = new TypeToken<Map<String, Object>>() {}.getType();
@@ -429,27 +416,11 @@ public final class MapSettings {
     }
     public synchronized void save() {
         if (readOnly) throw new IllegalStateException("Cannot save settings from a newer version: " + file);
-        Path temporary = null;
         try {
-            Files.createDirectories(file.toAbsolutePath().getParent());
-            temporary = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-", ".tmp");
             byte[] data = GSON.toJson(Map.of("version", 1, "global", global, "worlds", worlds)).getBytes(StandardCharsets.UTF_8);
-            try (FileChannel ch = FileChannel.open(temporary, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                ByteBuffer buf = ByteBuffer.wrap(data);
-                while (buf.hasRemaining()) ch.write(buf);
-                ch.force(true);
-            }
-            if (Files.exists(file)) {
-                Path backupTemporary = Files.createTempFile(file.toAbsolutePath().getParent(), "settings-backup-", ".tmp");
-                try {
-                    Files.copy(file, backupTemporary, StandardCopyOption.REPLACE_EXISTING);
-                    try (FileChannel ch = FileChannel.open(backupTemporary, StandardOpenOption.WRITE)) { ch.force(true); }
-                    atomicMove(backupTemporary, file.resolveSibling(file.getFileName() + ".bak"));
-                } finally { Files.deleteIfExists(backupTemporary); }
-            }
-            atomicMove(temporary, file);
+            if (Files.exists(file)) AtomicFiles.copyAtomic(file, file.resolveSibling(file.getFileName() + ".bak"), true);
+            AtomicFiles.writeAtomic(file, data, true, true);
         } catch (IOException e) { throw new UncheckedIOException("Cannot save " + file, e); }
-        finally { if (temporary != null) try { Files.deleteIfExists(temporary); } catch (IOException ignored) { } }
     }
 
     private static Map<String, SettingDefinition> createRegistry() {

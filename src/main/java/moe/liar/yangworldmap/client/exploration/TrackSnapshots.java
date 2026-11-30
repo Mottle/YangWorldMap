@@ -1,15 +1,13 @@
 package moe.liar.yangworldmap.client.exploration;
 
 import com.google.gson.*;
+import moe.liar.yangworldmap.core.AtomicFiles;
 import moe.liar.yangworldmap.core.Track;
+import moe.liar.yangworldmap.terrain.TerrainLayout;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
-import static java.nio.file.StandardOpenOption.*;
 
 /** Snapshots are separate from the live track and never overwrite existing files. */
 final class TrackSnapshots {
@@ -17,8 +15,7 @@ final class TrackSnapshots {
     private static final long MAX_BYTES = 64L * 1024 * 1024;
     private TrackSnapshots() {}
     private static Path directory(Path root, String instance) {
-        if (instance == null || !instance.matches("[A-Za-z0-9_-]{1,128}")) throw new IllegalArgumentException("Invalid instance");
-        return root.resolve("instances").resolve(instance).resolve("tracks");
+        return TerrainLayout.instanceDir(root, instance).resolve("tracks");
     }
     static Path save(Path root, String instance, Track track) throws IOException {
         validateTrack(track);
@@ -27,15 +24,8 @@ final class TrackSnapshots {
         byte[] bytes = GSON.toJson(envelope).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES) throw new IOException("Track snapshot too large");
         Path out = dir.resolve(System.currentTimeMillis() + "-" + UUID.randomUUID() + ".json");
-        Path tmp = Files.createTempFile(dir, ".track-", ".tmp");
-        try {
-            try (FileChannel channel = FileChannel.open(tmp, WRITE, TRUNCATE_EXISTING)) {
-                ByteBuffer buffer = ByteBuffer.wrap(bytes); while (buffer.hasRemaining()) channel.write(buffer); channel.force(true);
-            }
-            try { Files.move(tmp, out, ATOMIC_MOVE); }
-            catch (AtomicMoveNotSupportedException ex) { Files.move(tmp, out); }
-            return out;
-        } finally { Files.deleteIfExists(tmp); }
+        AtomicFiles.writeAtomic(out, bytes, true, false);
+        return out;
     }
     private static void validateTrack(Track track) throws IOException {
         if (track == null || track.segments == null || track.segments.size() > 100_000 || track.maxPoints < 1 || track.maxPoints > 1_000_000)
@@ -55,8 +45,9 @@ final class TrackSnapshots {
     static List<Path> list(Path root, String instance) throws IOException {
         Path dir = directory(root, instance); if (!Files.isDirectory(dir)) return List.of();
         try (var paths = Files.list(dir)) {
-            return paths.filter(p -> p.getFileName().toString().endsWith(".json"))
-                    .filter(p -> { try { read(p); return true; } catch (IOException | RuntimeException e) { return false; } })
+            return paths.filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().endsWith(".json"))
+                    .filter(p -> { try { return Files.size(p) <= MAX_BYTES; } catch (IOException e) { return false; } })
                     .sorted(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed()).toList();
         }
     }
