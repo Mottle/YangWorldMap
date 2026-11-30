@@ -8,7 +8,7 @@
   "hud": {
     "contentSize": [
       200,
-      24
+      28
     ],
     "anchor": "top_left",
     "offset": [
@@ -22,12 +22,12 @@
     "children": [
       {
         "id": "target",
-        "type": "fallacy:label",
+        "type": "yangworldmap:minimap_info",
         "layout": {
           "column": 0,
           "row": 0,
           "columnSpan": 200,
-          "rowSpan": 24
+          "rowSpan": 28
         },
         "bindings": {
           "text": {
