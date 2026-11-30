@@ -7,8 +7,22 @@ import java.util.Set;
 /** A detached edit buffer. A failed validation never mutates the stored point. */
 public final class WaypointDraft {
     public static final class ValidationException extends IllegalArgumentException {
-        ValidationException(String key) { super(key); }
-        ValidationException(String key, Throwable cause) { super(key, cause); }
+        private final String displayKey;
+        private final Object[] args;
+        ValidationException(String key) { super(key); this.displayKey = key; this.args = new Object[0]; }
+        ValidationException(String key, Throwable cause) { super(key, cause); this.displayKey = key; this.args = new Object[0]; }
+        ValidationException(String key, String displayKey, Object... args) { super(key); this.displayKey = displayKey; this.args = args; }
+        ValidationException(String key, String displayKey, Throwable cause, Object... args) { super(key, cause); this.displayKey = displayKey; this.args = args; }
+
+        net.minecraft.network.chat.Component toComponent() {
+            Object[] resolved = new Object[args.length];
+            for (int i = 0; i < args.length; i++) {
+                resolved[i] = args[i] instanceof String s && s.startsWith("yangworldmap.")
+                        ? net.minecraft.network.chat.Component.translatable(s)
+                        : args[i];
+            }
+            return net.minecraft.network.chat.Component.translatable(displayKey, resolved);
+        }
     }
     private static final Set<String> TYPES = Set.of("normal", "temporary", "death", "portal");
     private static final Set<String> Y_SOURCES = Set.of("manual", "player", "map", "unknown");
@@ -32,8 +46,8 @@ public final class WaypointDraft {
     /** Returns a fresh point preserving identity and creation time, or throws a user-facing error. */
     public Waypoint build() {
         Waypoint result = copy(original);
-        result.name = required(name, "name");
-        result.dimension = required(dimension, "dimension");
+        result.name = required(name, "yangworldmap.ui.name");
+        result.dimension = required(dimension, "yangworldmap.ui.dimension");
         if (!result.dimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"))
             throw new ValidationException("yangworldmap.ui.error.dimension");
         result.x = number(x, "X"); result.z = number(z, "Z");
@@ -64,7 +78,7 @@ public final class WaypointDraft {
     }
 
     private static String required(String value, String field) {
-        if (value == null || value.isBlank()) throw new ValidationException("yangworldmap.ui.error.required");
+        if (value == null || value.isBlank()) throw new ValidationException("yangworldmap.ui.error.required", "yangworldmap.ui.error.required_field", field);
         return value.trim();
     }
 
@@ -74,7 +88,7 @@ public final class WaypointDraft {
             if (!Double.isFinite(number)) throw new NumberFormatException();
             return number;
         } catch (NullPointerException | NumberFormatException e) {
-            throw new ValidationException("yangworldmap.ui.error.coordinate", e);
+            throw new ValidationException("yangworldmap.ui.error.coordinate", "yangworldmap.ui.error.coordinate_field", e, field);
         }
     }
 

@@ -35,10 +35,15 @@ final class SharedPreviewUi {
         Waypoint copy=GSON.fromJson(GSON.toJson(source),Waypoint.class); copy.id=UUID.randomUUID().toString();
         String[] group={copy.group}, newGroup={""}, status={""};
         String instance=live?MapClient.get().instanceId():null;
-        return BindingContext.builder(SCHEMA).value("details",String.class,() -> copy.name+"\n"+copy.dimension+"  X "+copy.x+" Y "+(copy.y==null?"?":copy.y)+" Z "+copy.z)
+        return BindingContext.builder(SCHEMA).value("details",String.class,() -> {
+                    var c = live ? MapClient.get() : null;
+                    boolean hideCoords = c != null && c.enabled("privacy.hideCoordinates");
+                    String coords = hideCoords ? "" : "\n" + "X " + WaypointDraft.format(copy.x) + " Y " + (copy.y == null ? "?" : WaypointDraft.format(copy.y)) + " Z " + WaypointDraft.format(copy.z);
+                    return copy.name + "\n" + UiLabels.dimension(copy.dimension) + coords;
+                })
                 .value("group",String.class,MutableValue.of(() -> group[0],v -> group[0]=v))
                 .value("newGroup",String.class,MutableValue.of(() -> newGroup[0],v -> newGroup[0]=v))
-                .value("groups",java.util.List.class,() -> { var names=new java.util.TreeSet<String>(); names.add(""); if (copy.group != null) names.add(copy.group); if(live && MapClient.get()!=null) { MapClient.get().groups().forEach(g -> { if(g.name!=null) names.add(g.name); }); MapClient.get().waypoints().forEach(p -> { if(p.group!=null) names.add(p.group); }); } return java.util.List.copyOf(names); })
+                .value("groups",java.util.List.class,() -> { var names=new java.util.TreeSet<String>(); names.add(""); if (copy.group != null) names.add(copy.group); if(live && MapClient.get()!=null) { MapClient.get().groups().forEach(g -> { if(g.name!=null) names.add(g.name); }); MapClient.get().waypoints().forEach(p -> { if(p.group!=null) names.add(p.group); }); } return names.stream().map(g -> java.util.Map.<String, Object>of("value", g, "label", g.isEmpty() ? t("group_none").getString() : UiLabels.group(g))).toList(); })
                 .value("status",String.class,() -> status[0])
                 .action("save",a -> { if(!live)return; var c=MapClient.get(); if(instance==null || !java.util.Objects.equals(instance,c.instanceId()) || !c.active() || c.readOnly()) { status[0]=t("save_failed").getString(); return; } Waypoint submission=GSON.fromJson(GSON.toJson(copy),Waypoint.class); submission.group=newGroup[0] == null || newGroup[0].isBlank() ? group[0] : newGroup[0].trim(); var result=c.acceptWaypoint(submission); if(result==MapClient.SaveResult.SAVED) dismiss.run(); else status[0]=t("save_failed").getString(); })
                 .action("view",a -> { if(live) MapUi.viewLocation(copy); }).build();

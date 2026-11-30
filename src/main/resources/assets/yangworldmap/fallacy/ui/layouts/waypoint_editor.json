@@ -16,7 +16,7 @@
     "contentSizing": "fixed",
     "contentSize": [
       320,
-      214
+      236
     ],
     "minSize": [
       1,
@@ -24,7 +24,7 @@
     ],
     "anchor": "center",
     "draggable": true,
-    "resizable": false,
+    "resizable": true,
     "closable": false,
     "modal": false
   },
@@ -39,10 +39,10 @@
       "column": 0,
       "row": 0,
       "columnSpan": 320,
-      "rowSpan": 214
+      "rowSpan": 236
     },
     "props": {
-      "showScrollbar": false
+      "showScrollbar": true
     },
     "children": [
       {
@@ -50,7 +50,7 @@
         "type": "fallacy:column",
         "layout": {
           "columnSpan": 320,
-          "rowSpan": 214,
+          "rowSpan": 236,
           "column": 0,
           "row": 0
         },

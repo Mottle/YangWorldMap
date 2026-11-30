@@ -45,7 +45,7 @@ public final class WaypointEditor {
             try {
                 point = draft.build();
             } catch (WaypointDraft.ValidationException ex) {
-                error[0] = Component.translatable(ex.getMessage()).getString();
+                error[0] = ex.toComponent().getString();
                 return false;
             } catch (RuntimeException ex) {
                 moe.liar.yangworldmap.YangWorldMap.LOGGER.error("Unexpected waypoint draft failure", ex);
@@ -94,11 +94,17 @@ public final class WaypointEditor {
         if (session == null || event.getScreen() != session.screen) return;
         var window = session.screen.activeWindow();
         if (window != null && window.view().popups().blocksInput()) return;
-        if ((event.getKeyEvent().input() == 257 || event.getKeyEvent().input() == 335)
-                && (event.getKeyEvent().modifiers() & (org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL | org.lwjgl.glfw.GLFW.GLFW_MOD_SUPER)) != 0) {
-            event.setCanceled(true);
-            if (session.save()) { active = null; session.screen.onClose(); }
-            return;
+        if (event.getKeyEvent().input() == 257 || event.getKeyEvent().input() == 335) {
+            int mods = event.getKeyEvent().modifiers();
+            boolean ctrlEnter = (mods & (org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL | org.lwjgl.glfw.GLFW.GLFW_MOD_SUPER)) != 0;
+            String focused = window != null ? window.view().focusedNodeId() : null;
+            var def = window != null && focused != null ? window.view().layoutDefinition(focused) : null;
+            boolean textFieldEnter = mods == 0 && def != null && "fallacy:text_field".equals(def.type());
+            if (ctrlEnter || textFieldEnter) {
+                event.setCanceled(true);
+                if (session.save()) { active = null; session.screen.onClose(); }
+                return;
+            }
         }
         if (!event.getKeyEvent().isEscape()) return;
         if (!session.dirty()) { active = null; return; }
@@ -137,6 +143,12 @@ public final class WaypointEditor {
     }
 
     private static Component text(String key) { return Component.translatable("yangworldmap.ui." + key); }
+    private static <T> MutableValue<T> editField(Supplier<T> get, java.util.function.Consumer<T> set, String[] error) {
+        return MutableValue.of(get, value -> {
+            if (!java.util.Objects.equals(get.get(), value)) error[0] = "";
+            set.accept(value);
+        });
+    }
 
     private static UiDocument document() { return BundledLayouts.load("waypoint_editor"); }
 
@@ -144,15 +156,15 @@ public final class WaypointEditor {
         WaypointDraft d = session.draft;
         String[] error = session.error;
         BindingContext.Builder b = BindingContext.builder(SCHEMA);
-        b.value("name", String.class, MutableValue.of(() -> d.name, v -> d.name = v));
-        b.value("x", String.class, MutableValue.of(() -> d.x, v -> d.x = v));
-        b.value("y", String.class, MutableValue.of(() -> d.y, v -> d.y = v));
-        b.value("z", String.class, MutableValue.of(() -> d.z, v -> d.z = v));
-        b.value("dimension", String.class, MutableValue.of(() -> d.dimension, v -> d.dimension = v));
-        b.value("color", String.class, MutableValue.of(() -> d.color, v -> d.color = v));
-        b.value("icon", String.class, MutableValue.of(() -> d.icon, v -> d.icon = v));
-        b.value("group", String.class, MutableValue.of(() -> d.group, v -> d.group = v));
-        b.value("newGroup", String.class, MutableValue.of(() -> d.newGroup, v -> d.newGroup = v));
+        b.value("name", String.class, editField(() -> d.name, v -> d.name = v, error));
+        b.value("x", String.class, editField(() -> d.x, v -> d.x = v, error));
+        b.value("y", String.class, editField(() -> d.y, v -> d.y = v, error));
+        b.value("z", String.class, editField(() -> d.z, v -> d.z = v, error));
+        b.value("dimension", String.class, editField(() -> d.dimension, v -> d.dimension = v, error));
+        b.value("color", String.class, editField(() -> d.color, v -> d.color = v, error));
+        b.value("icon", String.class, editField(() -> d.icon, v -> d.icon = v, error));
+        b.value("group", String.class, editField(() -> d.group, v -> d.group = v, error));
+        b.value("newGroup", String.class, editField(() -> d.newGroup, v -> d.newGroup = v, error));
         Supplier<String> distance = () -> {
             Coordinates.Position p = position.get();
             if (p == null || d.x == null || d.z == null || !java.util.Objects.equals(p.dimension(), d.dimension)) return text("distance_unavailable").getString();
@@ -167,10 +179,10 @@ public final class WaypointEditor {
         };
         b.value("distance", String.class, distance::get);
         b.value("footer", String.class, () -> error[0].isEmpty() ? distance.get() : "⚠ " + error[0]);
-        b.value("note", String.class, MutableValue.of(() -> d.note, v -> d.note = v));
-        b.value("type", String.class, MutableValue.of(() -> d.type, v -> d.type = v));
-        b.value("ySource", String.class, MutableValue.of(() -> d.ySource, v -> d.ySource = v));
-        b.value("layer", String.class, MutableValue.of(() -> d.layer, v -> d.layer = v));
+        b.value("note", String.class, editField(() -> d.note, v -> d.note = v, error));
+        b.value("type", String.class, editField(() -> d.type, v -> d.type = v, error));
+        b.value("ySource", String.class, editField(() -> d.ySource, v -> d.ySource = v, error));
+        b.value("layer", String.class, editField(() -> d.layer, v -> d.layer = v, error));
         b.value("enabled", Boolean.class, MutableValue.of(() -> d.enabled, v -> d.enabled = v));
         b.value("globalVisible", Boolean.class, MutableValue.of(() -> d.globalVisible, v -> d.globalVisible = v));
         b.value("minimapVisible", Boolean.class, MutableValue.of(() -> d.minimapVisible, v -> d.minimapVisible = v));

@@ -30,12 +30,12 @@
     "children": [
       {
         "id": "summary",
-        "type": "fallacy:label",
+        "type": "fallacy:text_block",
         "layout": {
           "column": 1,
           "row": 1,
           "columnSpan": 68,
-          "rowSpan": 8
+          "rowSpan": 10
         },
         "bindings": {
           "text": {
@@ -49,7 +49,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 1,
-          "row": 12,
+          "row": 13,
           "columnSpan": 21,
           "rowSpan": 5
         },
@@ -67,7 +67,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 24,
-          "row": 12,
+          "row": 13,
           "columnSpan": 21,
           "rowSpan": 5
         },
@@ -85,7 +85,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 47,
-          "row": 12,
+          "row": 13,
           "columnSpan": 21,
           "rowSpan": 5
         },

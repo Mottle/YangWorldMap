@@ -12,7 +12,7 @@
     "contentSizing": "fixed",
     "contentSize": [
       54,
-      16
+      24
     ],
     "minSize": [
       8,
@@ -30,16 +30,17 @@
     "children": [
       {
         "id": "message",
-        "type": "fallacy:label",
+        "type": "fallacy:text_block",
         "layout": {
           "column": 1,
           "row": 1,
           "columnSpan": 52,
-          "rowSpan": 4
+          "rowSpan": 13
         },
-        "props": {
+        "bindings": {
           "text": {
-            "translate": "yangworldmap.ui.delete_confirm"
+            "source": "message",
+            "mode": "read"
           }
         }
       },
@@ -48,7 +49,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 1,
-          "row": 8,
+          "row": 17,
           "columnSpan": 20,
           "rowSpan": 5
         },
@@ -66,7 +67,7 @@
         "type": "fallacy:button",
         "layout": {
           "column": 23,
-          "row": 8,
+          "row": 17,
           "columnSpan": 20,
           "rowSpan": 5
         },

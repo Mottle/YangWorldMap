@@ -569,6 +569,12 @@
                     "translate": "yangworldmap.ui.more"
                   }
                 },
+                "bindings": {
+                  "items": {
+                    "source": "menuItems",
+                    "mode": "read"
+                  }
+                },
                 "events": {
                   "select": "menu"
                 }
