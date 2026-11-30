@@ -114,6 +114,17 @@ public final class CpuBudget {
             if (it.hasNext()) { int[] value = it.next().getValue(); it.remove(); subtract((long)value.length * Integer.BYTES); }
         }
         public int size() { synchronized (CpuBudget.class) { return values.size(); } }
+        public void remove(K key) {
+            synchronized (CpuBudget.class) {
+                int[] previous = values.remove(key);
+                if (previous != null) subtract((long) previous.length * Integer.BYTES);
+            }
+        }
+        public void trimTo(int maxEntries) {
+            synchronized (CpuBudget.class) {
+                while (values.size() > Math.max(0, maxEntries)) evictOne();
+            }
+        }
         public void clear() { synchronized (CpuBudget.class) { values.clear(); release(this); } }
         @Override public void close() { synchronized (CpuBudget.class) { closed = true; clear(); } }
     }
