@@ -25,4 +25,26 @@ public final class UiLabels {
         String key="biome."+(colon<0?"minecraft."+id:id.substring(0,colon)+"."+id.substring(colon+1));
         return Component.translatableWithFallback(key,id).getString();
     }
+    public static String direction(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String norm = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!java.util.Set.of("n", "ne", "e", "se", "s", "sw", "w", "nw", "north", "south", "east", "west").contains(norm)) return raw;
+        return Component.translatableWithFallback("yangworldmap.ui.dir." + norm, raw).getString();
+    }
+    public static String choice(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String norm = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (norm) {
+            case "auto", "surface", "cave" -> Component.translatableWithFallback("yangworldmap.ui." + norm, raw).getString();
+            case "corner" -> Component.translatableWithFallback("yangworldmap.ui.hud_preset_corner", raw).getString();
+            case "large" -> Component.translatableWithFallback("yangworldmap.ui.hud_preset_large", raw).getString();
+            case "none" -> Component.translatableWithFallback("yangworldmap.ui.hud_preset_none", raw).getString();
+            case "top_left", "top_right", "bottom_left", "bottom_right" -> Component.translatableWithFallback("yangworldmap.ui." + norm, raw).getString();
+            case "detail" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_detail", raw).getString();
+            case "area" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_area", raw).getString();
+            case "square", "circle", "custom", "show", "fade", "hide", "texture", "vanilla", "map", "force", "limit", "default", "relative", "absolute", "off" ->
+                    Component.translatableWithFallback("yangworldmap.ui.choice." + norm, raw).getString();
+            default -> raw;
+        };
+    }
 }

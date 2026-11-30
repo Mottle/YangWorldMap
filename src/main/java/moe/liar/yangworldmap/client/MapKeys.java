@@ -52,5 +52,15 @@ public final class MapKeys {
         return key != null && key.matches(event);
     }
     public static KeyMapping get(String action) { return KEYS.get(action); }
+    /** Checks physical key state so held actions (e.g. show names) also work while a GUI screen is open. */
+    public static boolean isHeld(String action) {
+        KeyMapping key = KEYS.get(action);
+        if (key == null || key.isUnbound()) return false;
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc != null && mc.getWindow() != null && key.getKey().getType() == InputConstants.Type.KEYSYM) {
+            return InputConstants.isKeyDown(mc.getWindow(), key.getKey().getValue());
+        }
+        return key.isDown();
+    }
     private MapKeys() {}
 }
