@@ -20,8 +20,8 @@ public final class MapViewState {
     public boolean contextMenuOpen() { return contextMenuSession != null; }
     boolean ownsContextMenu(Object session) { return session != null && contextMenuSession == session; }
     void openContextMenu(Object session, Runnable close) { Runnable previous=contextMenuClose; contextMenuSession=session; contextMenuClose=close; if(previous!=null) previous.run(); }
-    void contextMenuClosed(Object session) { if (ownsContextMenu(session)) { contextMenuSession=null; contextMenuClose=null; } }
-    public void closeContextMenu() { Runnable close=contextMenuClose; contextMenuSession=null; contextMenuClose=null; if(close!=null) close.run(); }
+    void contextMenuClosed(Object session) { if (ownsContextMenu(session)) { contextMenuSession=null; contextMenuClose=null; menuChunkX=menuChunkZ=menuBlockX=menuBlockZ=null; } }
+    public void closeContextMenu() { Runnable close=contextMenuClose; contextMenuSession=null; contextMenuClose=null; menuChunkX=menuChunkZ=menuBlockX=menuBlockZ=null; if(close!=null) close.run(); }
     public boolean showWaypoints = true, showRadar = true, showPublic = true, showTeam = true, showClaims = true, showRoutes = true, showTrack = true;
     public final java.util.Map<String,Boolean> groupVisibility = new java.util.HashMap<>();
     public int orientation;
@@ -52,11 +52,43 @@ public final class MapViewState {
     public String hover = "", status = "";
     public String hoveredWaypointId;
     public Waypoint selectedWaypoint;
+    public Integer selectionMinChunkX, selectionMinChunkZ, selectionMaxChunkX, selectionMaxChunkZ;
+    public String selectionDimension;
+    public Integer menuChunkX, menuChunkZ, menuBlockX, menuBlockZ;
+    public final List<Waypoint> measurement = new ArrayList<>();
+    public int[] pendingExportBounds;
     /** The mounted map may synchronize canvas picks with its waypoint list. */
     public java.util.function.BiConsumer<Waypoint, dev.fallacy.lib.ui.runtime.UiView> canvasSelection;
     public void selectOnCanvas(Waypoint point, dev.fallacy.lib.ui.runtime.UiView view) {
         selectedWaypoint=point;
         if(canvasSelection!=null) canvasSelection.accept(point,view);
+    }
+    public boolean hasChunkSelection(String dim) {
+        return selectionMinChunkX != null && selectionMinChunkZ != null
+                && selectionMaxChunkX != null && selectionMaxChunkZ != null
+                && java.util.Objects.equals(selectionDimension, dim);
+    }
+    public void setChunkSelection(String dim, int cx0, int cz0, int cx1, int cz1) {
+        selectionDimension = dim;
+        selectionMinChunkX = Math.min(cx0, cx1);
+        selectionMinChunkZ = Math.min(cz0, cz1);
+        selectionMaxChunkX = Math.max(cx0, cx1);
+        selectionMaxChunkZ = Math.max(cz0, cz1);
+    }
+    public void clearChunkSelection() {
+        selectionDimension = null;
+        selectionMinChunkX = selectionMinChunkZ = selectionMaxChunkX = selectionMaxChunkZ = null;
+    }
+    public int selectedChunkCount() {
+        if (selectionMinChunkX == null || selectionMaxChunkX == null || selectionMinChunkZ == null || selectionMaxChunkZ == null) return 0;
+        return (selectionMaxChunkX - selectionMinChunkX + 1) * (selectionMaxChunkZ - selectionMinChunkZ + 1);
+    }
+    public int[] selectedBlockBounds() {
+        if (selectionMinChunkX == null || selectionMaxChunkX == null || selectionMinChunkZ == null || selectionMaxChunkZ == null) return null;
+        return new int[]{selectionMinChunkX * 16, selectionMinChunkZ * 16, selectionMaxChunkX * 16 + 15, selectionMaxChunkZ * 16 + 15};
+    }
+    public boolean containsSelectedChunk(String dim, int cx, int cz) {
+        return hasChunkSelection(dim) && cx >= selectionMinChunkX && cx <= selectionMaxChunkX && cz >= selectionMinChunkZ && cz <= selectionMaxChunkZ;
     }
     public final List<Route> routes = new ArrayList<>();
 
@@ -105,6 +137,7 @@ public final class MapViewState {
     public void setDimension(String value) {
         if (java.util.Objects.equals(dimension,value)) return;
         closeContextMenu();
+        clearChunkSelection();
         String previous=dimension;
         MapClient client=client(); if(previous==null && client!=null) previous=client.dimension();
         if (previous != null) dimensions.put(previous,new Saved(centerX,centerZ,zoom,mode,layer,following));
@@ -180,6 +213,8 @@ public final class MapViewState {
         following = true; isometric = false; orientation = 0; zoomAt = 0; showHelp = false;
         dimensions.clear(); remoteModes.clear();
         selectedWaypoint = null; hoveredWaypointId = null;
+        clearChunkSelection(); menuChunkX = menuChunkZ = menuBlockX = menuBlockZ = null;
+        measurement.clear(); pendingExportBounds = null;
         cursorX = null; cursorY = null; cursorZ = null; cursorDimension = null; cursorStatus = "outside";
         hover = ""; status = ""; canvasBounds = null; canvasMouseX = Double.NaN; canvasMouseY = Double.NaN;
     }

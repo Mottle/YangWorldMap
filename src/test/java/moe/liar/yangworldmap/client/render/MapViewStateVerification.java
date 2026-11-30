@@ -127,6 +127,28 @@ public final class MapViewStateVerification {
                 && v.following && !v.isometric && !v.showHelp && v.selectedWaypoint==null
                 && v.hoveredWaypointId==null && v.cursorX==null && v.canvasBounds==null,
                 "reset clears transient map view state");
+        v.dimension="minecraft:overworld";
+        v.setChunkSelection("minecraft:overworld", 4, -2, 2, -3);
+        check(v.hasChunkSelection("minecraft:overworld")
+                && v.selectedChunkCount() == 6
+                && v.containsSelectedChunk("minecraft:overworld", 3, -2)
+                && !v.containsSelectedChunk("minecraft:overworld", 1, -2),
+                "chunk selection normalizes corners and tracks containment");
+        int[] blockBounds = v.selectedBlockBounds();
+        check(blockBounds != null && blockBounds[0] == 32 && blockBounds[1] == -48 && blockBounds[2] == 79 && blockBounds[3] == -17,
+                "selectedBlockBounds converts chunk bounds to inclusive block bounds");
+        v.openContextMenu(new Object(), () -> {});
+        v.menuChunkX = 2; v.menuChunkZ = -3; v.menuBlockX = 35; v.menuBlockZ = -40;
+        v.closeContextMenu();
+        check(v.menuChunkX == null && v.menuChunkZ == null && v.menuBlockX == null && v.menuBlockZ == null,
+                "closing context menu clears menu chunk/block locks");
+        v.measurement.add(new moe.liar.yangworldmap.core.Waypoint());
+        v.setDimension("minecraft:the_nether");
+        check(!v.hasChunkSelection("minecraft:overworld") && v.selectedChunkCount() == 0,
+                "switching dimensions clears chunk selection");
+        v.reset();
+        check(v.measurement.isEmpty() && v.pendingExportBounds == null,
+                "reset clears measurement and pending export state");
         System.out.println("Map view regression checks passed.");
     }
 }

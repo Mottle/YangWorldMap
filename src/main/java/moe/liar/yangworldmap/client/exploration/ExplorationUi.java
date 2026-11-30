@@ -42,6 +42,10 @@ public final class ExplorationUi {
     }
     public static void open(MapViewState state) { openPage(state, "measure"); }
     public static void openPortals(MapViewState state) { openPage(state, "portal"); }
+    public static void openExport(MapViewState state, int minX, int minZ, int maxX, int maxZ) {
+        Objects.requireNonNull(state).pendingExportBounds = new int[]{minX, minZ, maxX, maxZ};
+        openPage(state, "export");
+    }
     private static void openPage(MapViewState state, String page) {
         var context=bindings(Objects.requireNonNull(state),true,page);
         ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
@@ -58,7 +62,16 @@ public final class ExplorationUi {
             List<Path> snapshots = List.of();
             int snapshotIndex;
             boolean confirmTrackClear;
-            final List<Waypoint> measurement = new ArrayList<>();
+            final List<Waypoint> measurement = view.measurement;
+            {
+                if (view.pendingExportBounds != null && view.pendingExportBounds.length == 4) {
+                    minX = Integer.toString(view.pendingExportBounds[0]);
+                    minZ = Integer.toString(view.pendingExportBounds[1]);
+                    maxX = Integer.toString(view.pendingExportBounds[2]);
+                    maxZ = Integer.toString(view.pendingExportBounds[3]);
+                    view.pendingExportBounds = null;
+                }
+            }
             CompletableFuture<Path> export;
             MapClient client() { return live ? MapClient.get() : null; }
             List<Waypoint> points() { MapClient c = client(); return c == null || !c.active() ? List.of() : c.waypoints().stream().filter(p -> p.deletedAt == 0).toList(); }

@@ -101,7 +101,7 @@ public final class MapUi {
         long[] messageExpiresAt={0};
         java.util.function.Consumer<String> setMessage = text -> { message[0] = java.util.Objects.toString(text, ""); messageExpiresAt[0] = message[0].isEmpty() ? 0 : System.nanoTime() + 4_000_000_000L; };
         Object[] selectionView={null};
-        if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; STATE.sidebarOpen=sidebarOpen; }
+        if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; if(STATE.showHelp) sidebarOpen=false; STATE.sidebarOpen=sidebarOpen; }
         BindingContext manager=WaypointManagerUi.bindings(live, MapUi::openDocument,
                 () -> { var screen=net.minecraft.client.Minecraft.getInstance().screen; if(screen!=null) screen.onClose(); },
                 MapUi::editWaypoint, () -> ExplorationUi.openPortals(STATE), () -> {
@@ -148,8 +148,10 @@ public final class MapUi {
                     String focused=e.view().focusedNodeId();
                     boolean textFocus="search".equals(focused) || "manager_path".equals(focused);
                     if(e.original().isEscape()) {
+                        String activeDim = STATE.dimension != null ? STATE.dimension : MapClient.get() == null ? null : MapClient.get().dimension();
                         if(textFocus) e.view().requestFocus("canvas");
                         else if(STATE.showHelp) dismissHelp();
+                        else if(STATE.hasChunkSelection(activeDim)) STATE.clearChunkSelection();
                         else if(sidebarOpen) { sidebarOpen=false; STATE.sidebarOpen=false; }
                         else return;
                         e.preventDefault();
@@ -158,7 +160,7 @@ public final class MapUi {
                         if(screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host && host.activeWindow()!=null) host.closeWindow(host.activeWindow());
                         e.preventDefault();
                     } else if(!textFocus && !e.view().popups().blocksInput() && moe.liar.yangworldmap.client.MapKeys.matches("manager",e.original())) {
-                        sidebarOpen=!sidebarOpen; STATE.sidebarOpen=sidebarOpen; STATE.hoveredWaypointId=null;
+                        setSidebarOpen(!sidebarOpen);
                         e.preventDefault();
                     } else if(!textFocus && !"canvas".equals(focused) && !e.view().popups().blocksInput()
                             && MapWidgets.handleCanvasKey(e.view(), e.original(), STATE)) {
@@ -187,7 +189,7 @@ public final class MapUi {
                     search[0]=java.util.Objects.toString(v,"");manager.write("query",search[0]);
                     // Typing a place name reveals the results; coordinates (and partial coordinates) wait for commit.
                     boolean coordInput = search[0].trim().matches("[-+]?\\d+([.,\\s]+[-+]?\\d*)*");
-                    if(live && !search[0].isBlank() && !coordInput && Coordinates.parse(search[0]).isEmpty()) { sidebarOpen=true; STATE.sidebarOpen=true; }
+                    if(live && !search[0].isBlank() && !coordInput && Coordinates.parse(search[0]).isEmpty()) { setSidebarOpen(true); }
                 }))
                 .value("sidebar",Boolean.class,() -> live ? sidebarOpen : previewSidebar[0])
                 .value("modeSwitchEnabled",Boolean.class,()->!view.isometric)
@@ -218,6 +220,7 @@ public final class MapUi {
                         + java.util.stream.Stream.of("map","create","follow","help","rotate_left","rotate_right","layer_up","layer_down","zoom_in","zoom_out","pan_left","pan_right","pan_up","pan_down","names")
                                 .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n"))
                         + "\n" + Component.translatable("yangworldmap.ui.help_jump_ctrl",moe.liar.yangworldmap.client.MapKeys.get("jump").getTranslatedKeyMessage()).getString()
+                        + "\n" + text("help_chunk_select").getString()
                         + "\n\n[" + text("help_hud_keys").getString() + "]\n"
                         + java.util.stream.Stream.of("manager","enlarge","range_up","range_down","hide","mode","preset","instant","layout")
                                 .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n")))
@@ -236,11 +239,11 @@ public final class MapUi {
                     var position=Coordinates.parse(search[0]);
                     if(position.isPresent()) { var p=position.get(); if(p.dimension()!=null) STATE.setDimension(p.dimension()); STATE.center(p.x(),p.z()); setMessage.accept(""); if(a.view() instanceof dev.fallacy.lib.ui.runtime.UiView v) v.requestFocus("canvas"); return; }
                     if(search[0].trim().matches("[-+]?\\d+([.,\\s]+[-+]?\\d*)*") && results.items().isEmpty()) { setMessage.accept(text("invalid_coordinates").getString()); return; }
-                    sidebarOpen=true; STATE.sidebarOpen=true;
+                    setSidebarOpen(true);
                     results.items().stream().findFirst().ifPresent(p -> select.accept(p,a.view()));
                     TableView082.scrollToStart(a.view(),"results");
                 })
-                .action("sidebar",a -> { if(live) { sidebarOpen=!sidebarOpen; STATE.sidebarOpen=sidebarOpen; STATE.hoveredWaypointId=null; } else previewSidebar[0]=!previewSidebar[0]; })
+                .action("sidebar",a -> { if(live) { setSidebarOpen(!sidebarOpen); } else previewSidebar[0]=!previewSidebar[0]; })
                 .action("closeMap",a -> {if(live)closeMap();})
                 .action("follow", a -> { if (live) { STATE.followPlayer(); setMessage.accept(""); } })
                 .action("rotateLeft",a -> { if(live && STATE.isometric) STATE.rotate(-1); })
@@ -275,7 +278,7 @@ public final class MapUi {
         MapClient c=MapClient.get();
         return net.minecraft.client.Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.ChatScreen && "fade".equals(c.settings().text("minimap.chatVisibility",c.instanceId(),c.dimension())) ? 0.35 : 1.0;
     }
-    private static String convertedCoordinates(MapClient c, Coordinates.Position p) {
+    public static String convertedCoordinates(MapClient c, Coordinates.Position p) {
         String target="minecraft:the_nether".equals(p.dimension()) ? "minecraft:overworld" : "minecraft:overworld".equals(p.dimension()) ? "minecraft:the_nether" : null;
         if(target==null) return "";
         String key=java.util.Objects.toString(c.instanceId(),"")+"/"+target;
@@ -354,7 +357,16 @@ public final class MapUi {
             default -> { }
         }
     }
-    public static void toggleHelp() { if(STATE.showHelp) dismissHelp(); else STATE.showHelp=true; }
+    private static void setSidebarOpen(boolean open) {
+        sidebarOpen = open;
+        STATE.sidebarOpen = open;
+        STATE.hoveredWaypointId = null;
+        if (open && STATE.showHelp) dismissHelp();
+    }
+    public static void toggleHelp() {
+        if(STATE.showHelp) dismissHelp();
+        else { setSidebarOpen(false); STATE.showHelp=true; }
+    }
     private static void dismissHelp() {
         STATE.showHelp=false;
         try {
@@ -383,7 +395,7 @@ public final class MapUi {
     }
     public static void openMap() {
         MapClient c = MapClient.get();
-        if(c!=null && !firstHelpSeen(c)) STATE.showHelp=true;
+        if(c!=null && !firstHelpSeen(c)) { setSidebarOpen(false); STATE.showHelp=true; }
         UiDocument doc=dev.fallacy.lib.ui.document.UiDocuments.resolve(MAP);
         var bindings=mapBindings(true);
         var screen=ClientUi.open(MenuOptions082.prepare(configureMapDocument(doc,c),bindings),bindings);
@@ -424,7 +436,7 @@ public final class MapUi {
         WaypointEditor.open(point, p -> MapClient.get().saveWaypoint(p), () -> MapClient.get().currentPosition());
     }
     public static void openWaypoints() {
-        sidebarOpen=true; STATE.sidebarOpen=true;
+        setSidebarOpen(true);
         WaypointManagerUi.purgeExpired();
         var current=net.minecraft.client.Minecraft.getInstance().screen;
         if (!(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host) || host.window(MAP)==null) openMap();

@@ -70,6 +70,14 @@ public final class MapWidgets {
     private static double cx(PixelRect b) { return b.x() + b.width() / 2.0; }
     private static double cy(PixelRect b) { return b.y() + b.height() / 2.0; }
     private static int ir(double n) { return (int)Math.round(n); }
+    /** Scale bar width for a round 1/2/5 length that spans roughly 40-100 px. */
+    private static int scaleBarWidth(double zoom) {
+        if(!(zoom>0)) return 0;
+        double target=80/zoom, pow=Math.pow(10,Math.floor(Math.log10(target)));
+        double blocks=pow;
+        for(double m:new double[]{1,2,5,10}) if(m*pow<=target) blocks=m*pow;
+        return Math.max(1,(int)Math.round(blocks*zoom));
+    }
     /** Scale bar with a round 1/2/5 length that spans roughly 40-100 px. */
     private static void scaleBar(UiRenderContext r,int x,int y,double zoom) {
         if(!(zoom>0)) return; double target=80/zoom, pow=Math.pow(10,Math.floor(Math.log10(target))); double blocks=pow;
@@ -83,6 +91,56 @@ public final class MapWidgets {
     private static int floor(double n) { return (int)Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, Math.floor(n))); }
     private static int color(int c) { return (c & 0xff000000) == 0 ? c | 0xff000000 : c; }
     private static int withAlpha(int c, int alpha) { return (Math.max(0, Math.min(255, alpha)) << 24) | (c & 0xffffff); }
+    private static boolean shiftDown() {
+        var mc = Minecraft.getInstance();
+        if (mc == null || mc.getWindow() == null) return false;
+        long win = mc.getWindow().handle();
+        return org.lwjgl.glfw.GLFW.glfwGetKey(win, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT) == org.lwjgl.glfw.GLFW.GLFW_PRESS
+                || org.lwjgl.glfw.GLFW.glfwGetKey(win, org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SHIFT) == org.lwjgl.glfw.GLFW.GLFW_PRESS;
+    }
+    private static void fillRectOutline(UiRenderContext r, PixelRect clip, int x0, int y0, int x1, int y1, int fillColor, int outlineColor) {
+        int left = Math.max(clip.x(), x0), top = Math.max(clip.y(), y0);
+        int right = Math.min(clip.right(), x1), bottom = Math.min(clip.bottom(), y1);
+        if (right <= left || bottom <= top) return;
+        if (fillColor != 0) r.fill(left, top, right - left, bottom - top, fillColor);
+        if (outlineColor != 0 && (right - left) >= 2 && (bottom - top) >= 2) {
+            if (y0 >= clip.y() && y0 < clip.bottom()) r.fill(left, y0, right - left, 1, outlineColor);
+            if (y1 - 1 >= clip.y() && y1 - 1 < clip.bottom()) r.fill(left, y1 - 1, right - left, 1, outlineColor);
+            if (x0 >= clip.x() && x0 < clip.right()) r.fill(x0, top, 1, bottom - top, outlineColor);
+            if (x1 - 1 >= clip.x() && x1 - 1 < clip.right()) r.fill(x1 - 1, top, 1, bottom - top, outlineColor);
+        }
+    }
+    private static void drawProjectedBox(UiRenderContext r, PixelRect b, MapViewState s, double minX, double minZ, double maxX, double maxZ, double y, int color) {
+        double[] c00 = project(b, s, minX, minZ, y), c10 = project(b, s, maxX, minZ, y);
+        double[] c11 = project(b, s, maxX, maxZ, y), c01 = project(b, s, minX, maxZ, y);
+        line(r, c00[0], c00[1], c10[0], c10[1], color);
+        line(r, c10[0], c10[1], c11[0], c11[1], color);
+        line(r, c11[0], c11[1], c01[0], c01[1], color);
+        line(r, c01[0], c01[1], c00[0], c00[1], color);
+    }
+    private static MapClient.Claim claimAt(MapClient m, String d, int bx, int bz) {
+        for (var claim : m.claims()) {
+            if (Objects.equals(claim.dimension(), d) && bx >= claim.minX() && bx <= claim.maxX() && bz >= claim.minZ() && bz <= claim.maxZ()) {
+                return claim;
+            }
+        }
+        return null;
+    }
+    private static double scaleForDimension(MapClient m, String d) {
+        if (m != null && m.terrain() != null && d != null) {
+            try {
+                var meta = m.terrain().dimensionMetadata(d);
+                if (meta != null && Double.isFinite(meta.coordinateScale()) && meta.coordinateScale() > 0) return meta.coordinateScale();
+            } catch (java.io.IOException ignored) { }
+        }
+        return "minecraft:the_nether".equals(d) ? 8.0 : 1.0;
+    }
+    private static String convertedCoords(MapClient m, String d, double x, double z) {
+        String target = "minecraft:the_nether".equals(d) ? "minecraft:overworld" : "minecraft:overworld".equals(d) ? "minecraft:the_nether" : null;
+        if (target == null) return "";
+        double factor = scaleForDimension(m, d) / scaleForDimension(m, target);
+        return String.format(java.util.Locale.ROOT, "%d, %d", floor(x * factor), floor(z * factor));
+    }
     /**
      * Waypoints to draw or hit-test in dimension {@code d}, navigation target first. The target is always shown;
      * other points must pass the view toggles, their own flags and group visibility.
@@ -256,6 +314,26 @@ public final class MapWidgets {
     private static void overlays(WidgetContext c, MapClient m, MapViewState s, String d) {
         PixelRect b=c.bounds(); UiRenderContext r=c.render(); List<PixelRect> labels=new ArrayList<>();
         if (!s.isometric) {
+            if(bool(m,"layers.slimeChunks",d) && 16 * s.zoom >= 4) {
+                Long seed = m.slimeSeed(d);
+                if (seed != null) {
+                    int minCx = Math.floorDiv(floor(s.centerX - b.width() / 2.0 / s.zoom), 16);
+                    int maxCx = Math.floorDiv(floor(s.centerX + b.width() / 2.0 / s.zoom), 16);
+                    int minCz = Math.floorDiv(floor(s.centerZ - b.height() / 2.0 / s.zoom), 16);
+                    int maxCz = Math.floorDiv(floor(s.centerZ + b.height() / 2.0 / s.zoom), 16);
+                    if ((long)(maxCx - minCx + 1) * (long)(maxCz - minCz + 1) <= 4096) {
+                        for (int cx = minCx; cx <= maxCx; cx++) for (int cz = minCz; cz <= maxCz; cz++) {
+                            if (MapClient.isSlimeChunk(seed, cx, cz)) {
+                                int x0 = ir(cx(b) + (cx * 16 - s.centerX) * s.zoom);
+                                int y0 = ir(cy(b) + (cz * 16 - s.centerZ) * s.zoom);
+                                int x1 = ir(cx(b) + ((cx + 1) * 16 - s.centerX) * s.zoom);
+                                int y1 = ir(cy(b) + ((cz + 1) * 16 - s.centerZ) * s.zoom);
+                                fillRectOutline(r, b, x0, y0, x1, y1, 0x3839d353, 0);
+                            }
+                        }
+                    }
+                }
+            }
             if(s.chunkGrid || bool(m,"worldmap.chunkGrid",d)) grid(r,b,s,16,0x66555555);
             if(s.regionGrid || bool(m,"worldmap.regionGrid",d)) grid(r,b,s,512,0x99ffffff);
             if(Objects.equals(d,m.dimension()) && Minecraft.getInstance().level!=null) {
@@ -279,9 +357,82 @@ public final class MapWidgets {
                 }
             }
             if(s.showClaims) for(var claim:m.claims()) if(Objects.equals(claim.dimension(),d)) {
-                double[] a=point(b,s,claim.minX(),claim.minZ(),null),p=point(b,s,claim.maxX(),claim.maxZ(),null);
-                line(r,a[0],a[1],p[0],a[1],claim.color()); line(r,p[0],a[1],p[0],p[1],claim.color());
-                line(r,p[0],p[1],a[0],p[1],claim.color()); line(r,a[0],p[1],a[0],a[1],claim.color());
+                int x0 = ir(cx(b) + (claim.minX() - s.centerX) * s.zoom), y0 = ir(cy(b) + (claim.minZ() - s.centerZ) * s.zoom);
+                int x1 = ir(cx(b) + (claim.maxX() + 1 - s.centerX) * s.zoom), y1 = ir(cy(b) + (claim.maxZ() + 1 - s.centerZ) * s.zoom);
+                fillRectOutline(r, b, x0, y0, x1, y1, withAlpha(claim.color(), 48), withAlpha(claim.color(), 210));
+                if (x1 - x0 >= 48 && y1 - y0 >= 16 && claim.label() != null && !claim.label().isBlank()) {
+                    drawMapLabel(r, b, Math.max(b.x() + 4, x0 + 2), Math.max(b.y() + 6, y0 + 8), claim.label(), withAlpha(claim.color(), 255));
+                }
+            }
+        } else {
+            if(s.showClaims) for(var claim:m.claims()) if(Objects.equals(claim.dimension(),d)) {
+                drawProjectedBox(r, b, s, claim.minX(), claim.minZ(), claim.maxX() + 1, claim.maxZ() + 1, 64, withAlpha(claim.color(), 220));
+            }
+        }
+        if(!s.measurement.isEmpty()) {
+            double totalH = 0; double[] lastScreen = null;
+            Waypoint prev = null;
+            for(Waypoint w : s.measurement) {
+                if(!Objects.equals(w.dimension, d)) { prev = null; continue; }
+                if(prev != null) {
+                    totalH += Math.hypot(w.x - prev.x, w.z - prev.z);
+                    double[] aa = point(b, s, prev.x, prev.z, prev.y), pp = point(b, s, w.x, w.z, w.y);
+                    line(r, aa[0], aa[1], pp[0], pp[1], 0xff4ee2ec);
+                }
+                double[] pt = point(b, s, w.x, w.z, w.y);
+                if(b.contains(pt[0], pt[1])) dot(r, pt[0], pt[1], 5, 0xff4ee2ec);
+                lastScreen = pt;
+                prev = w;
+            }
+            if(lastScreen != null && s.measurement.size() >= 2 && b.contains(lastScreen[0], lastScreen[1])) {
+                drawMapLabel(r, b, lastScreen[0], lastScreen[1], String.format(java.util.Locale.ROOT, "%.1f m", totalH), 0xff4ee2ec);
+            }
+        }
+        if(s.hasChunkSelection(d)) {
+            int minX = s.selectionMinChunkX * 16, minZ = s.selectionMinChunkZ * 16;
+            int maxX = (s.selectionMaxChunkX + 1) * 16, maxZ = (s.selectionMaxChunkZ + 1) * 16;
+            if(!s.isometric) {
+                int x0 = ir(cx(b) + (minX - s.centerX) * s.zoom), y0 = ir(cy(b) + (minZ - s.centerZ) * s.zoom);
+                int x1 = ir(cx(b) + (maxX - s.centerX) * s.zoom), y1 = ir(cy(b) + (maxZ - s.centerZ) * s.zoom);
+                fillRectOutline(r, b, x0, y0, x1, y1, 0x3858a6ff, 0xd858a6ff);
+                int wChunks = s.selectionMaxChunkX - s.selectionMinChunkX + 1;
+                int hChunks = s.selectionMaxChunkZ - s.selectionMinChunkZ + 1;
+                String tag = Component.translatable("yangworldmap.ui.chunks_selected", s.selectedChunkCount(), wChunks, hChunks).getString();
+                drawMapLabel(r, b, Math.max(b.x() + 4, x0 + 2), Math.max(b.y() + 8, y0 + 8), tag, 0xff9ecbff);
+            } else {
+                double hy = s.cursorY != null ? s.cursorY : 64.0;
+                drawProjectedBox(r, b, s, minX, minZ, maxX, maxZ, hy, 0xd858a6ff);
+            }
+        }
+        boolean lockedMenu = s.contextMenuOpen() && s.menuChunkX != null && s.menuChunkZ != null;
+        Integer hlCx = lockedMenu ? s.menuChunkX
+                : !s.contextMenuOpen() && b.contains(c.mouseX(), c.mouseY()) && s.cursorX != null && s.cursorZ != null && Objects.equals(s.cursorDimension, d)
+                        ? Math.floorDiv(floor(s.cursorX), 16) : null;
+        Integer hlCz = lockedMenu ? s.menuChunkZ
+                : hlCx != null ? Math.floorDiv(floor(s.cursorZ), 16) : null;
+        Integer hlBx = lockedMenu ? s.menuBlockX : hlCx != null ? floor(s.cursorX) : null;
+        Integer hlBz = lockedMenu ? s.menuBlockZ : hlCx != null ? floor(s.cursorZ) : null;
+        if(hlCx != null && hlCz != null) {
+            int cMinX = hlCx * 16, cMinZ = hlCz * 16;
+            int chunkFill = lockedMenu ? 0x38f2b33d : 0x22ffffff;
+            int chunkOutline = lockedMenu ? 0xe8f2b33d : 0xaaffffff;
+            if(!s.isometric) {
+                if(16 * s.zoom >= 3) {
+                    int x0 = ir(cx(b) + (cMinX - s.centerX) * s.zoom), y0 = ir(cy(b) + (cMinZ - s.centerZ) * s.zoom);
+                    int x1 = ir(cx(b) + (cMinX + 16 - s.centerX) * s.zoom), y1 = ir(cy(b) + (cMinZ + 16 - s.centerZ) * s.zoom);
+                    fillRectOutline(r, b, x0, y0, x1, y1, chunkFill, chunkOutline);
+                }
+                if(s.zoom >= 4.0 && hlBx != null && hlBz != null) {
+                    int bx0 = ir(cx(b) + (hlBx - s.centerX) * s.zoom), by0 = ir(cy(b) + (hlBz - s.centerZ) * s.zoom);
+                    int bx1 = ir(cx(b) + (hlBx + 1 - s.centerX) * s.zoom), by1 = ir(cy(b) + (hlBz + 1 - s.centerZ) * s.zoom);
+                    fillRectOutline(r, b, bx0, by0, bx1, by1, 0, lockedMenu ? 0xffffd45a : 0xbbffd45a);
+                }
+            } else {
+                double hy = s.cursorY != null ? s.cursorY : 64.0;
+                drawProjectedBox(r, b, s, cMinX, cMinZ, cMinX + 16, cMinZ + 16, hy, chunkOutline);
+                if(s.zoom >= 4.0 && hlBx != null && hlBz != null) {
+                    drawProjectedBox(r, b, s, hlBx, hlBz, hlBx + 1, hlBz + 1, hy, lockedMenu ? 0xffffd45a : 0xbbffd45a);
+                }
             }
         }
         Waypoint target=target(m,d);
@@ -340,7 +491,7 @@ public final class MapWidgets {
         return best;
     }
     private static final class Canvas implements WidgetType {
-        private record Press(double x, double y, double lastX, double lastY, boolean doubleClick, boolean dragged) {}
+        private record Press(double x, double y, double lastX, double lastY, boolean doubleClick, boolean dragged, boolean selecting, int startChunkX, int startChunkZ) {}
         public String id(){return "yangworldmap:map_canvas";} public LayoutKind layoutKind(){return LayoutKind.LEAF;} public boolean focusable(){return true;}
         private static void clearCursor(MapViewState s,String dimension,String status) {
             s.cursorX=null; s.cursorY=null; s.cursorZ=null; s.cursorDimension=dimension; s.cursorStatus=status;
@@ -357,7 +508,11 @@ public final class MapWidgets {
         }
         private record MenuContext(MapClient client, TerrainEngine terrain, Object level, int generation,
                                    String instance, String dimension, int layer, String mode, boolean isometric,
-                                   double x, Double y, double z, Waypoint waypoint, boolean personal) { }
+                                   double x, Double y, double z, Waypoint waypoint, boolean personal,
+                                   int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ,
+                                   String biome, String claimLabel, boolean multiSelection) {
+            int chunkCount() { return (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1); }
+        }
         private static int connectionGeneration() {
             var connection=Minecraft.getInstance().getConnection();
             return connection instanceof moe.liar.yangworldmap.client.identity.SpawnAccess access ? access.yangworldmap$generation() : -1;
@@ -378,8 +533,9 @@ public final class MapWidgets {
             return true;
         }
         public void unmounted(WidgetContext c) { if(state(c).ownsContextMenu(c.state("map.menuSession"))) state(c).closeContextMenu(); if(c.state("map.isoCache") instanceof IsometricCache cache) cache.close(); c.putState("map.isoCache",null); if(c.state("map.flatPins") instanceof FlatPins pins) pins.close(); c.putState("map.flatPins",null); clearCursor(state(c),null,"outside"); }
-        private static final int MENU_ROW=14, MENU_HEADER=14;
-        private static String[] menuActions(WidgetContext c) {
+        private static final int MENU_ROW=14, MENU_SEP=5;
+        private static int menuHeaderHeight(MenuContext target) { return target != null && target.waypoint() == null ? 24 : 14; }
+        private static String[] menuActions(WidgetContext c, MapViewState s) {
             MenuContext target=(MenuContext)c.state("map.menuContext");
             MapClient m=target==null?MapClient.get():target.client();
             boolean hasTarget=m!=null && target!=null && target(m, target.dimension())!=null;
@@ -396,46 +552,151 @@ public final class MapWidgets {
                     if(hasTarget) list.add("cancel_navigation");
                     list.add("share");
                 }
-            } else {
+            } else if(target!=null) {
                 list.add("create"); list.add("navigate");
+                if(m!=null && m.canTeleport(target.dimension(), target.x(), target.y(), target.z())) list.add("teleport");
                 if(hasTarget) list.add("cancel_navigation");
-                list.add("copy_coordinates"); list.add("share"); list.add("retry_region");
+                list.add("-");
+                list.add("copy_coordinates");
+                list.add("copy_chunk_coordinates");
+                if(!convertedCoords(m, target.dimension(), target.x(), target.z()).isEmpty()) list.add("copy_converted_coordinates");
+                list.add("share");
+                list.add("add_measure");
+                if(s != null && !s.measurement.isEmpty()) list.add("clear_measure");
+                if(!target.isometric() && m != null && bool(m, "export.enabled", target.dimension())) list.add("export_selection");
+                if(target.multiSelection()) list.add("clear_chunk_selection");
+                if(m != null && (m.canClaimChunks() || m.canForceloadChunks())) {
+                    list.add("-");
+                    if(m.canClaimChunks()) { list.add("claim_chunks"); list.add("unclaim_chunks"); }
+                    if(m.canForceloadChunks()) { list.add("forceload_chunks"); list.add("unforceload_chunks"); }
+                }
+                list.add("-");
+                list.add("refresh_chunk");
+                list.add(Boolean.TRUE.equals(c.state("map.confirmClearChunk"))?"confirm_clear_chunk":"clear_chunk");
+                list.add("retry_region");
                 list.add(Boolean.TRUE.equals(c.state("map.confirmRebuild"))?"confirm_rebuild_region":"rebuild_region");
             }
             return list.toArray(String[]::new);
         }
+        private static Component menuLabel(String action, MenuContext target) {
+            if ("refresh_chunk".equals(action) && target != null && target.chunkCount() > 1) {
+                return Component.translatable("yangworldmap.ui.refresh_chunks", target.chunkCount());
+            }
+            return Component.translatable("yangworldmap.ui." + action);
+        }
+        private static String menuHeaderPrimary(MenuContext target) {
+            if(target.waypoint()!=null) return target.waypoint().name;
+            boolean hideCoords=target.client()!=null && bool(target.client(),"privacy.hideCoordinates",target.dimension());
+            if(target.multiSelection()) {
+                int w = target.maxChunkX() - target.minChunkX() + 1;
+                int h = target.maxChunkZ() - target.minChunkZ() + 1;
+                return Component.translatable("yangworldmap.ui.chunks_selected", target.chunkCount(), w, h).getString();
+            }
+            if(hideCoords) return Component.translatable("yangworldmap.ui.map_location").getString();
+            return String.format(java.util.Locale.ROOT,"%d %s %d · C[%d, %d]",
+                    floor(target.x()),target.y()==null?"?":Integer.toString(floor(target.y())),floor(target.z()),
+                    target.minChunkX(),target.minChunkZ());
+        }
+        private static String menuHeaderSecondary(MenuContext target) {
+            if(target.waypoint()!=null) return "";
+            List<String> parts = new ArrayList<>();
+            if(target.biome()!=null && !target.biome().isBlank()) parts.add(target.biome());
+            if(target.claimLabel()!=null && !target.claimLabel().isBlank()) parts.add(target.claimLabel());
+            boolean hideCoords=target.client()!=null && bool(target.client(),"privacy.hideCoordinates",target.dimension());
+            if(parts.isEmpty() && !hideCoords) {
+                String conv = convertedCoords(target.client(), target.dimension(), target.x(), target.z());
+                if(!conv.isEmpty()) parts.add(conv);
+            }
+            if(parts.isEmpty()) parts.add(moe.liar.yangworldmap.client.ui.UiLabels.dimension(target.dimension()));
+            return String.join(" · ", parts);
+        }
+        private static int menuContentHeight(String[] actions) {
+            int height = 0;
+            for(String action : actions) height += "-".equals(action) ? MENU_SEP : MENU_ROW;
+            return height;
+        }
         private void openMenu(WidgetContext c,MapViewState s,double x,double y) {
-            int rows=menuActions(c).length;
             var point=c.screenPoint(x,y);
             Object session=new Object();
             c.putState("map.menuSession",session);
             s.openContextMenu(session, () -> c.view().popups().close());
             c.view().popups().open(new PixelRect(ir(point.x()),ir(point.y()),1,1),new dev.fallacy.lib.ui.runtime.PopupLayer.PopupContent() {
                 private double mouseX=Double.NaN,mouseY=Double.NaN;
-                public int measureWidth(net.minecraft.client.gui.Font font,int cellSize) { return 156; }
-                public int measureHeight(net.minecraft.client.gui.Font font,int cellSize) { return MENU_HEADER+rows*MENU_ROW+2; }
+                private int scrollY=0;
+                private PixelRect lastMenu=new PixelRect(0,0,0,0);
+                public int measureWidth(net.minecraft.client.gui.Font font,int cellSize) {
+                    MenuContext target=(MenuContext)c.state("map.menuContext");
+                    int width = 168;
+                    if(target!=null) {
+                        width = Math.max(width, font.width(menuHeaderPrimary(target)) + 16);
+                        String sub = menuHeaderSecondary(target);
+                        if(!sub.isEmpty()) width = Math.max(width, font.width(sub) + 16);
+                    }
+                    for(String action : menuActions(c, s)) {
+                        if("-".equals(action)) continue;
+                        width = Math.max(width, font.width(menuLabel(action, target)) + 20);
+                    }
+                    return Math.min(250, width);
+                }
+                public int measureHeight(net.minecraft.client.gui.Font font,int cellSize) {
+                    MenuContext target=(MenuContext)c.state("map.menuContext");
+                    return menuHeaderHeight(target) + 2 + menuContentHeight(menuActions(c, s));
+                }
                 public void render(UiRenderContext r,PixelRect menu) {
                     if(!validMenu(c,s,MapClient.get(),session)) return;
+                    lastMenu=menu;
                     r.fill(menu.x()+2,menu.y()+2,menu.width(),menu.height(),0x60000000); r.fill(menu,0xf01b1e23); r.outline(menu,1,0xff3c424c);
                     MenuContext target=(MenuContext)c.state("map.menuContext");
-                    boolean hideCoords=target.client()!=null && bool(target.client(),"privacy.hideCoordinates",target.dimension());
-                    String header=target.waypoint()!=null ? target.waypoint().name : hideCoords ? Component.translatable("yangworldmap.ui.map_location").getString()
-                            : String.format(java.util.Locale.ROOT,"%d %s %d",floor(target.x()),target.y()==null?"?":Integer.toString(floor(target.y())),floor(target.z()));
-                    r.text(r.ellipsize(header,menu.width()-10),menu.x()+5,menu.y()+4,0xff9aa3ae,false);
-                    r.fill(menu.x()+1,menu.y()+MENU_HEADER-1,menu.width()-2,1,0xff3c424c);
-                    String[] actions=menuActions(c);
-                    for(int i=0;i<actions.length;i++) {
-                        int y=menu.y()+MENU_HEADER+i*MENU_ROW; PixelRect row=new PixelRect(menu.x()+1,y,menu.width()-2,MENU_ROW);
-                        if(row.contains(mouseX,mouseY)) r.fill(row,0x40f2b33d);
-                        boolean danger=actions[i].equals("delete") || actions[i].equals("confirm_rebuild_region");
-                        r.text(Component.translatable("yangworldmap.ui."+actions[i]),menu.x()+6,y+3,danger?0xffff7070:0xffe9edf5,false);
+                    int headerH = menuHeaderHeight(target);
+                    r.text(r.ellipsize(menuHeaderPrimary(target),menu.width()-10),menu.x()+5,menu.y()+4,0xffd0d7e2,false);
+                    if(headerH > 16) {
+                        r.text(r.ellipsize(menuHeaderSecondary(target),menu.width()-10),menu.x()+5,menu.y()+14,0xff8e98a8,false);
+                    }
+                    r.fill(menu.x()+1,menu.y()+headerH-1,menu.width()-2,1,0xff3c424c);
+                    String[] actions=menuActions(c, s);
+                    int bodyTop=menu.y()+headerH;
+                    int bodyHeight=Math.max(0,menu.bottom()-bodyTop-2);
+                    int contentHeight=menuContentHeight(actions);
+                    int maxScroll=Math.max(0,contentHeight-bodyHeight);
+                    scrollY=Math.max(0,Math.min(maxScroll,scrollY));
+                    int textMaxWidth=Math.max(16,menu.width()-(maxScroll>0?18:12));
+                    r.pushClip(new PixelRect(menu.x()+1,bodyTop,Math.max(0,menu.width()-2),bodyHeight));
+                    int yPos=bodyTop-scrollY;
+                    boolean insideBody=mouseY>=bodyTop && mouseY<bodyTop+bodyHeight;
+                    for(String action : actions) {
+                        if("-".equals(action)) {
+                            r.fill(menu.x()+6,yPos+2,menu.width()-(maxScroll>0?16:12),1,0xff303640);
+                            yPos+=MENU_SEP;
+                            continue;
+                        }
+                        PixelRect row=new PixelRect(menu.x()+1,yPos,menu.width()-(maxScroll>0?6:2),MENU_ROW);
+                        if(insideBody && row.contains(mouseX,mouseY)) r.fill(row,0x40f2b33d);
+                        boolean danger=action.equals("delete") || action.equals("confirm_rebuild_region") || action.equals("confirm_clear_chunk");
+                        r.text(r.ellipsize(menuLabel(action,target).getString(),textMaxWidth),menu.x()+6,yPos+3,danger?0xffff7070:0xffe9edf5,false);
+                        yPos+=MENU_ROW;
+                    }
+                    r.popClip();
+                    if(maxScroll>0 && bodyHeight>8) {
+                        int thumbH=Math.max(10,(int)Math.round(bodyHeight*(bodyHeight/(double)contentHeight)));
+                        int thumbY=bodyTop+(int)Math.round((bodyHeight-thumbH)*(scrollY/(double)maxScroll));
+                        r.fill(menu.right()-4,bodyTop+1,2,Math.max(0,bodyHeight-2),0x22ffffff);
+                        r.fill(menu.right()-4,thumbY,2,thumbH,0x88ffffff);
                     }
                 }
                 public boolean mouseMoved(double x,double y,PixelRect bounds) { mouseX=x; mouseY=y; return true; }
+                public boolean mouseScrolled(double mx,double my,double sx,double sy,PixelRect bounds) {
+                    if(sy==0) return true;
+                    PixelRect menu=bounds!=null && bounds.height()>0?bounds:lastMenu;
+                    MenuContext target=(MenuContext)c.state("map.menuContext");
+                    int bodyHeight=Math.max(0,menu.height()-menuHeaderHeight(target)-2);
+                    int maxScroll=Math.max(0,menuContentHeight(menuActions(c,s))-bodyHeight);
+                    scrollY=Math.max(0,Math.min(maxScroll,scrollY-(int)Math.round(sy*MENU_ROW)));
+                    return true;
+                }
                 public boolean mousePressed(MouseButtonEvent e,PixelRect bounds) {
                     MapClient m=MapClient.get(); if(!validMenu(c,s,m,session)) return true;
                     if(e.button()==0) {
-                        if (!menuClick(c,m,s,bounds,e.x(),e.y()) && s.ownsContextMenu(session)) s.closeContextMenu();
+                        if (!menuClick(c,m,s,bounds,e.x(),e.y(),scrollY) && s.ownsContextMenu(session)) s.closeContextMenu();
                     } else if(e.button()==1 && !bounds.contains(e.x(),e.y())) {
                         s.closeContextMenu();
                         Canvas.this.mousePressed(c,e,false);
@@ -480,7 +741,7 @@ public final class MapWidgets {
             PixelRect b=c.bounds(); UiRenderContext r=c.render(); r.pushClip(b);
             long now=System.nanoTime(); Object last=c.state("map.cursorSample");
             if(!b.contains(c.mouseX(),c.mouseY())) clearCursor(s,d,"outside");
-            else if(!s.isometric || !Objects.equals(s.cursorDimension,d) || !(last instanceof Long time) || now-time>=250_000_000L) {
+            else if(!s.isometric || !Objects.equals(s.cursorDimension,d) || !(last instanceof Long time) || now-time>=50_000_000L) {
                 updateCursor(c,m,s,d,c.mouseX(),c.mouseY()); c.putState("map.cursorSample",now);
             }
             if(s.isometric) {
@@ -504,7 +765,19 @@ public final class MapWidgets {
             r.fill(nx-nw/2-2,ny-nh/2-1,nw+4,nh+2,0x90101318);
             r.text(northLabel,nx-nw/2,ny-nh/2,0xffffffff,true);
             int sidebarOffset=s.sidebarOpen?Math.max(156,Math.min(280,(int)Math.round(b.width()*.48)))+12:0;
-            scaleBar(r,b.x()+10+sidebarOffset,b.bottom()-50,s.isometric?s.zoom*Math.sqrt(5):s.zoom);
+            double barZoom=s.isometric?s.zoom*Math.sqrt(5):s.zoom;
+            int barW=scaleBarWidth(barZoom);
+            int barX=b.x()+10+sidebarOffset, barY=b.bottom()-50;
+            boolean layersOpen=!s.isometric && s.displayedLayer()>=0;
+            if(layersOpen && barX+Math.max(48,barW)>b.right()-144) {
+                if(b.height()>=170) {
+                    barX=Math.max(b.x()+10,b.right()-12-Math.max(48,barW));
+                    barY=b.bottom()-104;
+                } else {
+                    barW=0;
+                }
+            }
+            if(barW>0) scaleBar(r,barX,barY,barZoom);
             s.hover="";
             if(b.contains(c.mouseX(),c.mouseY())) {
                 Waypoint w=waypointAt(c,m,s,c.mouseX(),c.mouseY()); RadarContact contact=radarAt(c,m,s,c.mouseX(),c.mouseY());
@@ -512,7 +785,30 @@ public final class MapWidgets {
                 boolean hideCoordinates=bool(m,"privacy.hideCoordinates",d);
                 if(w!=null) s.hover=w.name+" · "+w.type+(player==null?"":" · "+Math.round(Math.hypot(w.x-player.x(),w.z-player.z()))+"m")+(hideCoordinates?"":" · "+(w.y==null?Component.translatable("yangworldmap.ui.height_unknown").getString():player==null || player.y()==null?String.format(java.util.Locale.ROOT,"Y %.0f",w.y):String.format(java.util.Locale.ROOT,"Y %.0f (Δ %+.0f)",w.y,w.y-player.y())));
                 else if(contact!=null) s.hover=(radarNames(m,d,contact.category())?contact.name()+" · ":"")+contact.type()+(player==null?"":" · "+Math.round(Math.hypot(contact.x()-player.x(),contact.z()-player.z()))+"m")+(hideCoordinates?"":" · "+(player==null || player.y()==null?String.format(java.util.Locale.ROOT,"Y %.0f",contact.y()):String.format(java.util.Locale.ROOT,"Y %.0f (Δ %+.0f)",contact.y(),contact.y()-player.y())));
-                else if(!hideCoordinates && s.cursorX!=null && s.cursorZ!=null) {MapColumn col=m.terrain().column(d,s.displayedLayer(),floor(s.cursorX),floor(s.cursorZ)); s.hover=String.format(java.util.Locale.ROOT,"%d, %s, %d",floor(s.cursorX),s.cursorY==null?"?":Integer.toString(floor(s.cursorY)),floor(s.cursorZ)); if(col!=null) s.hover+=" · "+Component.translatable("yangworldmap.ui.recorded_at",RECORDED_TIME.format(java.time.Instant.ofEpochMilli(col.recordedAt()))).getString();}
+                else if(s.cursorX!=null && s.cursorZ!=null) {
+                    int bx = floor(s.cursorX), bz = floor(s.cursorZ);
+                    int cx = Math.floorDiv(bx, 16), cz = Math.floorDiv(bz, 16);
+                    MapColumn col = m.terrain().column(d, s.displayedLayer(), bx, bz);
+                    if(!hideCoordinates) {
+                        s.hover = String.format(java.util.Locale.ROOT, "%d, %s, %d · C[%d, %d]", bx, s.cursorY == null ? "?" : Integer.toString(floor(s.cursorY)), bz, cx, cz);
+                    }
+                    if(col != null && col.biome() != null && !col.biome().isBlank()) {
+                        s.hover += (s.hover.isEmpty() ? "" : " · ") + moe.liar.yangworldmap.client.ui.UiLabels.biome(col.biome());
+                    }
+                    var claim = claimAt(m, d, bx, bz);
+                    if(claim != null && claim.label() != null && !claim.label().isBlank()) {
+                        s.hover += (s.hover.isEmpty() ? "" : " · ") + claim.label();
+                    }
+                    if(bool(m, "layers.slimeChunks", d)) {
+                        Long seed = m.slimeSeed(d);
+                        if(seed != null && MapClient.isSlimeChunk(seed, cx, cz)) {
+                            s.hover += (s.hover.isEmpty() ? "" : " · ") + Component.translatable("yangworldmap.ui.slime_chunk").getString();
+                        }
+                    }
+                    if(col != null) {
+                        s.hover += (s.hover.isEmpty() ? "" : " · ") + Component.translatable("yangworldmap.ui.recorded_at", RECORDED_TIME.format(java.time.Instant.ofEpochMilli(col.recordedAt()))).getString();
+                    }
+                }
             }
             if(b.contains(c.mouseX(),c.mouseY()) && s.cursorX!=null) {
                 s.hover+=(s.hover.isEmpty()?"":" · ")+Component.translatable("yangworldmap.ui.region_state."+s.cursorStatus).getString();
@@ -524,12 +820,26 @@ public final class MapWidgets {
             }
             r.popClip();
         }
-        private static boolean menuClick(WidgetContext c,MapClient m,MapViewState s,PixelRect menu,double x,double y) {
+        private static boolean menuClick(WidgetContext c,MapClient m,MapViewState s,PixelRect menu,double x,double y,int scrollY) {
                 if(menu.contains(x,y)) {
-                    int offset=(int)(y-menu.y())-MENU_HEADER; if(offset<0) return true; int item=offset/MENU_ROW; MenuContext target=(MenuContext)c.state("map.menuContext"); Waypoint selected=target.waypoint();
-                    String[] actions=menuActions(c); if(item<0 || item>=actions.length) return false;
+                    MenuContext target=(MenuContext)c.state("map.menuContext"); if(target==null) return false;
+                    int headerH=menuHeaderHeight(target);
+                    int bodyTop=menu.y()+headerH;
+                    if(y<bodyTop) return true;
+                    if(y>=menu.bottom()-2) return true;
+                    int offset=(int)(y-bodyTop)+Math.max(0,scrollY);
+                    String[] actions=menuActions(c,s);
+                    int item=-1, cur=0;
+                    for(int i=0;i<actions.length;i++) {
+                        int h="-".equals(actions[i])?MENU_SEP:MENU_ROW;
+                        if(offset>=cur && offset<cur+h) { item="-".equals(actions[i])?-1:i; break; }
+                        cur+=h;
+                    }
+                    if(item<0 || item>=actions.length) return true;
+                    Waypoint selected=target.waypoint();
                     String action=actions[item];
                     boolean personal=selected!=null && m.waypoints().contains(selected);
+                    int actLayer=target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer();
                     switch(action) {
                         case "edit" -> {if(personal)m.editWaypoint(selected);}
                         case "navigate" -> {
@@ -537,8 +847,14 @@ public final class MapWidgets {
                             else { Waypoint p=m.newWaypoint(target.x(),target.y(),target.z(),target.dimension(),"map"); p.name=Component.translatable("yangworldmap.client.temporary_target").getString(); p.type="temporary"; s.navigateTo(p); }
                         }
                         case "teleport" -> {
-                            if(selected!=null && m.teleportTo(selected)) {
-                                m.notify("yangworldmap.ui.exploration.teleported", selected.name, "success");
+                            if(selected!=null) {
+                                if(m.teleportTo(selected)) {
+                                    m.notify("yangworldmap.ui.exploration.teleported", selected.name, "success");
+                                    var scr=Minecraft.getInstance().screen; if(scr!=null) scr.onClose();
+                                }
+                            } else if(target.y()!=null && m.teleportTo(target.dimension(), floor(target.x()) + 0.5, target.y(), floor(target.z()) + 0.5)) {
+                                String label = String.format(java.util.Locale.ROOT, "%d, %d, %d", floor(target.x()), floor(target.y()), floor(target.z()));
+                                m.notify("yangworldmap.ui.exploration.teleported", label, "success");
                                 var scr=Minecraft.getInstance().screen; if(scr!=null) scr.onClose();
                             }
                         }
@@ -551,10 +867,59 @@ public final class MapWidgets {
                             Minecraft.getInstance().keyboardHandler.setClipboard(String.format(java.util.Locale.ROOT,"%d %s %d",floor(target.x()),target.y()==null?"?":Integer.toString(floor(target.y())),floor(target.z())));
                             m.notify("yangworldmap.ui.coordinates_copied","","info");
                         }
-                        case "retry_region" -> m.terrain().retryRegion(target.dimension(),target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer(),Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512));
+                        case "copy_chunk_coordinates" -> {
+                            String txt = target.multiSelection()
+                                    ? String.format(java.util.Locale.ROOT, "%d %d .. %d %d", target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ())
+                                    : String.format(java.util.Locale.ROOT, "%d %d", target.minChunkX(), target.minChunkZ());
+                            Minecraft.getInstance().keyboardHandler.setClipboard(txt);
+                            m.notify("yangworldmap.ui.chunk_coordinates_copied", txt, "info");
+                        }
+                        case "copy_converted_coordinates" -> {
+                            String conv = convertedCoords(m, target.dimension(), target.x(), target.z()).replace(", ", " ");
+                            if(!conv.isEmpty()) {
+                                Minecraft.getInstance().keyboardHandler.setClipboard(conv);
+                                m.notify("yangworldmap.ui.coordinates_copied", conv, "info");
+                            }
+                        }
+                        case "add_measure" -> {
+                            Waypoint mp = new Waypoint();
+                            mp.x = floor(target.x()) + 0.5; mp.y = target.y(); mp.z = floor(target.z()) + 0.5;
+                            mp.dimension = target.dimension();
+                            s.measurement.add(mp);
+                        }
+                        case "clear_measure" -> s.measurement.clear();
+                        case "export_selection" -> moe.liar.yangworldmap.client.exploration.ExplorationUi.openExport(
+                                s, target.minChunkX() * 16, target.minChunkZ() * 16, target.maxChunkX() * 16 + 15, target.maxChunkZ() * 16 + 15);
+                        case "clear_chunk_selection" -> s.clearChunkSelection();
+                        case "claim_chunks", "unclaim_chunks", "forceload_chunks", "unforceload_chunks" -> {
+                            String act = switch(action) {
+                                case "claim_chunks" -> "claim";
+                                case "unclaim_chunks" -> "unclaim";
+                                case "forceload_chunks" -> "forceload";
+                                default -> "unforceload";
+                            };
+                            m.sendChunkAction(act, target.dimension(), target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ());
+                        }
+                        case "refresh_chunk" -> {
+                            int queued = m.terrain().refreshChunks(target.dimension(), actLayer, target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ());
+                            if(queued > 0) m.notify("yangworldmap.ui.chunk_refreshed", Integer.toString(queued), "success");
+                            else m.notify("yangworldmap.ui.chunk_not_loaded", "", "info");
+                        }
+                        case "clear_chunk", "confirm_clear_chunk" -> {
+                            if(!Boolean.TRUE.equals(c.state("map.confirmClearChunk"))) { c.putState("map.confirmClearChunk",true); return true; }
+                            else {
+                                c.putState("map.confirmClearChunk",false);
+                                m.terrain().clearChunks(target.dimension(), actLayer, target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ())
+                                        .whenComplete((cleared, error) -> Minecraft.getInstance().execute(() -> {
+                                            if(error != null) m.notify("yangworldmap.ui.chunk_clear_failed", java.util.Objects.toString(error.getMessage(), ""), "error");
+                                            else m.notify("yangworldmap.ui.chunk_cleared", Integer.toString(cleared == null ? 0 : cleared), "success");
+                                        }));
+                            }
+                        }
+                        case "retry_region" -> m.terrain().retryRegion(target.dimension(),actLayer,Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512));
                         case "rebuild_region", "confirm_rebuild_region" -> {
                             if(!Boolean.TRUE.equals(c.state("map.confirmRebuild"))) { c.putState("map.confirmRebuild",true); return true; }
-                            else { c.putState("map.confirmRebuild",false); m.terrain().rebuildRegion(target.dimension(),target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer(),Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512)).whenComplete((unused,error)->Minecraft.getInstance().execute(()->{
+                            else { c.putState("map.confirmRebuild",false); m.terrain().rebuildRegion(target.dimension(),actLayer,Math.floorDiv(floor(target.x()),512),Math.floorDiv(floor(target.z()),512)).whenComplete((unused,error)->Minecraft.getInstance().execute(()->{
                                 if(error!=null)m.notify("yangworldmap.ui.region_rebuild_failed",java.util.Objects.toString(error.getMessage(),""),"error");
                                 else m.notify("yangworldmap.ui.region_rebuild_queued","","success");
                             })); }
@@ -570,9 +935,21 @@ public final class MapWidgets {
             MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric);
             if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false;
             c.requestFocus();
-            if(e.button()==0) { c.putState("map.press",new Press(e.x(),e.y(),e.x(),e.y(),doubleClick,false)); return true; }
+            String d=dim(s,m);
+            if(e.button()==0) {
+                if(shiftDown() && !s.isometric) {
+                    double[] p = pick(c, m, s, e.x(), e.y());
+                    if(p != null) {
+                        int cx = Math.floorDiv(floor(p[0]), 16), cz = Math.floorDiv(floor(p[1]), 16);
+                        s.setChunkSelection(d, cx, cz, cx, cz);
+                        c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), false, false, true, cx, cz));
+                        return true;
+                    }
+                }
+                c.putState("map.press",new Press(e.x(),e.y(),e.x(),e.y(),doubleClick,false,false,0,0)); return true;
+            }
             if(e.button()==1) {
-                Waypoint selected=waypointAt(c,m,s,e.x(),e.y()); s.selectOnCanvas(selected,c.view());
+                Waypoint selected=shiftDown()?null:waypointAt(c,m,s,e.x(),e.y()); s.selectOnCanvas(selected,c.view());
                 double[] p=pick(c,m,s,e.x(),e.y());
                 if(p==null) {
                     if(selected!=null) p=selected.y==null ? new double[]{selected.x,selected.z} : new double[]{selected.x,selected.z,selected.y};
@@ -580,10 +957,21 @@ public final class MapWidgets {
                     else return false;
                 }
                 c.putState("map.confirmRebuild",false);
-                MapColumn col=m.terrain().column(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1]));
+                c.putState("map.confirmClearChunk",false);
+                int bx = floor(p[0]), bz = floor(p[1]);
+                int cx = Math.floorDiv(bx, 16), cz = Math.floorDiv(bz, 16);
+                boolean multi = selected == null && s.containsSelectedChunk(d, cx, cz);
+                int minCx = multi ? s.selectionMinChunkX : cx, minCz = multi ? s.selectionMinChunkZ : cz;
+                int maxCx = multi ? s.selectionMaxChunkX : cx, maxCz = multi ? s.selectionMaxChunkZ : cz;
+                if(selected == null && !multi) s.clearChunkSelection();
+                MapColumn col=m.terrain().column(d,s.displayedLayer(),bx,bz);
                 Double contextY=col==null?(p.length>2?p[2]:selected!=null?selected.y:null):s.isometric&&p.length>2?p[2]:(double)col.height();
-                if(!c.fire("contextMenu",new Coordinates.Position(p[0],contextY,p[1],dim(s,m)))) {
-                    c.putState("map.menuContext",new MenuContext(m,m.terrain(),Minecraft.getInstance().level,connectionGeneration(),m.instanceId(),dim(s,m),s.layer,s.mode,s.isometric,p[0],contextY,p[1],selected,selected!=null && m.waypoints().contains(selected)));
+                String biome = col != null && col.biome() != null && !col.biome().isBlank() ? moe.liar.yangworldmap.client.ui.UiLabels.biome(col.biome()) : "";
+                var claim = claimAt(m, d, bx, bz);
+                String claimLabel = claim != null ? Objects.toString(claim.label(), "") : "";
+                s.menuChunkX = cx; s.menuChunkZ = cz; s.menuBlockX = bx; s.menuBlockZ = bz;
+                if(!c.fire("contextMenu",new Coordinates.Position(p[0],contextY,p[1],d))) {
+                    c.putState("map.menuContext",new MenuContext(m,m.terrain(),Minecraft.getInstance().level,connectionGeneration(),m.instanceId(),d,s.layer,s.mode,s.isometric,p[0],contextY,p[1],selected,selected!=null && m.waypoints().contains(selected),minCx,minCz,maxCx,maxCz,biome,claimLabel,multi));
                     openMenu(c,s,e.x(),e.y());
                 }
                 return true;
@@ -593,22 +981,35 @@ public final class MapWidgets {
         public boolean mouseReleased(WidgetContext c, MouseButtonEvent e) {
             if(e.button()!=0 || !(c.state("map.press") instanceof Press press)) return false;
             c.putState("map.press",null);
+            if(press.selecting()) return true;
             MapClient m=MapClient.get(); if(m==null || press.dragged() || !c.bounds().contains(e.x(),e.y())) return true;
             MapViewState s=state(c); s.synchronize(); s.setIsometric(s.isometric);
             if(!bool(m,"worldmap.enabled",dim(s,m)) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return true;
             s.selectOnCanvas(waypointAt(c,m,s,press.x(),press.y()),c.view());
             RadarContact contact=radarAt(c,m,s,press.x(),press.y());
             if(s.selectedWaypoint==null && contact!=null && contact.category().equals("player")) { m.trackPlayer(contact.id()); m.notify("yangworldmap.ui.tracking_player",contact.name(),"info"); }
-            else if(press.doubleClick()) { double[] p=pick(c,m,s,press.x(),press.y()); if(p!=null) s.center(p[0],p[1]); }
+            else {
+                if(s.selectedWaypoint==null) s.clearChunkSelection();
+                if(press.doubleClick()) { double[] p=pick(c,m,s,press.x(),press.y()); if(p!=null) s.center(p[0],p[1]); }
+            }
             return true;
         }
         public boolean mouseDragged(WidgetContext c, MouseButtonEvent e,double dx,double dy) {
             if(e.button()!=0) return false; MapViewState s=state(c); MapClient m=MapClient.get(); if(!bool(m,"worldmap.enabled",dim(s,m))) return false;
             double stepDx=dx, stepDy=dy;
             if(c.state("map.press") instanceof Press press) {
+                if(press.selecting()) {
+                    double[] p = pick(c, m, s, e.x(), e.y());
+                    if(p != null) {
+                        int cx = Math.floorDiv(floor(p[0]), 16), cz = Math.floorDiv(floor(p[1]), 16);
+                        s.setChunkSelection(dim(s, m), press.startChunkX(), press.startChunkZ(), cx, cz);
+                    }
+                    c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), false, true, true, press.startChunkX(), press.startChunkZ()));
+                    return true;
+                }
                 if(!press.dragged() && Math.hypot(e.x()-press.x(),e.y()-press.y())<4.0) return true;
                 stepDx=e.x()-press.lastX(); stepDy=e.y()-press.lastY();
-                c.putState("map.press",new Press(press.x(),press.y(),e.x(),e.y(),press.doubleClick(),true));
+                c.putState("map.press",new Press(press.x(),press.y(),e.x(),e.y(),press.doubleClick(),true,false,0,0));
             }
             if(s.isometric) { double[] p=unrotate((stepDy/s.zoom+stepDx/(2*s.zoom))/2,(stepDy/s.zoom-stepDx/(2*s.zoom))/2,s.orientation); s.center(s.centerX-p[0],s.centerZ-p[1]); }
             else s.center(s.centerX-stepDx/s.zoom,s.centerZ-stepDy/s.zoom); return true;
