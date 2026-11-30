@@ -50,7 +50,7 @@ final class HudEditorUi {
                 .child(pinned("preview","yangworldmap:hud_preview",320,200).property("left",0).property("right",0).property("top",0).property("bottom",0))
                 .child(pinned("dock","fallacy:row",320,172).property("left",0).property("right",0).property("bottom",40).property("justifyContent","center").child(panel));
         var document=Ui.window(ID).title(t("hud_editor")).cellSize(1).viewportSized(true).minSize(1,1).contentSize(320,200)
-                .window(new WindowOptions("center",0,0,0,0,0,0,true,false,false,true,false,false,false,1,1,WindowOptions.Chrome.NONE))
+                .window(WindowOptions.builder().fillHost(true).draggable(false).resizable(false).closable(true).modal(false).pauseGame(false).drawBackground(false).minSize(1,1).chrome(WindowOptions.Chrome.NONE).build())
                 .root(Ui.node("root","fallacy:scroll_panel").size(320,200).property("showScrollbar",false).child(content).build()).build();
         event.registerDefinition(document,SCHEMA);event.registerPreview(ID,()->bindings(new MapViewState(),false));
     }

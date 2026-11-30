@@ -1,6 +1,7 @@
 package moe.liar.yangworldmap.client.ui;
 
 import dev.fallacy.lib.ui.Ui;
+import dev.fallacy.lib.ui.client.ClientUi;
 import dev.fallacy.lib.ui.api.UiDocument;
 import dev.fallacy.lib.ui.binding.BindingContext;
 import dev.fallacy.lib.ui.binding.BindingSchema;
@@ -60,7 +61,7 @@ public final class MapUi {
     /** The view model shared by every map window; development drivers in this package steer it directly. */
     static MapViewState viewState() { return STATE; }
     static dev.fallacy.lib.ui.client.WindowHostScreen openDocument(String id, BindingContext bindings) {
-        var screen = Ui.open(MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(id),bindings), bindings);
+        var screen = ClientUi.open(MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(id),bindings), bindings);
         if (screen != null) screen.pauseGame(false);
         return screen;
     }
@@ -361,7 +362,7 @@ public final class MapUi {
         if(c!=null && !firstHelpSeen(c)) STATE.showHelp=true;
         UiDocument doc=dev.fallacy.lib.ui.document.UiDocuments.resolve(MAP);
         var bindings=mapBindings(true);
-        var screen=Ui.open(MenuOptions082.prepare(configureMapDocument(doc,c),bindings),bindings);
+        var screen=ClientUi.open(MenuOptions082.prepare(configureMapDocument(doc,c),bindings),bindings);
         if(screen!=null) { screen.pauseGame(false); if(screen.activeWindow()!=null) screen.activeWindow().view().requestFocus("canvas"); }
     }
     /** Reports the actual mounted viewport and grid dimensions for live resize diagnostics. */
@@ -433,32 +434,46 @@ public final class MapUi {
         if("custom".equals(anchor) && minimap==null) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); }
         String chat=c.settings().text("minimap.chatVisibility",instance,c.dimension());
         String placement=anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat;
-        String signature=size+":"+infoHeight+":"+placement;
+        String minimapTheme=hudTheme(MINIMAP);
+        String signature=size+":"+infoHeight+":"+placement+":"+minimapTheme;
         if(minimap!=null && !signature.equals(hudSignature)) { minimap.close(); minimap=null; }
         if (visible && minimap == null) {
             int x = 4, y = 4;
             if ("custom".equals(anchor)) { anchor = "top_left"; x = STATE.hudX; y = STATE.hudY; }
-            UiDocument configured = Ui.hud(MINIMAP).cellSize(1).contentSize(size, size+infoHeight).anchor(anchor, x, y)
+            var configuredBuilder = Ui.hud(MINIMAP).cellSize(1).contentSize(size, size+infoHeight).anchor(anchor, x, y)
                     .add(Ui.node("minimap", "yangworldmap:minimap_view").at(0, 0).size(size, size))
-                    .add(Ui.node("information","yangworldmap:minimap_info").at(0,size).size(size,infoHeight).bind("text","information").bind("opacity","opacity")).build();
+                    .add(Ui.node("information","yangworldmap:minimap_info").at(0,size).size(size,infoHeight).bind("text","information").bind("opacity","opacity"));
+            if (!minimapTheme.isEmpty()) configuredBuilder.theme(minimapTheme);
+            UiDocument configured = configuredBuilder.build();
             minimap = UiClientIntegration.hud().show(SLOT, configured, hudBindings(true));
             hudSignature=signature;
             if (minimap != null) minimap.setVisibility(HudHost.HudVisibility.of(!"hide".equals(chat), false,
                     !c.settings().bool("minimap.hideWithDebug", instance, c.dimension()), true));
         }
         boolean showNav = !visible && c.navigation().target() != null && c.settings().bool("navigation.enabled", instance, c.dimension());
-        if(navigationHud!=null && !placement.equals(navSignature)){navigationHud.close();navigationHud=null;}
+        String navTheme=hudTheme(NAV);
+        String navKey=placement+":"+navTheme;
+        if(navigationHud!=null && !navKey.equals(navSignature)){navigationHud.close();navigationHud=null;}
         if (!showNav && navigationHud != null) { navigationHud.close(); navigationHud = null; }
         if (showNav && navigationHud == null) {
             String navAnchor = "custom".equals(anchor) ? "top_left" : anchor;
             int nx = "custom".equals(anchor) ? STATE.hudX : 4, ny = "custom".equals(anchor) ? STATE.hudY : 4;
-            UiDocument doc = Ui.hud(NAV).cellSize(1).contentSize(200,24).anchor(navAnchor,nx,ny)
-                    .add(Ui.label("target").at(0,0).size(200,24).bind("text","target").bind("opacity","opacity")).build();
+            var docBuilder = Ui.hud(NAV).cellSize(1).contentSize(200,24).anchor(navAnchor,nx,ny)
+                    .add(Ui.label("target").at(0,0).size(200,24).bind("text","target").bind("opacity","opacity"));
+            if (!navTheme.isEmpty()) docBuilder.theme(navTheme);
+            UiDocument doc = docBuilder.build();
             navigationHud = UiClientIntegration.hud().show(SLOT,doc,navBindings(true));
-            navSignature=placement;
+            navSignature=navKey;
             if(navigationHud!=null) navigationHud.setVisibility(HudHost.HudVisibility.of(!"hide".equals(chat),false,
                     !c.settings().bool("minimap.hideWithDebug",instance,c.dimension()),true));
         }
+    }
+    private static String hudTheme(String id) {
+        try {
+            String theme = dev.fallacy.lib.ui.document.UiDocuments.resolve(id).theme();
+            if (theme != null && !theme.isBlank() && dev.fallacy.lib.ui.theme.UiThemes.get(theme) != null) return theme;
+        } catch (RuntimeException ignored) { }
+        return dev.fallacy.lib.ui.theme.UiThemes.get("yangworldmap:map") != null ? "yangworldmap:map" : "";
     }
     /**
      * The information band grows at once but shrinks only after it stays smaller for a while, so text that

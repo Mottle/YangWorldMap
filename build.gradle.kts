@@ -9,6 +9,7 @@ val mod_name: String by project
 val mod_license: String by project
 val mod_version: String by project
 val mod_group_id: String by project
+val minecraft_version: String by project
 val minecraft_version_range: String by project
 val neo_version: String by project
 val neo_version_range: String by project
@@ -30,14 +31,14 @@ java {
 repositories {
     mavenLocal {
         content {
-            includeModule("dev.fallacy.lib", "fallacylib")
+            includeModule("dev.fallacy.lib", "fallacylib-$minecraft_version")
         }
     }
     mavenCentral()
 }
 
 dependencies {
-    implementation("dev.fallacy.lib:fallacylib:$fallacylib_version")
+    implementation("dev.fallacy.lib:fallacylib-$minecraft_version:$fallacylib_version")
     testRuntimeOnly("com.google.code.gson:gson:2.13.2")
 }
 

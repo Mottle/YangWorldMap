@@ -1,6 +1,6 @@
 package moe.liar.yangworldmap.client.exploration;
 
-import dev.fallacy.lib.ui.Ui;
+import dev.fallacy.lib.ui.client.ClientUi;
 import dev.fallacy.lib.ui.binding.BindingContext;
 import dev.fallacy.lib.ui.binding.BindingSchema;
 import dev.fallacy.lib.ui.binding.MutableValue;
@@ -43,7 +43,7 @@ public final class ExplorationUi {
     public static void openPortals(MapViewState state) { openPage(state, "portal"); }
     private static void openPage(MapViewState state, String page) {
         var context=bindings(Objects.requireNonNull(state),true,page);
-        Ui.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
+        ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
     }
     private static BindingContext bindings(MapViewState view, boolean live) {
         return bindings(view, live, "measure");

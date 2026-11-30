@@ -78,7 +78,7 @@ public final class UiResourceVerification {
                 var sidebarBounds=findAbsolute(layout,"sidebar_panel",0,0);
                 var resultsBounds=findAbsolute(layout,"results",0,0);
                 var sidebarScroll=findAbsolute(layout,"sidebar_scroll",0,0);
-                if(sidebar && (!contains(new dev.fallacy.lib.ui.layout.GridRect(0,0,width,height),sidebarBounds) || !contains(sidebarBounds,sidebarScroll)))
+                if(sidebar && (!contains(new dev.fallacy.lib.ui.api.GridRect(0,0,width,height),sidebarBounds) || !contains(sidebarBounds,sidebarScroll)))
                     throw new AssertionError("Sidebar scroll viewport must fit the window: "+width+"x"+height+" "+sidebarBounds+" "+sidebarScroll);
                 for(String id:List.of("result_target","result_edit","manager_delete")) {
                     var button=findAbsolute(layout,id,0,0);
@@ -111,7 +111,7 @@ public final class UiResourceVerification {
                 if(!contains(status,statusText) || statusText.column()<status.column()+8
                         || statusText.column()+statusText.columnSpan()>status.column()+status.columnSpan()-8)
                     throw new AssertionError("Map status text must respect its background and padding: "+statusText+" in "+status);
-                if(!contains(new dev.fallacy.lib.ui.layout.GridRect(0,0,width,height),help) || !contains(help,close)
+                if(!contains(new dev.fallacy.lib.ui.api.GridRect(0,0,width,height),help) || !contains(help,close)
                         || overlaps(help,controls) || overlaps(help,status))throw new AssertionError("Help must fit and keep its close control clear: "+width+" "+help+" "+close);
                 var follow=findAbsolute(layout,"follow",0,0);
                 var layerControls=findAbsolute(layout,"layer_controls",0,0);
@@ -162,7 +162,7 @@ public final class UiResourceVerification {
                     var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
                             type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
                     var previewRect=findAbsolute(layout,"preview",0,0);
-                    if(previewRect==null||!previewRect.equals(new dev.fallacy.lib.ui.layout.GridRect(0,0,size[0],size[1])))
+                    if(previewRect==null||!previewRect.equals(new dev.fallacy.lib.ui.api.GridRect(0,0,size[0],size[1])))
                         throw new AssertionError("HUD preview must map 1:1 to the screen at "+size[0]+"x"+size[1]+": "+previewRect);
                     var controls=findAbsolute(layout,"controls",0,0);
                     if(controls==null||controls.column()<0||controls.column()+controls.columnSpan()>size[0]||controls.row()<0||controls.row()+controls.rowSpan()>size[1])
@@ -184,13 +184,13 @@ public final class UiResourceVerification {
         }
         System.out.println("YangWorldMap: "+seen.size()+" resource layouts and "+UiDocuments.defaults().size()+" Java defaults validated without a graphics context.");
     }
-    private static dev.fallacy.lib.ui.layout.GridRect findCanvas(dev.fallacy.lib.ui.layout.LayoutBox box,int x,int y) {
+    private static dev.fallacy.lib.ui.api.GridRect findCanvas(dev.fallacy.lib.ui.layout.LayoutBox box,int x,int y) {
         return findAbsolute(box,"canvas",x,y);
     }
     /** Absolute rectangle of a node; layout boxes are relative to their parent. */
-    private static dev.fallacy.lib.ui.layout.GridRect findAbsolute(dev.fallacy.lib.ui.layout.LayoutBox box,String id,int x,int y) {
+    private static dev.fallacy.lib.ui.api.GridRect findAbsolute(dev.fallacy.lib.ui.layout.LayoutBox box,String id,int x,int y) {
         x+=box.grid().column();y+=box.grid().row();
-        if(box.node().id().equals(id))return new dev.fallacy.lib.ui.layout.GridRect(x,y,box.grid().columnSpan(),box.grid().rowSpan());
+        if(box.node().id().equals(id))return new dev.fallacy.lib.ui.api.GridRect(x,y,box.grid().columnSpan(),box.grid().rowSpan());
         for(var child:box.children()){var found=findAbsolute(child,id,x,y);if(found!=null)return found;}
         return null;
     }
@@ -217,16 +217,16 @@ public final class UiResourceVerification {
         }
         return node.withChildren(node.children().stream().map(child->projectMapVisibility(child,visible,iso,layers,portal)).toList());
     }
-    private static boolean contains(dev.fallacy.lib.ui.layout.GridRect outer,dev.fallacy.lib.ui.layout.GridRect inner) {
+    private static boolean contains(dev.fallacy.lib.ui.api.GridRect outer,dev.fallacy.lib.ui.api.GridRect inner) {
         return inner.column()>=outer.column() && inner.row()>=outer.row()
                 && inner.column()+inner.columnSpan()<=outer.column()+outer.columnSpan() && inner.row()+inner.rowSpan()<=outer.row()+outer.rowSpan();
     }
-    private static boolean overlaps(dev.fallacy.lib.ui.layout.GridRect a,dev.fallacy.lib.ui.layout.GridRect b) {
+    private static boolean overlaps(dev.fallacy.lib.ui.api.GridRect a,dev.fallacy.lib.ui.api.GridRect b) {
         return a.column()<b.column()+b.columnSpan() && b.column()<a.column()+a.columnSpan()
                 && a.row()<b.row()+b.rowSpan() && b.row()<a.row()+a.rowSpan();
     }
     private static void checkActionBounds(dev.fallacy.lib.ui.layout.LayoutBox box) {
-        var bounds=new dev.fallacy.lib.ui.layout.GridRect(0,0,box.grid().columnSpan(),box.grid().rowSpan());
+        var bounds=new dev.fallacy.lib.ui.api.GridRect(0,0,box.grid().columnSpan(),box.grid().rowSpan());
         for(var child:box.children()) {
             if((child.node().type().equals("fallacy:button") || child.node().type().equals("fallacy:dropdown") || child.node().type().equals("fallacy:text_field"))
                     && !contains(bounds,child.grid()))throw new AssertionError("Control clipped by "+box.node().id()+": "+child.node().id()+" "+child.grid()+" in "+bounds);

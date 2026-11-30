@@ -1,6 +1,6 @@
 package moe.liar.yangworldmap.client;
 
-import dev.fallacy.lib.ui.Ui;
+import dev.fallacy.lib.ui.client.ClientUi;
 import dev.fallacy.lib.ui.api.UiDocument;
 import dev.fallacy.lib.ui.binding.ActionContext;
 import dev.fallacy.lib.ui.binding.BindingContext;
@@ -67,13 +67,13 @@ final class ClientSmoke {
                 preview.invoke("sidebar", new ActionContext("sidebar", "click", null));
                 preview.invoke("help", new ActionContext("help", "click", null));
                 preview.write("mode", "isometric");
-                if (Ui.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(document,preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
-            } else if (Ui.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(UiDocuments.resolve(id),preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
+                if (ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(document,preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
+            } else if (ClientUi.open(moe.liar.yangworldmap.client.ui.MenuOptions082.prepare(UiDocuments.resolve(id),preview), preview) == null) throw new IllegalStateException("Failed opening " + id);
         } catch (RuntimeException ex) { finish(ex); }
     }
     private static void checkEditorLiteralView() {
         try {
-            // Use the actual 0.8.2 edit-mode projector and empty binding context.
+            // Use the actual 0.10.0 edit-mode projector and empty binding context.
             Class<?> projector=Class.forName("dev.fallacy.lib.ui.editor.EditorDocumentProjector");
             var project=projector.getDeclaredMethod("project",UiDocument.class,int.class,int.class,Set.class);
             project.setAccessible(true);

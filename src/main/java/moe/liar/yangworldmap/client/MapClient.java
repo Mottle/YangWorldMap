@@ -13,7 +13,7 @@ import moe.liar.yangworldmap.network.ClientBridge;
 import moe.liar.yangworldmap.network.Network;
 import moe.liar.yangworldmap.storage.WorldDataStore;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
-import dev.fallacy.lib.ui.Ui;
+import dev.fallacy.lib.ui.client.ClientUi;
 import dev.fallacy.lib.ui.client.ToastKind;
 import java.io.IOException;
 import java.nio.file.*;
@@ -689,7 +689,7 @@ public final class MapClient implements ClientBridge {
         minecraft.setScreen(new ChatScreen(text, false));
     }
     public void notify(String title, String message, String kind) {
-        Ui.toast(switch (kind.toLowerCase(Locale.ROOT)) { case "error" -> ToastKind.ERROR; case "warning" -> ToastKind.WARNING; case "success" -> ToastKind.SUCCESS; default -> ToastKind.INFO; }, Component.translatable(title), Component.literal(Objects.toString(message,"")));
+        ClientUi.toast(switch (kind.toLowerCase(Locale.ROOT)) { case "error" -> ToastKind.ERROR; case "warning" -> ToastKind.WARNING; case "success" -> ToastKind.SUCCESS; default -> ToastKind.INFO; }, Component.translatable(title), Component.literal(Objects.toString(message,"")));
     }
     public void report(String title, Exception ex) { YangWorldMap.LOGGER.error(title,ex); notify(title,Objects.toString(ex.getMessage(),ex.getClass().getSimpleName()),"error"); }
     private boolean saveJourneyPart(String id, Journey journey, int part) {
