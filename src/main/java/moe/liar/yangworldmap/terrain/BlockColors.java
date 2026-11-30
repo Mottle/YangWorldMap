@@ -130,13 +130,19 @@ final class BlockColors {
         else if (under.equals("minecraft:cherry_leaves") || under.equals("minecraft:azalea_leaves") || under.equals("minecraft:flowering_azalea_leaves")) tint = 0xffffff;
         int rgb = request.style().equalsIgnoreCase("map") || request.style().equalsIgnoreCase("vanilla") ? c.mapColor() : texture == null ? c.baseColor() : texture.color(tint);
         if (c.waterDepth() > 0) rgb = blend(rgb, c.waterColor(), Math.min(.85, .35 + c.waterDepth() * .035));
+        else if (c.waterDepth() < 0) rgb = blend(rgb, c.waterColor(), Math.min(.95, -c.waterDepth() / 100.0));
         switch (request.mode()) {
             case "height" -> { int v = Math.max(0, Math.min(255, (c.height() + 64) * 255 / 384)); rgb = v << 16 | v << 8 | v; }
             case "biome" -> rgb = 0x404040 | (c.biome().hashCode() & 0xbfbfbf);
             case "light" -> { int v = c.light() < 0 ? 80 : c.light() * 17; rgb = v << 16 | v << 8 | v; }
             default -> { }
         }
-        if (layer >= 0 && request.mode().equals("color")) rgb = scale(rgb, Math.max(.5, 1.0 - .4 * c.caveDepth() / Math.max(1, layerHeight)));
+        if (layer >= 0 && request.mode().equals("color")) {
+            double ratio = Math.min(1.0, Math.max(0.0, c.caveDepth() / (double) Math.max(1, layerHeight)));
+            double depthFactor = Math.max(0.42, 1.0 - 0.58 * Math.pow(ratio, 0.85));
+            rgb = scale(rgb, depthFactor);
+            if (ratio > 0.2) rgb = blend(rgb, 0x1b2638, (ratio - 0.2) * 0.22);
+        }
         if (request.unlitOverlay() && layer >= 0 && c.light() == 0 && Math.floorMod(c.x() + c.z(), 6) < 2) rgb = scale(rgb, .55);
         boolean shade = request.shading() && request.mode().equals("color");
         if (shade || request.contours()) {
@@ -149,6 +155,18 @@ final class BlockColors {
                 boolean major = crosses(c, north, 64) || crosses(c, west, 64);
                 boolean minor = crosses(c, north, 16) || crosses(c, west, 16);
                 if (major || minor) rgb = scale(rgb, major ? .42 : .7);
+            }
+        }
+        if (request.mode().equals("color") && request.lightingLevel() >= 0) {
+            int blockLight = c.light() < 0 ? (layer < 0 ? 0 : 8) : Math.min(15, c.light());
+            int skyLight = layer < 0 ? Math.min(15, request.lightingLevel()) : 0;
+            int effectiveLight = Math.max(skyLight, blockLight);
+            double minFactor = layer < 0 ? 0.38 : 0.62;
+            double lightFactor = minFactor + (1.0 - minFactor) * (effectiveLight / 15.0);
+            rgb = scale(rgb, lightFactor);
+            if (blockLight > skyLight) {
+                double warmth = (blockLight - skyLight) / 15.0;
+                rgb = blend(rgb, 0xffd28a, warmth * 0.14);
             }
         }
         return 0xff000000 | rgb;

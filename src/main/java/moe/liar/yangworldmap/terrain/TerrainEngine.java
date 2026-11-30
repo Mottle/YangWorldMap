@@ -132,9 +132,12 @@ public final class TerrainEngine implements AutoCloseable {
     private final Map<Identifier, TextureEntry> textureAccounts = new HashMap<>();
     private final Set<TileKey> pendingTiles = new HashSet<>();
     private final Map<TileKey, Long> emptyTiles = new HashMap<>();
-    private record FlatTileMeta(long revision, long epoch, boolean any, boolean draftColors) { }
+    private record FlatTileMeta(long revision, long epoch, long colorStamp, int lightingLevel, boolean any, boolean draftColors, long[] subStamps) { }
     private final moe.liar.yangworldmap.client.render.CpuBudget.Pixels<TileKey> flatPixels = new moe.liar.yangworldmap.client.render.CpuBudget.Pixels<>();
     private final Map<TileKey, FlatTileMeta> flatPixelMeta = Collections.synchronizedMap(new HashMap<>());
+    private final AtomicLong subTilesRecolored = new AtomicLong(), subTilesSkipped = new AtomicLong();
+    long subTilesRecolored() { return subTilesRecolored.get(); }
+    long subTilesSkipped() { return subTilesSkipped.get(); }
     private record PendingTileWrite(TileKey key, long buildRevision, TileSource source, int[] pixels) { }
     private final Map<Path, PendingTileWrite> pendingTileWrites = new LinkedHashMap<>();
     private boolean tileWriteScheduled;
@@ -472,7 +475,8 @@ public final class TerrainEngine implements AutoCloseable {
                     if (!retained && (Math.abs((long)cx - pcx) > radius || Math.abs((long)cz - pcz) > radius)) { deferChunk(pos, false); continue; }
                     if (chunk == null) { deferChunk(pos, true); continue; }
                     if (chunk.getSections().length > 48) { synchronized (lock) { unloadedChunks.remove(pos); chunkFailures.remove(pos); } missedChunks++; message = translate("chunk_sample_failed", "too many sections"); continue; }
-                    snapshotBuilder = new SnapshotBuilder(cx, cz, chunk, sampleLayer, layer, layerHeight, player.blockPosition().getY());
+                    snapshotBuilder = new SnapshotBuilder(cx, cz, chunk, sampleLayer, layer, layerHeight, player.blockPosition().getY(),
+                            level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight());
                     synchronized (lock) { samplingChunks.add(pos); }
                 }
                 SnapshotBuilder b = snapshotBuilder;
@@ -480,14 +484,17 @@ public final class TerrainEngine implements AutoCloseable {
                 int i = b.next++;
                 var section = b.chunk.getSections()[i];
                 if (b.layer >= 0 || b.browseLayer >= 0 || (section != null && !section.hasOnlyAir())) b.sections[i] = section.copy();
-                if ((b.layer >= 0 && i * 16L <= (b.layer + 2L) * b.height + 1 && (i + 1L) * 16 >= Math.max(0L, b.layer - 1L) * b.height) || (b.browseLayer >= 0 && i * 16L <= (b.browseLayer + 1L) * b.height + 1 && (i + 1L) * 16 >= (long)b.browseLayer * b.height)) {
+                boolean needBlockLight = b.sections[i] != null || (i > 0 && b.sections[i - 1] != null)
+                        || (b.layer >= 0 && i * 16L <= (b.layer + 2L) * b.height + 1 && (i + 1L) * 16 >= Math.max(0L, b.layer - 1L) * b.height)
+                        || (b.browseLayer >= 0 && i * 16L <= (b.browseLayer + 1L) * b.height + 1 && (i + 1L) * 16 >= (long) b.browseLayer * b.height);
+                if (needBlockLight) {
                     DataLayer data = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.BLOCK)
                             .getDataLayerData(SectionPos.of(b.cx, Math.floorDiv(b.minY, 16) + i, b.cz));
                     if (data != null) b.lights[i] = data.copy();
                 }
                 if (b.next == b.sections.length) {
                     snapshotBuilder = null; long gen = generation.get(); String inst = instance, dim = dimension;
-                    ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(b.cx, b.cz, b.minY, b.sections, b.lights, b.layer, b.browseLayer, b.height, b.reference, System.currentTimeMillis());
+                    ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(b.cx, b.cz, b.minY, b.sections, b.lights, b.layer, b.browseLayer, b.height, b.reference, System.currentTimeMillis(), b.hasCeiling, b.logicalHeight);
                     pendingSnapshots.incrementAndGet();
                     try { worker.execute(() -> {
                         boolean complete = false, programFailure = false;
@@ -863,13 +870,21 @@ public final class TerrainEngine implements AutoCloseable {
     private Path renderCache(String owner) { return renderCacheRoot().resolve(hash(owner)); }
 
     public RenderTile readRenderTile(TileSource source) {
+        return readRenderTile(source, false);
+    }
+
+    public RenderTile readRenderTile(TileSource source, boolean allowStale) {
         if (source.instance.isEmpty() || source.epoch != renderEpoch) return null;
         try {
             RenderTileFiles.Tile tile = RenderTileFiles.read(source.file);
             if (tile == null) return null;
             boolean paletteReady = blockColors.complete();
             TileStamp stamp = renderTileSourceStamp(source);
-            if (tile.sourceStamp() != stamp.revision()) return null;
+            boolean sourceCurrent = tile.sourceStamp() == stamp.revision();
+            if (!sourceCurrent) {
+                if (!allowStale || tile.pixels().length == 0) return null;
+                return new RenderTile(tile.pixels(), false);
+            }
             boolean current = tile.pixels().length == 0 || !source.usesPalette()
                     || paletteReady && tile.paletteStamp() == stamp.palette();
             // Old colors can preview identical terrain while its texture colors are rebuilt.
@@ -1135,7 +1150,8 @@ public final class TerrainEngine implements AutoCloseable {
                                         lights[i] = section.blockLight();
                                     }
                                 }
-                                ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(pos.x, pos.z, level.getMinY(), sections, lights, -1, -1, layerHeight, level.getMinY(), System.currentTimeMillis());
+                                ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(pos.x, pos.z, level.getMinY(), sections, lights, -1, -1, layerHeight, level.getMinY(), System.currentTimeMillis(),
+                                        level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight());
                                 SampleResult sampled;
                                 try { sampled = awaitBackfill(worker.submit(() -> sample(snapshot, inst, dim, gen, result))); }
                                 catch (IOException ex) { throw new CompletionException(ex); }
@@ -1185,11 +1201,27 @@ public final class TerrainEngine implements AutoCloseable {
     }
     public BackfillProgress backfillProgress() { CompletableFuture<Void> f = backfill; return new BackfillProgress(f != null && !f.isDone(), backfillDone, backfillTotal, backfillImported, backfillErrors); }
     public void cancelBackfill() { CompletableFuture<Void> f = backfill; if (f != null) f.cancel(false); }
-    public record ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours, boolean opaqueCoverage) {
+    public record ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours, boolean opaqueCoverage, int lightingLevel) {
         public ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours) {
-            this(style, mode, shading, unlitOverlay, contours, false);
+            this(style, mode, shading, unlitOverlay, contours, false, -1);
+        }
+        public ViewRequest(String style, String mode, boolean shading, boolean unlitOverlay, boolean contours, boolean opaqueCoverage) {
+            this(style, mode, shading, unlitOverlay, contours, opaqueCoverage, -1);
         }
         public ViewRequest { Objects.requireNonNull(style); if (!Set.of("color", "height", "biome", "light").contains(mode)) throw new IllegalArgumentException("mode"); }
+        /** Structural view identity for texture/disk cache slots; collapses dynamic skylight buckets into one slot. */
+        public ViewRequest cacheKey() {
+            return lightingLevel < 0 ? this : new ViewRequest(style, mode, shading, unlitOverlay, contours, opaqueCoverage, 15);
+        }
+    }
+    public static int canonicalLightingLevel(String dim, int lightingLevel) {
+        if (lightingLevel < 0) return -1;
+        if ("minecraft:the_nether".equals(dim)) return 4;
+        if ("minecraft:the_end".equals(dim)) return 8;
+        return 15;
+    }
+    public static boolean isDiskCanonicalLighting(String dim, int lightingLevel) {
+        return lightingLevel == canonicalLightingLevel(dim, lightingLevel);
     }
     public record HeightLegend(int minorInterval, int majorInterval) { }
     public HeightLegend heightLegend() { return new HeightLegend(16, 64); }
@@ -1469,14 +1501,16 @@ public final class TerrainEngine implements AutoCloseable {
         int x0 = (int)Math.floor(minX / size), x1 = (int)Math.floor(Math.nextDown(maxX) / size), z0 = (int)Math.floor(minZ / size), z1 = (int)Math.floor(Math.nextDown(maxZ) / size);
         if (x1 < x0 || z1 < z0 || (long)(x1 - x0 + 1) * (z1 - z0 + 1) > 1024) return List.of();
         List<MapTile> result = new ArrayList<>(), fallback = new ArrayList<>(); Set<TileKey> missingCoverage = new HashSet<>(); List<TileRequest> wanted = new ArrayList<>();
+        ViewRequest slotRequest = request.cacheKey();
         for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
-            TileKey key = new TileKey(dimension,layer,lod,x,z,request); TextureEntry entry = textures.get(key);
+            TileKey key = new TileKey(dimension,layer,lod,x,z,slotRequest); TextureEntry entry = textures.get(key);
             long rev; boolean knownEmpty;
             synchronized (lock) { rev = tileStamp(key); knownEmpty = Objects.equals(emptyTiles.get(key), rev); }
             if (knownEmpty) continue;
             if (entry != null) result.add(mapTile(key, entry));
             else missingCoverage.add(key);
-            boolean stale = entry == null || (entry.revision < rev || entry.needsRefresh || entry.draftColors && renderColorsReady(request))
+            boolean lightingMismatch = entry != null && entry.lightingLevel != request.lightingLevel();
+            boolean stale = entry == null || lightingMismatch || (entry.revision < rev || entry.needsRefresh || entry.draftColors && renderColorsReady(request))
                     && flatRefreshDue(key, entry.builtAt);
             if (stale) wanted.add(new TileRequest(key, rev, missing(entry)));
         }
@@ -1486,7 +1520,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (!Double.isFinite(fx) || fx < minX || fx > maxX || fz < minZ || fz > maxZ) { fx = (minX + maxX) / 2; fz = (minZ + maxZ) / 2; }
         double cx = fx, cz = fz;
         wanted.sort(Comparator.comparing((TileRequest t) -> !t.missing).thenComparingDouble(t -> Math.hypot((t.key.x + .5) * size - cx, (t.key.z + .5) * size - cz)));
-        for (TileRequest t : wanted) requestTile(t.key, t.revision);
+        for (TileRequest t : wanted) requestTile(t.key, request, t.revision);
         lastTileQuery = new TileQuery(lod, (x1 - x0 + 1) * (z1 - z0 + 1), result.size(), fallback.size());
         fallback.addAll(result); return List.copyOf(fallback);
     }
@@ -1643,16 +1677,50 @@ public final class TerrainEngine implements AutoCloseable {
             });
         } catch (IOException ex) { LOG.debug("Could not save render tile {}", item.source.file, ex); }
     }
-    private void cacheFlatTile(TileKey key, long revision, long epoch, int[] pixels, boolean any, boolean draftColors) {
+    private void cacheFlatTile(TileKey key, long revision, long epoch, long colorStampValue, int lightingLevel, int[] pixels, boolean any, boolean draftColors, long[] subStamps) {
         if (flatPixelMeta.size() >= 4096) flatPixelMeta.clear();
-        flatPixelMeta.put(key, new FlatTileMeta(revision, epoch, any, draftColors));
+        flatPixelMeta.put(key, new FlatTileMeta(revision, epoch, colorStampValue, lightingLevel, any, draftColors, subStamps));
         if (any && pixels.length == TILE * TILE) {
             flatPixels.put(key, pixels);
             flatPixels.trimTo((int) Math.max(4, Math.min(24, cpuBudget / (4L * TILE * TILE * 4L))));
         } else flatPixels.remove(key);
     }
-    private boolean tryDownsampleFlatTile(TileKey key, long gen, long epoch, long buildRevision, TileSource source, boolean draftColors) {
-        if (key.lod <= 0 || key.lod > MAX_LOD || (key.lod >= 2 && key.request.opaqueCoverage())) return false;
+    private static long[] computeSubStamps(RegionData region, RegionData north, RegionData west, boolean needsNeighbours) {
+        long[] stamps = new long[64];
+        for (int sz = 0; sz < 8; sz++) {
+            for (int sx = 0; sx < 8; sx++) {
+                long h = 0xcbf29ce484222325L;
+                for (int dz = 0; dz < 4; dz++) {
+                    int cz = sz * 4 + dz;
+                    int row = cz * 32;
+                    for (int dx = 0; dx < 4; dx++) {
+                        int cx = sx * 4 + dx;
+                        h = (h ^ region.chunkRevisions[row + cx]) * 0x100000001b3L;
+                    }
+                }
+                if (needsNeighbours) {
+                    int northCz = sz * 4 - 1;
+                    for (int dx = 0; dx < 4; dx++) {
+                        int cx = sx * 4 + dx;
+                        long nr = northCz >= 0 ? region.chunkRevisions[northCz * 32 + cx]
+                                : north != null ? north.chunkRevisions[31 * 32 + cx] : 0L;
+                        h = (h ^ nr) * 0x100000001b3L;
+                    }
+                    int westCx = sx * 4 - 1;
+                    for (int dz = 0; dz < 4; dz++) {
+                        int cz = sz * 4 + dz;
+                        long wr = westCx >= 0 ? region.chunkRevisions[cz * 32 + westCx]
+                                : west != null ? west.chunkRevisions[cz * 32 + 31] : 0L;
+                        h = (h ^ wr) * 0x100000001b3L;
+                    }
+                }
+                stamps[sz * 8 + sx] = h;
+            }
+        }
+        return stamps;
+    }
+    private boolean tryDownsampleFlatTile(TileKey key, ViewRequest renderRequest, long gen, long epoch, long buildRevision, TileSource source, boolean draftColors) {
+        if (key.lod <= 0 || key.lod > MAX_LOD || (key.lod >= 2 && renderRequest.opaqueCoverage())) return false;
         int[][] children = new int[4][];
         boolean anyChild = false;
         for (int cz = 0; cz < 2; cz++) for (int cx = 0; cx < 2; cx++) {
@@ -1663,7 +1731,7 @@ public final class TerrainEngine implements AutoCloseable {
                 childStamp = tileStamp(childKey);
             }
             FlatTileMeta meta = flatPixelMeta.get(childKey);
-            if (meta == null || meta.epoch != epoch || meta.revision != childStamp || (meta.draftColors && !draftColors)) return false;
+            if (meta == null || meta.epoch != epoch || meta.revision != childStamp || meta.lightingLevel != renderRequest.lightingLevel() || (meta.draftColors && !draftColors)) return false;
             if (!meta.any) { children[cz * 2 + cx] = EMPTY_PIXELS; continue; }
             int[] px = flatPixels.get(childKey);
             if (px == null || px.length != TILE * TILE) return false;
@@ -1673,7 +1741,7 @@ public final class TerrainEngine implements AutoCloseable {
         int[] pixels = anyChild ? new int[TILE * TILE] : EMPTY_PIXELS;
         boolean any = false;
         if (anyChild) {
-            boolean opaque = key.request.opaqueCoverage();
+            boolean opaque = renderRequest.opaqueCoverage();
             for (int cz = 0; cz < 2; cz++) for (int cx = 0; cx < 2; cx++) {
                 int[] src = children[cz * 2 + cx];
                 if (src.length == 0) continue;
@@ -1697,20 +1765,27 @@ public final class TerrainEngine implements AutoCloseable {
                 }
             }
         }
-        cacheFlatTile(key, buildRevision, source.epoch(), any ? pixels : EMPTY_PIXELS, any, draftColors);
+        long currentColorStamp;
+        synchronized (lock) { currentColorStamp = colorStamp; }
+        cacheFlatTile(key, buildRevision, source.epoch(), currentColorStamp, renderRequest.lightingLevel(), any ? pixels : EMPTY_PIXELS, any, draftColors, null);
         boolean current;
         synchronized (lock) {
             if (gen == generation.get() && source.epoch() == terrainEpoch()) {
-                readyTiles.add(new TilePixels(key, any ? pixels : EMPTY_PIXELS, buildRevision, gen, any, false, source, draftColors));
+                readyTiles.add(new TilePixels(key, any ? pixels : EMPTY_PIXELS, buildRevision, gen, any, false, source, draftColors, renderRequest.lightingLevel()));
                 tilesBuilt.incrementAndGet();
             }
             current = buildRevision == tileStamp(key);
             evictRegions();
         }
-        queueRenderTileWrite(key, buildRevision, source, any ? pixels : EMPTY_PIXELS, current && (!any || !draftColors));
+        boolean canonicalLighting = isDiskCanonicalLighting(key.dimension, renderRequest.lightingLevel());
+        queueRenderTileWrite(key, buildRevision, source, any ? pixels : EMPTY_PIXELS, canonicalLighting && current && (!any || !draftColors));
         return true;
     }
     private void requestTile(TileKey key, long rev) {
+        TileKey slotKey = key.request == null ? key : new TileKey(key.dimension, key.layer, key.lod, key.x, key.z, key.request.cacheKey());
+        requestTile(slotKey, key.request, rev);
+    }
+    private void requestTile(TileKey key, ViewRequest renderRequest, long rev) {
         boolean readDisk;
         long epoch;
         synchronized (lock) {
@@ -1731,33 +1806,39 @@ public final class TerrainEngine implements AutoCloseable {
                 TileSource source = flatTileSource(key);
                 if (source.epoch() != epoch) return;
                 if (gen != generation.get() || source.epoch() != terrainEpoch()) return;
+                boolean canonicalLighting = isDiskCanonicalLighting(key.dimension, renderRequest.lightingLevel());
                 if (readDisk) {
                     RenderTile cached = readRenderTile(source);
                     if (cached != null) {
                         boolean anyCached = cached.pixels().length != 0;
-                        if (cached.current()) cacheFlatTile(key, rev, source.epoch(), cached.pixels(), anyCached, false);
+                        int restoredLighting = canonicalLighting ? renderRequest.lightingLevel() : canonicalLightingLevel(key.dimension, renderRequest.lightingLevel());
+                        boolean needsRefresh = !cached.current() || !canonicalLighting;
+                        long cachedColorStamp;
+                        synchronized (lock) { cachedColorStamp = colorStamp; }
+                        if (cached.current()) cacheFlatTile(key, rev, source.epoch(), cachedColorStamp, restoredLighting, cached.pixels(), anyCached, false, null);
                         synchronized (lock) {
                             if (gen == generation.get() && source.epoch() == terrainEpoch())
-                                readyTiles.add(new TilePixels(key, cached.pixels(), rev, gen, anyCached, !cached.current(), source, false));
+                                readyTiles.add(new TilePixels(key, cached.pixels(), rev, gen, anyCached, needsRefresh, source, false, restoredLighting));
                         }
                         return;
                     }
                 }
                 synchronized (lock) { if (tileBlockedByLoadFault(key)) return; }
-                long buildRevision;
-                synchronized (lock) { buildRevision = tileStamp(key); }
-                boolean draftColors = !renderColorsReady(key.request);
-                if (tryDownsampleFlatTile(key, gen, epoch, buildRevision, source, draftColors)) return;
+                long buildRevision, currentColorStamp;
+                synchronized (lock) { buildRevision = tileStamp(key); currentColorStamp = colorStamp; }
+                boolean draftColors = !renderColorsReady(renderRequest);
+                if (tryDownsampleFlatTile(key, renderRequest, gen, epoch, buildRevision, source, draftColors)) return;
                 int size = TILE << key.lod, step = 1 << key.lod, startX = key.x * size, startZ = key.z * size;
                 int minRx = Math.floorDiv(startX, REGION), maxRx = Math.floorDiv(startX + size - 1, REGION), minRz = Math.floorDiv(startZ, REGION), maxRz = Math.floorDiv(startZ + size - 1, REGION);
                 if ((long)(maxRx-minRx+1)*(maxRz-minRz+1) > 4096) return;
-                boolean needsNeighbours = key.request.shading() || key.request.contours();
+                boolean needsNeighbours = renderRequest.shading() || renderRequest.contours();
                 int[] pixels = key.lod == 0 ? new int[TILE * TILE] : null;
                 int[] red = key.lod == 0 ? null : new int[TILE * TILE];
                 int[] green = key.lod == 0 ? null : new int[TILE * TILE];
                 int[] blue = key.lod == 0 ? null : new int[TILE * TILE];
                 int[] counts = key.lod == 0 ? null : new int[TILE * TILE];
                 boolean[] anyHolder = new boolean[1];
+                long[] subStamps = null;
                 for (int rz = minRz; rz <= maxRz; rz++) for (int rx = minRx; rx <= maxRx; rx++) {
                     if (gen != generation.get() || source.epoch() != terrainEpoch()) return;
                     Key k = new Key(inst,dim,key.layer,height,rx,rz); RegionData r;
@@ -1768,6 +1849,54 @@ public final class TerrainEngine implements AutoCloseable {
                     Key northKey = needsNeighbours ? new Key(inst, dim, key.layer, height, rx, rz - 1) : null;
                     Key westKey = needsNeighbours ? new Key(inst, dim, key.layer, height, rx - 1, rz) : null;
                     if (needsNeighbours && (!loadShadingNeighbour(northKey, gen) || !loadShadingNeighbour(westKey, gen))) { deferTile(key); return; }
+                    if (key.lod == 0) {
+                        long[] currentSubStamps;
+                        synchronized (lock) {
+                            RegionData north = needsNeighbours ? regions.get(northKey) : null;
+                            RegionData west = needsNeighbours ? regions.get(westKey) : null;
+                            currentSubStamps = computeSubStamps(region, north, west, needsNeighbours);
+                        }
+                        subStamps = currentSubStamps;
+                        FlatTileMeta prevMeta = flatPixelMeta.get(key);
+                        int[] prevPixels = prevMeta != null ? flatPixels.get(key) : null;
+                        if (prevMeta != null && prevMeta.epoch == source.epoch() && prevMeta.colorStamp == currentColorStamp
+                                && prevMeta.lightingLevel == renderRequest.lightingLevel()
+                                && prevMeta.draftColors == draftColors && prevMeta.subStamps != null
+                                && prevPixels != null && prevPixels.length == TILE * TILE) {
+                            pixels = Arrays.copyOf(prevPixels, TILE * TILE);
+                            for (int sz = 0; sz < 8; sz++) {
+                                for (int sx = 0; sx < 8; sx++) {
+                                    int subIdx = sz * 8 + sx;
+                                    if (currentSubStamps[subIdx] == prevMeta.subStamps[subIdx]) {
+                                        subTilesSkipped.incrementAndGet();
+                                        continue;
+                                    }
+                                    if (gen != generation.get() || source.epoch() != terrainEpoch()) return;
+                                    subTilesRecolored.incrementAndGet();
+                                    int baseX = sx * 64, baseZ = sz * 64;
+                                    for (int z = baseZ; z < baseZ + 64; z++) Arrays.fill(pixels, z * TILE + baseX, z * TILE + baseX + 64, 0);
+                                    final int[] patchPixels = pixels;
+                                    synchronized (lock) {
+                                        RegionData north = needsNeighbours ? regions.get(northKey) : null;
+                                        RegionData west = needsNeighbours ? regions.get(westKey) : null;
+                                        BlockColors.Neighbors neighbors = (x, z) -> nearby(k, region, north, west, x, z);
+                                        for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) {
+                                            int ci = (sz * 4 + dz) * 32 + (sx * 4 + dx);
+                                            region.columns.forEachChunk(ci, ci + 1, c -> {
+                                                int px = c.x() - startX, pz = c.z() - startZ;
+                                                if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) return;
+                                                int rgb = blockColors.color(c, k.layer, k.height, renderRequest, neighbors);
+                                                patchPixels[pz * TILE + px] = 0xff000000 | rgb;
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            synchronized (lock) { anyHolder[0] = !region.columns.isEmpty(); evictRegions(); }
+                            continue;
+                        }
+                        subTilesRecolored.addAndGet(64);
+                    }
                     for (int chunkStart = 0; chunkStart < 1024; chunkStart += 16) {
                         if (gen != generation.get() || source.epoch() != terrainEpoch()) return;
                         synchronized (lock) {
@@ -1775,18 +1904,19 @@ public final class TerrainEngine implements AutoCloseable {
                             RegionData west = needsNeighbours ? regions.get(westKey) : null;
                             BlockColors.Neighbors neighbors = (x, z) -> nearby(k, region, north, west, x, z);
                             if (key.lod == 0) {
+                                final int[] fullPixels = pixels;
                                 region.columns.forEachChunk(chunkStart, chunkStart + 16, c -> {
                                     int px = c.x() - startX, pz = c.z() - startZ;
                                     if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) return;
-                                    int rgb = blockColors.color(c, k.layer, k.height, key.request, neighbors);
-                                    pixels[pz * TILE + px] = 0xff000000 | rgb;
+                                    int rgb = blockColors.color(c, k.layer, k.height, renderRequest, neighbors);
+                                    fullPixels[pz * TILE + px] = 0xff000000 | rgb;
                                     anyHolder[0] = true;
                                 });
                             } else {
                                 region.columns.forEachChunk(chunkStart, chunkStart + 16, c -> {
                                     int px = (c.x() - startX) / step, pz = (c.z() - startZ) / step;
                                     if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) return;
-                                    int i = pz * TILE + px, rgb = blockColors.color(c, k.layer, k.height, key.request, neighbors);
+                                    int i = pz * TILE + px, rgb = blockColors.color(c, k.layer, k.height, renderRequest, neighbors);
                                     counts[i]++; red[i] += rgb >> 16 & 255; green[i] += rgb >> 8 & 255; blue[i] += rgb & 255;
                                 });
                             }
@@ -1800,7 +1930,7 @@ public final class TerrainEngine implements AutoCloseable {
                     finalPixels = any ? pixels : EMPTY_PIXELS;
                 } else {
                     finalPixels = new int[TILE * TILE];
-                    boolean opaque = key.request.opaqueCoverage();
+                    boolean opaque = renderRequest.opaqueCoverage();
                     int stepArea = step * step;
                     for (int i = 0; i < finalPixels.length; i++) if (counts[i] != 0) {
                         int count = counts[i], alpha = opaque ? 255 : Math.max(1, (int)(255L * count / stepArea));
@@ -1808,17 +1938,17 @@ public final class TerrainEngine implements AutoCloseable {
                     }
                     if (!any) finalPixels = EMPTY_PIXELS;
                 }
-                cacheFlatTile(key, buildRevision, source.epoch(), finalPixels, any, draftColors);
+                cacheFlatTile(key, buildRevision, source.epoch(), currentColorStamp, renderRequest.lightingLevel(), finalPixels, any, draftColors, key.lod == 0 && any ? subStamps : null);
                 boolean current;
                 synchronized (lock) {
                     // The stamp read before building: changes made meanwhile leave the tile stale and rebuild it.
                     if (gen == generation.get() && source.epoch() == terrainEpoch()) {
-                        readyTiles.add(new TilePixels(key, finalPixels, buildRevision, gen, any, false, source, draftColors)); tilesBuilt.incrementAndGet();
+                        readyTiles.add(new TilePixels(key, finalPixels, buildRevision, gen, any, false, source, draftColors, renderRequest.lightingLevel())); tilesBuilt.incrementAndGet();
                     }
                     current = buildRevision == tileStamp(key);
                     evictRegions();
                 }
-                queueRenderTileWrite(key, buildRevision, source, finalPixels, current && (!any || !draftColors));
+                queueRenderTileWrite(key, buildRevision, source, finalPixels, canonicalLighting && current && (!any || !draftColors));
             } catch (RuntimeException ex) {
                 LOG.error("Terrain tile build failed for {}", key, ex);
                 synchronized (lock) { if (gen == generation.get() && epoch == terrainEpoch()) { tileFaults.put(key, new TileFault(gen, rev)); message = translate("tile_build_failed", key.dimension(), key.x(), key.z(), ex.getMessage()); } }
@@ -1856,9 +1986,9 @@ public final class TerrainEngine implements AutoCloseable {
                 if (!moe.liar.yangworldmap.client.render.GpuBudget.reserve(account,(long)TILE*TILE*4)) { moe.liar.yangworldmap.client.render.GpuBudget.release(account); deferTile(key); continue; }
                 NativeImage image = new NativeImage(TILE,TILE,false); for (int z=0; z<TILE; z++) for (int x=0; x<TILE; x++) image.setPixel(x,z,p.pixels[z*TILE+x]);
                 Identifier id = Identifier.fromNamespaceAndPath("yangworldmap", "tile/g" + p.generation + "/d" + hash(p.key.dimension) + "/v" + hash(p.key.request.toString()) + "/l" + signed(p.key.layer) + "/" + p.key.lod + "/" + signed(p.key.x) + "_" + signed(p.key.z));
-                DynamicTexture texture = new DynamicTexture(() -> id.toString(), image); Minecraft.getInstance().getTextureManager().register(id,texture);
+                DynamicTexture texture = new moe.liar.yangworldmap.client.render.FilterableDynamicTexture(() -> id.toString(), image); Minecraft.getInstance().getTextureManager().register(id,texture);
                 TextureEntry entry = new TextureEntry(id,p.revision,++uploadedContentSequence,texture,account);
-                entry.needsRefresh = p.needsRefresh; entry.draftColors = p.draftColors;
+                entry.needsRefresh = p.needsRefresh; entry.draftColors = p.draftColors; entry.lightingLevel = p.lightingLevel;
                 textures.put(p.key,entry); textureAccounts.put(id,entry); bytes += TILE*TILE*4; texturesCreated++;
             } else {
                 NativeImage image = old.texture.getPixels(); texturesUpdated++;
@@ -1875,7 +2005,7 @@ public final class TerrainEngine implements AutoCloseable {
                     old.uploadedContentRevision = ++uploadedContentSequence;
                     bytes += width*height*4;
                 }
-                old.revision = p.revision; old.builtAt = System.nanoTime(); old.needsRefresh = p.needsRefresh; old.draftColors = p.draftColors;
+                old.revision = p.revision; old.builtAt = System.nanoTime(); old.needsRefresh = p.needsRefresh; old.draftColors = p.draftColors; old.lightingLevel = p.lightingLevel;
             }
         }
         } finally { if (deferred != null) readyTiles.addAll(deferred); }
@@ -2032,16 +2162,17 @@ public final class TerrainEngine implements AutoCloseable {
     private record BoundsKey(String instance, String dimension, int layer, int height) { }
     private static final class RegionData { final RegionColumns columns = new RegionColumns(); final long[] chunkRevisions=new long[1024]; boolean dirty, sessionOnly; long revision; }
     private static final class SnapshotBuilder {
-        final int cx, cz, minY, layer, browseLayer, height, reference; final LevelChunk chunk; final LevelChunkSection[] sections; final DataLayer[] lights; int next;
-        SnapshotBuilder(int cx, int cz, LevelChunk chunk, int layer, int browseLayer, int height, int reference) {
+        final int cx, cz, minY, layer, browseLayer, height, reference, logicalHeight; final boolean hasCeiling; final LevelChunk chunk; final LevelChunkSection[] sections; final DataLayer[] lights; int next;
+        SnapshotBuilder(int cx, int cz, LevelChunk chunk, int layer, int browseLayer, int height, int reference, boolean hasCeiling, int logicalHeight) {
             this.cx=cx; this.cz=cz; this.chunk=chunk; this.minY=chunk.getMinY(); this.layer=layer; this.browseLayer=browseLayer; this.height=height; this.reference=reference;
+            this.hasCeiling=hasCeiling; this.logicalHeight=logicalHeight;
             sections=new LevelChunkSection[chunk.getSections().length]; lights=new DataLayer[sections.length];
         }
     }
     private record TileKey(String dimension,int layer,int lod,int x,int z,ViewRequest request) { }
     private static final class TextureEntry {
-        final Identifier id; final DynamicTexture texture; final Object account; long revision, uploadedContentRevision, builtAt = System.nanoTime(); int pins; boolean needsRefresh, draftColors; MapTile.Change change;
+        final Identifier id; final DynamicTexture texture; final Object account; long revision, uploadedContentRevision, builtAt = System.nanoTime(); int pins, lightingLevel = -1; boolean needsRefresh, draftColors; MapTile.Change change;
         TextureEntry(Identifier id, long revision, long uploadedContentRevision, DynamicTexture texture, Object account) { this.id=id; this.revision=revision; this.uploadedContentRevision=uploadedContentRevision; this.texture=texture; this.account=account; }
     }
-    private record TilePixels(TileKey key,int[] pixels,long revision,long generation,boolean any,boolean needsRefresh,TileSource source,boolean draftColors) { }
+    private record TilePixels(TileKey key,int[] pixels,long revision,long generation,boolean any,boolean needsRefresh,TileSource source,boolean draftColors,int lightingLevel) { }
 }
