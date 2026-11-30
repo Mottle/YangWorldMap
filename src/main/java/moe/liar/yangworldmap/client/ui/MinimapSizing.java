@@ -26,8 +26,8 @@ public final class MinimapSizing {
         Double gMax = limit.max() instanceof Number n ? n.doubleValue() : null;
         Double pMin = presetLimit.min() instanceof Number n ? n.doubleValue() : null;
         Double pMax = presetLimit.max() instanceof Number n ? n.doubleValue() : null;
-        Double min = gMin != null && pMin != null ? Math.max(gMin, pMin) : gMin != null ? gMin : pMin;
-        Double max = gMax != null && pMax != null ? Math.min(gMax, pMax) : gMax != null ? gMax : pMax;
+        Double min = gMin != null && pMin != null ? Double.valueOf(Math.max(gMin, pMin)) : (gMin != null ? gMin : pMin);
+        Double max = gMax != null && pMax != null ? Double.valueOf(Math.min(gMax, pMax)) : (gMax != null ? gMax : pMax);
         if (min != null && max != null && min > max) {
             min = gMin;
             max = gMax;

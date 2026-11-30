@@ -59,6 +59,11 @@ public final class ClientContractVerification {
         Path root = Files.createTempDirectory("ywm-minimap-limit-");
         try {
             var settings = new MapSettings(root);
+            var defaultPresetLimit = MinimapSizing.sizeLimit(settings, "test", "minecraft:overworld", "minimap.preset.corner.size");
+            check(defaultPresetLimit.min() == null && defaultPresetLimit.max() == null && !defaultPresetLimit.locked(),
+                    "Preset sizeLimit with no server policy bounds must not unbox null min/max");
+            check(MinimapSizing.size(160, false, false, defaultPresetLimit, 800, 600, 0) == 160,
+                    "Preset size calculation succeeds when server policy has no bounds");
             ServerPolicy policy = new ServerPolicy();
             policy.version = 1;
             policy.exemptOperators = false;

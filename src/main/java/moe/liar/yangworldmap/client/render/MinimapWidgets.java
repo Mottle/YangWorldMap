@@ -45,9 +45,18 @@ final class MinimapWidgets {
         public LayoutKind layoutKind() { return LayoutKind.LEAF; }
 
         @Override
+        public void mounted(WidgetContext c) {
+            MapViewState state = c.service(MapViewState.class);
+            if (state != null && state.hudPreviewSetting == null && sharedMinimapCache != null) {
+                c.putState("map.minimapCache", sharedMinimapCache);
+            }
+        }
+
+        @Override
         public void unmounted(WidgetContext c) {
             if (c.state("map.minimapCache") instanceof MinimapCache cache) {
-                cache.close();
+                if (cache == sharedMinimapCache) cache.unpin();
+                else cache.close();
                 c.putState("map.minimapCache", null);
             } else if (MapWidgets.state(c).hudPreviewSetting == null && sharedMinimapCache != null) {
                 sharedMinimapCache.unpin();
@@ -55,10 +64,11 @@ final class MinimapWidgets {
         }
 
         private void suspend(WidgetContext c, boolean liveHud) {
-            if (!liveHud) {
-                if (c.state("map.minimapCache") instanceof MinimapCache cache) cache.close();
+            if (c.state("map.minimapCache") instanceof MinimapCache cache) {
+                if (cache == sharedMinimapCache) cache.unpin();
+                else cache.close();
                 c.putState("map.minimapCache", null);
-            } else if (sharedMinimapCache != null) {
+            } else if (liveHud && sharedMinimapCache != null) {
                 sharedMinimapCache.unpin();
             }
         }
@@ -161,6 +171,7 @@ final class MinimapWidgets {
             if (liveHud) {
                 if (sharedMinimapCache == null) sharedMinimapCache = new MinimapCache();
                 cache = sharedMinimapCache;
+                c.putState("map.minimapCache", cache);
             } else {
                 cache = (MinimapCache) c.state("map.minimapCache");
                 if (cache == null) {
