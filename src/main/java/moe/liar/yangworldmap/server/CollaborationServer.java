@@ -154,7 +154,8 @@ public final class CollaborationServer {
             temporary = Files.createTempFile(configPath().getParent(), "yangworldmap-policy-", ".toml");
             if (Files.exists(configPath())) Files.copy(configPath(), temporary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             try (FileConfig file = FileConfig.builder(temporary).sync().build()) {
-                file.load(); file.set("op_exempt", candidate.exemptOperators); file.set("version", candidate.version);
+                try { file.load(); } catch (RuntimeException ignored) { /* overwrite corrupt file */ }
+                file.set("op_exempt", candidate.exemptOperators); file.set("version", candidate.version);
                 file.set("rules_json", GSON.toJson(candidate.rules)); file.save();
             }
             try { Files.move(temporary, configPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); }
@@ -180,7 +181,8 @@ public final class CollaborationServer {
         }
         return snapshot.values().computeIfAbsent(node.getNodeName(), ignored -> PermissionAPI.getPermission(p, node));
     }
-    private static boolean admin(ServerPlayer p) { return level(p, PermissionLevel.ADMINS) || permission(p, ADMIN); }
+    private static boolean admin(ServerPlayer p) { return permission(p, ADMIN); }
+    private static String truncate(String s, int max) { return s == null || s.length() <= max ? s : s.substring(0, max); }
     private static boolean canSend(ServerPlayer p, String kind) {
         String capability = Network.capabilityFor(kind);
         return capability != null && CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability) && inSession(p) && NetworkRegistry.hasChannel(p.connection, Network.Clientbound.TYPE.id());
@@ -245,8 +247,12 @@ public final class CollaborationServer {
     }
     public static void receive(ServerPlayer p, Network.Serverbound packet) {
         ensureServer(p.level().getServer());
+        long now = System.nanoTime();
+        Long last = REQUEST_TIMES.get(p.getUUID());
+        boolean throttled = last != null && now - last < 250_000_000L;
         if (packet.kind().equals("hello")) {
-            if (inSession(p)) return;
+            if (inSession(p) || throttled) return;
+            REQUEST_TIMES.put(p.getUUID(), now);
             Set<String> common = Network.negotiate(packet.json());
             if (common != null && NetworkRegistry.hasChannel(p.connection, Network.Clientbound.TYPE.id())) {
                 SESSIONS.put(p.getUUID(), p.connection); CAPABILITIES.put(p.getUUID(), common); snapshot(p);
@@ -256,9 +262,7 @@ public final class CollaborationServer {
         if (!inSession(p)) return;
         String capability = Network.capabilityFor(packet.kind());
         if (capability == null || !CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability)) return;
-        long now = System.nanoTime();
-        Long last = REQUEST_TIMES.get(p.getUUID());
-        if (last != null && now - last < 250_000_000L) {
+        if (throttled) {
             // A dropped save must not look like success to the admin.
             if (packet.kind().equals("update_policy")) send(p, "policy_error", "Policy not saved: too many requests, try again");
             return;
@@ -278,7 +282,7 @@ public final class CollaborationServer {
                 save(incoming); policy = incoming; policyError = null; CONTEXTS.clear();
                 broadcastPolicy();
             } catch (RuntimeException ex) {
-                send(p, "policy_error", "Invalid policy: " + ex.getMessage());
+                send(p, "policy_error", truncate("Invalid policy: " + Objects.toString(ex.getMessage(), "error"), 512));
             }
         }
     }
@@ -378,15 +382,19 @@ public final class CollaborationServer {
             ChunkActionRequest req = GSON.fromJson(json, ChunkActionRequest.class);
             if (req == null || req.action() == null || !Set.of("claim", "unclaim", "forceload", "unforceload").contains(req.action())
                     || req.dimension() == null || net.minecraft.resources.Identifier.tryParse(req.dimension()) == null
+                    || req.minChunkX() < -1_875_000 || req.maxChunkX() > 1_875_000
+                    || req.minChunkZ() < -1_875_000 || req.maxChunkZ() > 1_875_000
                     || req.minChunkX() > req.maxChunkX() || req.minChunkZ() > req.maxChunkZ()) {
                 send(p, "chunk_action_result", new ChunkActionResult(false, "", "Invalid chunk action request"));
                 return;
             }
-            long count = (long) (req.maxChunkX() - req.minChunkX() + 1) * (long) (req.maxChunkZ() - req.minChunkZ() + 1);
-            if (count > 256) {
+            long dx = (long) req.maxChunkX() - req.minChunkX() + 1L;
+            long dz = (long) req.maxChunkZ() - req.minChunkZ() + 1L;
+            if (dx <= 0 || dz <= 0 || dx > 256 || dz > 256 || dx * dz > 256) {
                 send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "Selection too large"));
                 return;
             }
+            long count = dx * dz;
             ChunkActionHandler handler = chunkActionHandler;
             if (handler != null) {
                 ChunkActionResult result = handler.handle(p, req);
@@ -411,9 +419,9 @@ public final class CollaborationServer {
                     return;
                 }
                 boolean load = req.action().equals("forceload");
-                for (int cx = req.minChunkX(); cx <= req.maxChunkX(); cx++) {
-                    for (int cz = req.minChunkZ(); cz <= req.maxChunkZ(); cz++) {
-                        target.setChunkForced(cx, cz, load);
+                for (long ox = 0; ox < dx; ox++) {
+                    for (long oz = 0; oz < dz; oz++) {
+                        target.setChunkForced((int) (req.minChunkX() + ox), (int) (req.minChunkZ() + oz), load);
                     }
                 }
                 send(p, "chunk_action_result", new ChunkActionResult(true, req.action(), count + " chunk(s)"));
@@ -421,7 +429,8 @@ public final class CollaborationServer {
             }
             send(p, "chunk_action_result", new ChunkActionResult(false, req.action(), "No claim provider installed on server"));
         } catch (RuntimeException ex) {
-            send(p, "chunk_action_result", new ChunkActionResult(false, "", Objects.toString(ex.getMessage(), "error")));
+            LOG.warn("Chunk action failed for {}", p.getGameProfile().name(), ex);
+            send(p, "chunk_action_result", new ChunkActionResult(false, "", "Chunk action failed"));
         }
     }
     /** Publish a dimension's visible claim layer, supplied by a server-side integration. */
@@ -496,7 +505,7 @@ public final class CollaborationServer {
     }
     private static void commands(RegisterCommandsEvent e) {
         e.getDispatcher().register(Commands.literal("yangworldmap").then(Commands.literal("policy")
-            .requires(src -> src.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.ADMINS)) || src.getEntity() instanceof ServerPlayer p && admin(p))
+            .requires(src -> src.getEntity() instanceof ServerPlayer p ? admin(p) : src.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.ADMINS)))
             .then(Commands.literal("reload").executes(ctx -> { ensureServer(ctx.getSource().getServer()); if (!load()) { ctx.getSource().sendFailure(Component.literal(policyError)); return 0; } broadcastPolicy(); ctx.getSource().sendSuccess(() -> Component.literal("Policy reloaded"), true); return 1; }))
             .then(Commands.literal("get").then(Commands.argument("key", StringArgumentType.word()).executes(ctx -> {
                 ensureServer(ctx.getSource().getServer()); String key = StringArgumentType.getString(ctx, "key");
