@@ -82,7 +82,8 @@ public final class LocalWorldIdentity {
         Path temporary = Files.createTempFile(path.getParent(), ".ywm-identity-", ".tmp");
         try {
             Files.writeString(temporary, value, StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
-            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            try { Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
         } finally {
             Files.deleteIfExists(temporary);
         }

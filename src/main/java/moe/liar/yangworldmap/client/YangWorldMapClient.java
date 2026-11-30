@@ -26,7 +26,15 @@ public final class YangWorldMapClient {
         var bus = NeoForge.EVENT_BUS;
         bus.addListener((ClientTickEvent.Post e) -> MapClient.get().tick());
         moe.liar.yangworldmap.client.render.WorldMarkers.register(bus);
-        bus.addListener((ClientPlayerNetworkEvent.LoggingOut e) -> ClientBridge.disconnectedFromServer());
+        bus.addListener((ClientPlayerNetworkEvent.LoggingIn e) -> {
+            boolean initialized = MapClient.getIfInitialized() != null;
+            MapClient.get();
+            if (initialized) ClientBridge.disconnectedFromServer();
+        });
+        bus.addListener((ClientPlayerNetworkEvent.LoggingOut e) -> {
+            ClientBridge.disconnectedFromServer();
+            moe.liar.yangworldmap.client.identity.WorldIdentity.clearPendingRealmId();
+        });
         bus.addListener((GameShuttingDownEvent e) -> MapClient.shutdownIfPresent());
         bus.addListener((ChunkEvent.Load e) -> {
             var client = MapClient.getIfInitialized();

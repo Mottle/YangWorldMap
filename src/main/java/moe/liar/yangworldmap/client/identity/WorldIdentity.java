@@ -34,7 +34,8 @@ public final class WorldIdentity {
     private MapInstance selectedInstance;
     private String selectedBinding, selectedFingerprint;
     private int selectedGeneration;
-    private boolean declined, awaitingChoice;
+    private boolean declined, awaitingChoice, waitingForServerIdentity;
+    private long serverIdentityWaitStart;
     private ClientPacketListener cachedConnection;
     private String cachedBinding;
     private LocalWorldIdentity localIdentity;
@@ -43,7 +44,12 @@ public final class WorldIdentity {
 
     public WorldIdentity(WorldDataStore store) { this.store = Objects.requireNonNull(store); }
     public static void setPendingRealmId(long id) { pendingRealmId = id; }
-    public void setServerIdentity(String id) { serverIdentity = id == null || id.isBlank() ? null : id; }
+    public static void clearPendingRealmId() { pendingRealmId = null; }
+    public void setServerIdentity(String id) {
+        serverIdentity = id == null || id.isBlank() ? null : id;
+        if (serverIdentity != null) waitingForServerIdentity = false;
+    }
+    public void cancelServerIdentityWait() { waitingForServerIdentity = false; }
     public String binding() { return binding; }
     public String fingerprint() { return fingerprint; }
     /** Number of local identity load attempts, including failures, over this object's lifetime. */
@@ -71,8 +77,9 @@ public final class WorldIdentity {
                 cachedIdentityError = null;
                 String nextBinding;
                 Long realmId = pendingRealmId;
-                pendingRealmId = null;
                 if (minecraft.getSingleplayerServer() != null) {
+                    pendingRealmId = null;
+                    waitingForServerIdentity = false;
                     localIdentityLoads++;
                     try {
                         localIdentity = LocalWorldIdentity.load(minecraft.gameDirectory.toPath(),
@@ -85,15 +92,20 @@ public final class WorldIdentity {
                     nextBinding = "singleplayer:" + localIdentity.id();
                 } else {
                     ServerData server = minecraft.getCurrentServer();
-                    if (server == null) nextBinding = null;
+                    if (server == null) { pendingRealmId = null; nextBinding = null; }
                     else if (server.isRealm()) nextBinding = realmId == null ? null : "realm:" + realmId;
-                    else if (server.isLan()) {
-                        String host = addressHost(server.ip);
-                        nextBinding = host == null || server.name == null || server.name.isBlank() ? null : "lan:" + host + ":" + server.name.trim();
-                    } else {
-                        String address = normalizeAddress(server.ip);
-                        nextBinding = address == null ? null : "address:" + address;
+                    else {
+                        pendingRealmId = null;
+                        if (server.isLan()) {
+                            String host = addressHost(server.ip);
+                            nextBinding = host == null || server.name == null || server.name.isBlank() ? null : "lan:" + host + ":" + server.name.trim();
+                        } else {
+                            String address = normalizeAddress(server.ip);
+                            nextBinding = address == null ? null : "address:" + address;
+                        }
                     }
+                    waitingForServerIdentity = serverIdentity == null && connection.hasChannel(moe.liar.yangworldmap.network.Network.Clientbound.TYPE);
+                    if (waitingForServerIdentity) serverIdentityWaitStart = System.nanoTime();
                 }
                 cachedBinding = nextBinding;
                 cachedConnection = connection;
@@ -125,6 +137,11 @@ public final class WorldIdentity {
             WorldProfile profile = profiles.size() == 1 ? profiles.get(0) : null;
             boolean copied = localIdentity != null && localIdentity.change() == LocalWorldIdentity.PathChange.COPIED;
             if (awaitingChoice || b == null || profiles.size() > 1 || copied) return new Resolution(profile, null, b, fp, true);
+            if (waitingForServerIdentity) {
+                if (serverIdentity == null && System.nanoTime() - serverIdentityWaitStart < 2_000_000_000L)
+                    return new Resolution(profile, null, b, fp, false);
+                waitingForServerIdentity = false;
+            }
             Decision decision = decide(profile, localIdentity != null, dim, fp);
             switch (decision.outcome()) {
                 case WAIT -> { return new Resolution(profile, null, b, fp, false); }
@@ -247,8 +264,8 @@ public final class WorldIdentity {
     public void skip(WorldProfile profile) { selectedProfile = profile; selectedInstance = null; awaitingChoice = false; declined = true; }
     public void reset() {
         binding = fingerprint = dimension = serverIdentity = selectedBinding = selectedFingerprint = null;
-        selectedLevel = null; selectedProfile = null; selectedInstance = null; awaitingChoice = declined = false;
-        cachedConnection = null; cachedBinding = null; localIdentity = null; cachedIdentityError = null; pendingRealmId = null;
+        selectedLevel = null; selectedProfile = null; selectedInstance = null; awaitingChoice = declined = waitingForServerIdentity = false;
+        cachedConnection = null; cachedBinding = null; localIdentity = null; cachedIdentityError = null;
     }
 
     public static String normalizeAddress(String input) {

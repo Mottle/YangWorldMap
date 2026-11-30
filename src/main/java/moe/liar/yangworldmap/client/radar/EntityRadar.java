@@ -173,10 +173,11 @@ public final class EntityRadar {
             if (cave && (layer < 0 || entityLayer != layer)) return null;
             String original = category(entity);
             if (serverDenials.get(original)) return null;
+            if (entity.isInvisible() && !settings.bool("radar.showInvisible", instance, dimension)) return null;
             if (entity instanceof Player) {
                 if (!settings.bool("player.showOthers", instance, dimension)) return null;
-                if (entity.isInvisible() && (!settings.bool("radar.showInvisible", instance, dimension) || !settings.bool("player.showInvisible", instance, dimension))) return null;
-                if (entity.isShiftKeyDown() && (!settings.bool("radar.showSneaking", instance, dimension) || !settings.bool("player.showSneaking", instance, dimension))) return null;
+                if (entity.isInvisible() && !settings.bool("player.showInvisible", instance, dimension)) return null;
+                if ((entity.isShiftKeyDown() || entity.isCrouching()) && (!settings.bool("radar.showSneaking", instance, dimension) || !settings.bool("player.showSneaking", instance, dimension))) return null;
                 if (entity.isSpectator() && !settings.bool("radar.showSpectators", instance, dimension)) return null;
             }
             String type = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();

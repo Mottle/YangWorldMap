@@ -43,10 +43,14 @@ public final class MapChat {
         String name = shared ? text.substring(text.indexOf("[YWM]")+5).strip() : senderName(event);
         var label=X_LABEL.matcher(name);
         int start = label.find() ? label.start() : -1;
-        if (shared && start > 0) name = name.substring(0,start).strip();
-        Waypoint point = parse(text,name.length() > 80 ? name.substring(0,80) : name);
+        if (shared && start >= 0) name = name.substring(0,start).strip();
+        String cappedName = name.length() > 80 ? name.substring(0,80) : name;
+        Waypoint point = parse(text,cappedName);
         if (point == null) return;
-        if (!shared) point.name=name+" · "+Math.round(point.x)+(point.y==null?"":" "+Math.round(point.y))+" "+Math.round(point.z);
+        if (!shared) {
+            String full = cappedName+" · "+Math.round(point.x)+(point.y==null?"":" "+Math.round(point.y))+" "+Math.round(point.z);
+            point.name = full.length() > 80 ? full.substring(0,80) : full;
+        }
         String token = UUID.randomUUID().toString();
         PREVIEWS.put(token,point); while (PREVIEWS.size() > 128) PREVIEWS.remove(PREVIEWS.keySet().iterator().next());
         event.setMessage(event.getMessage().copy().append(Component.translatable(shared ? "yangworldmap.chat.preview" : "yangworldmap.chat.mark")

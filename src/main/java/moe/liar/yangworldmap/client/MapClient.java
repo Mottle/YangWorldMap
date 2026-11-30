@@ -90,6 +90,7 @@ public final class MapClient implements ClientBridge {
     private final Set<String> unsavedDeaths = new HashSet<>();
     private Waypoint pendingDeath;
     private Waypoint portalDestination;
+    private boolean portalNeedsReplan;
     private String portalDestinationDimension;
     private String portalEntranceId, portalExitId;
     private final Set<String> knownPersonalWaypointIds = new HashSet<>();
@@ -289,7 +290,8 @@ public final class MapClient implements ClientBridge {
             boolean confirmDimension = lastLevel != null && dimensionChanged;
             lastLevel = minecraft.level; dimension = newDimension;
             if (portalDestination == null) activeRoute = null;
-            radar.clear(); collaboration.clearTeam(); trackedPlayer = null; underground = false; caveTransitionTicks = 0;
+            portalNeedsReplan = portalDestination != null;
+            radar.clear(); collaboration.clearTeam(); setTrackedPlayer(null); underground = false; caveTransitionTicks = 0;
             candidateUnderground = false; layer = 0; fixedLayer = false; configuredFollowLayer = null; track.disconnect(); navigation.clear(); skip = false;
             resolveIdentity(true, confirmDimension && enabled("profile.confirmDimensionChange"));
         } else if (ticks % 20 == 0) resolveIdentity(false, false);
@@ -304,12 +306,17 @@ public final class MapClient implements ClientBridge {
         updateCave();
         MapUi.tick();
         handleKeys();
-        if (!enabled("navigation.enabled")) { navigation.clear(); setTrackedPlayer(null); portalDestination = null; activeRoute = null; }
-        if (activeRoute != null && !routes.contains(activeRoute)) { activeRoute = null; navigation.clear(); portalDestination = null; }
+        if (!enabled("navigation.enabled")) { navigation.clear(); setTrackedPlayer(null); portalDestination = null; portalNeedsReplan = false; activeRoute = null; }
+        if (activeRoute != null && !routes.contains(activeRoute)) { activeRoute = null; navigation.clear(); portalDestination = null; portalNeedsReplan = false; }
         if (!active()) return;
         if (skip) { terrain.setRecording(false); radar.clear(); return; }
-        if (portalDestination != null && Objects.equals(portalDestination.dimension,dimension)) {
-            navigation.setTarget(portalDestination); portalDestination = null;
+        if (portalDestination != null) {
+            if (Objects.equals(portalDestination.dimension, dimension)) {
+                navigation.setTarget(portalDestination); portalDestination = null; portalNeedsReplan = false;
+            } else if (portalNeedsReplan) {
+                portalNeedsReplan = false;
+                if (!navigatePortalTarget(portalDestination)) cancelNavigation();
+            }
         }
         String allowed = settings.text("terrain.allowedDimensions", instance.id, dimension);
         boolean dimensionAllowed = allowed.equals("*") || Arrays.stream(allowed.split(",")).anyMatch(dimension::equals);
@@ -451,9 +458,8 @@ public final class MapClient implements ClientBridge {
             unsavedJourneys.remove(instance.id, activeJourney);
         activeJourney = null;
         instance = null; terrainReady = false; points = new ArrayList<>(); groups = new ArrayList<>(); routes = new ArrayList<>(); track = new Track();
-        pendingDeath = null; deathTracker.reset(); navigation.clear(); portalDestination = null; activeRoute = null; temporarySource = temporaryPermanent = null; setTrackedPlayer(null); radar.clear();
+        pendingDeath = null; deathTracker.reset(); navigation.clear(); portalDestination = null; portalNeedsReplan = false; activeRoute = null; temporarySource = temporaryPermanent = null; setTrackedPlayer(null); radar.clear();
         waypointRevision++;
-        collaboration.clearShared();
         underground = candidateUnderground = false; caveTransitionTicks = 0; fixedLayer = false; layer = 0;
         terrain.activate(null, dimension);
     }
@@ -573,7 +579,8 @@ public final class MapClient implements ClientBridge {
      * ACCEPTED_PENDING retains edits for retry if either write fails. */
     public SaveResult acceptWaypoint(Waypoint point) {
         if (!active() || dataReadOnly()) { notify("yangworldmap.ui.save_failed", dataError == null ? Component.translatable("yangworldmap.client.select_profile_instance").getString() : dataError, "warning"); return SaveResult.REJECTED; }
-        if (point == null || point.id == null || point.id.isBlank() || !Double.isFinite(point.x) || !Double.isFinite(point.z) || point.y != null && !Double.isFinite(point.y) || point.name == null || point.name.isBlank()) return SaveResult.REJECTED;
+        if (point == null || point.id == null || point.id.isBlank() || point.group == null || point.dimension == null || point.dimension.isBlank()
+                || !Double.isFinite(point.x) || !Double.isFinite(point.z) || point.y != null && !Double.isFinite(point.y) || point.name == null || point.name.isBlank()) return SaveResult.REJECTED;
         point.updatedAt = System.currentTimeMillis();
         int index = -1; for (int n = 0; n < points.size(); n++) if (Objects.equals(points.get(n).id, point.id)) { index = n; break; }
         if (index < 0) points.add(point); else points.set(index, point);
@@ -596,8 +603,8 @@ public final class MapClient implements ClientBridge {
         else notify("yangworldmap.client.waypoint_write_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
         return saved;
     }
-    public void deleteWaypoint(Waypoint point) { if (dataReadOnly()) return; point.deletedAt = System.currentTimeMillis(); markWaypointsChanged(); saveWaypoint(point); }
-    public void restoreWaypoint(Waypoint point) { if (dataReadOnly()) return; point.deletedAt = 0; markWaypointsChanged(); saveWaypoint(point); }
+    public void deleteWaypoint(Waypoint point) { if (point == null || !active() || dataReadOnly()) return; point.deletedAt = System.currentTimeMillis(); markWaypointsChanged(); saveWaypoint(point); }
+    public void restoreWaypoint(Waypoint point) { if (point == null || !active() || dataReadOnly()) return; point.deletedAt = 0; markWaypointsChanged(); saveWaypoint(point); }
     public void temporaryTarget(double x, Double y, double z, String dim) {
         if (!enabled("navigation.enabled")) return;
         Waypoint point = newWaypoint(x,y,z,dim,"map"); point.name = Component.translatable("yangworldmap.client.temporary_target").getString(); point.type = "temporary";
@@ -606,11 +613,11 @@ public final class MapClient implements ClientBridge {
     public void navigateTo(Waypoint point) {
         activeRoute = null;
         if (!enabled("navigation.enabled")) return;
-        setTrackedPlayer(null); portalDestination = null; navigation.setTarget(point);
+        setTrackedPlayer(null); portalDestination = null; portalNeedsReplan = false; navigation.setTarget(point);
     }
-    public void cancelNavigation() { activeRoute = null; portalDestination = null; setTrackedPlayer(null); navigation.clear(); }
+    public void cancelNavigation() { activeRoute = null; portalDestination = null; portalNeedsReplan = false; setTrackedPlayer(null); navigation.clear(); }
     private void setTrackedPlayer(String id) { if(!Objects.equals(id,trackedPlayer))trackedWaypoint=null;trackedPlayer = id; radar.setSelectedTarget(id); }
-    public void trackPlayer(String id) { activeRoute = null; if (!enabled("navigation.enabled")) { setTrackedPlayer(null); navigation.clear(); portalDestination = null; return; } portalDestination = null; setTrackedPlayer(id); if (id == null) navigation.clear(); else updateTrackedPlayer(); }
+    public void trackPlayer(String id) { activeRoute = null; if (!enabled("navigation.enabled")) { setTrackedPlayer(null); navigation.clear(); portalDestination = null; portalNeedsReplan = false; return; } portalDestination = null; portalNeedsReplan = false; setTrackedPlayer(id); if (id == null) navigation.clear(); else updateTrackedPlayer(); }
     /** Save the current temporary target as a permanent waypoint and keep it selected. */
     public boolean saveTemporaryTarget() {
         Waypoint target = navigation.target();
@@ -650,13 +657,13 @@ public final class MapClient implements ClientBridge {
     }
     private boolean navigatePortalTarget(Waypoint destination) {
         if (destination == null || destination.deletedAt != 0 || !active() || !enabled("navigation.enabled")) return false;
-        if (Objects.equals(destination.dimension,dimension)) { setTrackedPlayer(null); portalDestination = null; navigation.setTarget(destination); return true; }
+        if (Objects.equals(destination.dimension,dimension)) { setTrackedPlayer(null); portalDestination = null; portalNeedsReplan = false; navigation.setTarget(destination); return true; }
         var position = currentPosition();
         Waypoint entrance = points.stream().filter(p -> p.enabled && p.deletedAt == 0 && Objects.equals(p.dimension,dimension) && p.linkedPortalId != null)
             .filter(p -> points.stream().anyMatch(exit -> Objects.equals(exit.id, p.linkedPortalId) && exit.enabled && exit.deletedAt == 0 && Objects.equals(exit.dimension,destination.dimension)))
             .min(Comparator.comparingDouble(p -> Math.hypot(p.x-position.x(),p.z-position.z()))).orElse(null);
         if (entrance == null) return false;
-        setTrackedPlayer(null); navigation.setTarget(entrance); portalDestination = destination; portalDestinationDimension = destination.dimension;
+        setTrackedPlayer(null); navigation.setTarget(entrance); portalDestination = destination; portalNeedsReplan = false; portalDestinationDimension = destination.dimension;
         portalEntranceId = entrance.id; portalExitId = entrance.linkedPortalId; return true;
     }
     public boolean canTeleport(String targetDimension, double x, Double y, double z) {
@@ -738,9 +745,9 @@ public final class MapClient implements ClientBridge {
     }
     private void handleKeys() {
         if (minecraft.screen != null) return;
-        while (MapKeys.MAP.consumeClick()) MapUi.openMap();
-        while (MapKeys.MANAGER.consumeClick()) MapUi.openWaypoints();
-        while (MapKeys.CREATE.consumeClick()) { var p = currentPosition(); if (p != null) createWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), dimension, "player"); }
+        if (MapKeys.MAP.consumeClick()) { while (MapKeys.MAP.consumeClick()) {} MapUi.openMap(); return; }
+        if (MapKeys.MANAGER.consumeClick()) { while (MapKeys.MANAGER.consumeClick()) {} MapUi.openWaypoints(); return; }
+        if (MapKeys.CREATE.consumeClick()) { while (MapKeys.CREATE.consumeClick()) {} var p = currentPosition(); if (p != null) { createWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), dimension, "player"); return; } }
         while (MapKeys.INSTANT.consumeClick()) { var p = currentPosition(); if (p != null) { Waypoint w = newWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), dimension, "player"); if (saveWaypoint(w)) notify("yangworldmap.client.waypoint_created", w.name, "success"); } }
         while (MapKeys.HIDE.consumeClick()) {
             boolean before = enabled("minimap.enabled");
@@ -749,11 +756,14 @@ public final class MapClient implements ClientBridge {
             if (after != before) notify(after ? "yangworldmap.ui.shortcut_minimap_shown" : "yangworldmap.ui.shortcut_minimap_hidden", "", "info");
         }
         while (MapKeys.MODE.consumeClick()) {
-            String before = mode;
-            String next = mode.equals("auto") ? "surface" : mode.equals("surface") ? "cave" : "auto";
-            if (setMode(next) && !mode.equals(before)) notify("yangworldmap.ui.shortcut_mode", Component.translatable("yangworldmap.ui." + mode).getString(), "info");
+            String before = mode, candidate = mode;
+            for (int step = 0; step < 3; step++) {
+                candidate = candidate.equals("auto") ? "surface" : candidate.equals("surface") ? "cave" : "auto";
+                if (setMode(candidate)) break;
+            }
+            if (!mode.equals(before)) notify("yangworldmap.ui.shortcut_mode", Component.translatable("yangworldmap.ui." + mode).getString(), "info");
         }
-        while (MapKeys.LAYOUT.consumeClick()) MapUi.openHudEditor();
+        if (MapKeys.LAYOUT.consumeClick()) { while (MapKeys.LAYOUT.consumeClick()) {} MapUi.openHudEditor(); return; }
         while (MapKeys.PRESET.consumeClick()) {
             String before = settings.text("minimap.preset.active", instanceId(), dimension);
             String next = before.equals("corner") ? "large" : before.equals("large") ? "none" : "corner";
@@ -834,19 +844,27 @@ public final class MapClient implements ClientBridge {
         for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) persistJourney(entry.getKey(), entry.getValue());
     }
     public void saveJourney() { persistJourney(); }
-    public void shutdown() { persistJourney(); terrain.close(); settings.save(); }
+    public void shutdown() {
+        persistJourney();
+        terrain.close();
+        if (!settings.isReadOnly()) {
+            try { settings.save(); }
+            catch (RuntimeException ex) { YangWorldMap.LOGGER.warn("Failed to save settings on shutdown", ex); }
+        }
+    }
     @Override public void disconnected() {
         dimensionModes.clear();trackedWaypoint=null;
         MapChat.clearPreviews();
         persistJourney(); terrain.flush(); terrain.activate(null, dimension); radar.clear(); navigation.clear(); track.disconnect();
         collaboration.clearAll(settings); identity.reset(); MapUi.disconnect(); resetInstance(); profile = null; dataError = null;
         trackedPlayer = null; lastLevel = null; pendingDeath = null; deathTracker.reset();
-        admin = false; operatorLevel = 0; claimActionsSupported = false; skip = false; portalDestination = null; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();
+        admin = false; operatorLevel = 0; claimActionsSupported = false; skip = false; portalDestination = null; portalNeedsReplan = false; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();
     }
     @Override public void capabilitiesChanged(boolean compatible, Set<String> capabilities) {
         protocolCompatible = compatible;
         negotiatedCapabilities = compatible ? Set.copyOf(capabilities) : Set.of();
         collaboration.capabilitiesChanged(compatible, negotiatedCapabilities);
+        if (!compatible || !negotiatedCapabilities.contains("identity")) identity.cancelServerIdentityWait();
         if (!compatible || !negotiatedCapabilities.contains("policy")) collaboration.clearPolicy(settings);
         if (!compatible || !negotiatedCapabilities.contains("chunk_actions")) claimActionsSupported = false;
         if (!compatible) notify("yangworldmap.protocol.incompatible.title", Component.translatable("yangworldmap.protocol.incompatible.message").getString(), "warning");
