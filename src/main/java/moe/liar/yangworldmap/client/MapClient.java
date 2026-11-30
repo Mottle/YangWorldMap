@@ -23,9 +23,13 @@ import java.util.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
@@ -503,14 +507,57 @@ public final class MapClient implements ClientBridge {
             if (player.getY() < bottom - 2 || player.getY() >= bottom + height + 2 || ticks < 3) layer = candidateLayer;
         }
         BlockPos head = BlockPos.containing(player.getX(), player.getEyeY(), player.getZ());
-        int surface = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, head.getX(), head.getZ());
-        boolean next = underground ? head.getY() < surface - 4 && level.getBrightness(LightLayer.SKY, head) == 0
-            : head.getY() < surface - 8 && level.getBrightness(LightLayer.SKY, head) == 0;
+        boolean next = isInCave(level, head, underground);
         if (next != candidateUnderground) { candidateUnderground = next; caveTransitionTicks = 0; }
         if (++caveTransitionTicks >= 20) underground = candidateUnderground;
         int min = settings.integer("cave.minY", instanceId(), dimension), max = settings.integer("cave.maxY", instanceId(), dimension);
         int currentFloor = level.getMinY() + layer * height;
         if (currentFloor < min || currentFloor > max) { boolean fixed = fixedLayer; setLayer(layer); fixedLayer = fixed; }
+    }
+    static boolean isNaturalCaveRoof(BlockState state) {
+        if (state == null || state.isAir()) return false;
+        return state.is(BlockTags.BASE_STONE_OVERWORLD)
+                || state.is(BlockTags.BASE_STONE_NETHER)
+                || state.is(BlockTags.DIRT)
+                || state.is(BlockTags.SAND)
+                || state.is(BlockTags.TERRACOTTA)
+                || state.is(Blocks.GRAVEL)
+                || state.is(Blocks.SANDSTONE)
+                || state.is(Blocks.RED_SANDSTONE)
+                || state.is(Blocks.ICE)
+                || state.is(Blocks.PACKED_ICE)
+                || state.is(Blocks.BLUE_ICE)
+                || state.is(Blocks.SNOW_BLOCK)
+                || state.is(Blocks.CLAY)
+                || state.is(Blocks.SCULK)
+                || state.is(Blocks.BEDROCK)
+                || state.is(Blocks.OBSIDIAN)
+                || state.is(Blocks.BASALT)
+                || state.is(Blocks.BLACKSTONE);
+    }
+    private static boolean isInCave(ClientLevel level, BlockPos head, boolean currentlyUnderground) {
+        if (level.getBrightness(LightLayer.SKY, head) > 0) return false;
+        int surface = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, head.getX(), head.getZ());
+        int depthBelowSurface = surface - head.getY();
+        if (depthBelowSurface < (currentlyUnderground ? 4 : 8)) return false;
+        int topScan = Math.min(surface, head.getY() + 16);
+        int solidRoof = 0, naturalRoof = 0;
+        for (int y = head.getY() + 1; y <= topScan; y++) {
+            BlockState state = level.getBlockState(new BlockPos(head.getX(), y, head.getZ()));
+            if (state.isAir() || !state.canOcclude()) continue;
+            solidRoof++;
+            if (isNaturalCaveRoof(state)) naturalRoof++;
+        }
+        if (depthBelowSurface < 14) {
+            if (naturalRoof < 2) return false;
+            int openNeighbors = 0;
+            int[][] offsets = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}};
+            for (int[] off : offsets) {
+                if (level.getBrightness(LightLayer.SKY, head.offset(off[0], 0, off[1])) >= 4) openNeighbors++;
+            }
+            if (openNeighbors >= 2) return false;
+        }
+        return solidRoof >= 1 || depthBelowSurface >= 14;
     }
     public Waypoint newWaypoint(double x, Double y, double z, String dim, String source) {
         Waypoint point = new Waypoint(); point.name = Component.translatable("yangworldmap.client.default_waypoint", points.stream().filter(w -> w.deletedAt == 0).count() + 1).getString();
