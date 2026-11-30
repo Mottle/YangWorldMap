@@ -53,7 +53,8 @@ final class RenderTileFiles {
             }
             commit.commit(() -> {
                 Files.createDirectories(path.getParent());
-                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                try { Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+                catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING); }
             });
         } finally { Files.deleteIfExists(temp); }
     }

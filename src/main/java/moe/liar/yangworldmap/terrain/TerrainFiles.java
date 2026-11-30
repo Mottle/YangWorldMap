@@ -28,7 +28,10 @@ final class TerrainFiles {
         Path temp = Files.createTempFile(target.getParent(), prefix, ".tmp");
         try {
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))) { body.write(out); }
-            commit.commit(() -> Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING));
+            commit.commit(() -> {
+                try { Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+                catch (java.nio.file.AtomicMoveNotSupportedException ex) { Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING); }
+            });
         } finally { Files.deleteIfExists(temp); }
     }
     static void replace(Path target, String prefix, Body body) throws IOException { replace(target, prefix, body, IoAction::run); }

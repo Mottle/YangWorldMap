@@ -1076,6 +1076,30 @@ final class TerrainVerification {
             int gridPx = overlayImg.getRGB(-48 + 64, 4);
             int basePx = dayImg.getRGB(-48 + 64, 4);
             check(gridPx != basePx, "Chunk grid line alters exported pixel at chunk boundary x=-48");
+
+            check(engine.cachedHeight(dim, -1, -32, 32) != null, "cachedHeight returns recorded height without loading");
+            boolean overflowRejected = false;
+            try { engine.refreshChunks(dim, -1, Integer.MIN_VALUE, 0, Integer.MAX_VALUE, 0); }
+            catch (IllegalArgumentException expected) { overflowRejected = true; }
+            check(overflowRejected, "refreshChunks rejects overflowing chunk range");
+
+            Path nestedPng = root.resolve("missing-dir/nested/export.png");
+            engine.exportRegion(nestedPng, -1, -64, 0, -1, 63,
+                    new TerrainEngine.ExportOptions(dayReq, false, false, List.of(), List.of(), List.of())).get();
+            check(Files.isRegularFile(nestedPng), "exportRegion creates missing parent directories");
+
+            var dirtyField = rd.getClass().getDeclaredField("dirty");
+            dirtyField.setAccessible(true);
+            dirtyField.setBoolean(rd, true);
+            check(engine.flushResult().success(), "Persist test columns before session-only clear check");
+            engine.setDiskWrites(false);
+            engine.clearChunks(dim, -1, -2, 0, -2, 0).get();
+            check(engine.cachedHeight(dim, -1, -32, 0) == null, "clearChunks clears columns during session-only mode");
+            engine.setDiskWrites(true);
+            engine.flushResult();
+            engine.column(dim, -1, -32, 0);
+            ((java.util.concurrent.ExecutorService) field(engine, "worker")).submit(() -> {}).get();
+            check(engine.cachedHeight(dim, -1, -32, 0) != null, "Session-only clearChunks is discarded when disk writes re-enable");
         }
     }
 }
