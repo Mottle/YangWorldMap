@@ -46,7 +46,8 @@
       "rowSpan": 214
     },
     "props": {
-      "showScrollbar": false
+      "showScrollbar": true,
+      "scrollbarGutter": "stable"
     },
     "children": [
       {
@@ -141,7 +142,7 @@
                 "id": "point_label",
                 "type": "fallacy:label",
                 "layout": {
-                  "columnSpan": 40,
+                  "columnSpan": 48,
                   "rowSpan": 20
                 },
                 "props": {
@@ -159,6 +160,8 @@
                 },
                 "props": {
                   "grow": 1,
+                  "shrink": 1,
+                  "minWidth": 80,
                   "placeholder": {
                     "translate": "yangworldmap.ui.exploration.point_placeholder"
                   }
@@ -178,11 +181,14 @@
                 "id": "teleport",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 76,
+                  "columnSpan": 64,
                   "rowSpan": 20
                 },
                 "props": {
                   "text": {
+                    "translate": "yangworldmap.ui.exploration.teleport_short"
+                  },
+                  "tooltip": {
                     "translate": "yangworldmap.ui.exploration.teleport"
                   }
                 },
@@ -358,6 +364,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
                       "placeholder": {
                         "translate": "yangworldmap.ui.exploration.route_placeholder"
                       }
@@ -381,6 +389,8 @@
                       "rowSpan": 20
                     },
                     "props": {
+                      "shrink": 1,
+                      "minWidth": 64,
                       "placeholder": {
                         "translate": "yangworldmap.ui.exploration.route_name"
                       }
@@ -430,6 +440,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
                       "placeholder": {
                         "translate": "yangworldmap.ui.exploration.routePoint"
                       }
@@ -449,7 +461,7 @@
                     "id": "routeAdd",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 72,
+                      "columnSpan": 78,
                       "rowSpan": 20
                     },
                     "props": {
@@ -730,7 +742,7 @@
                     "id": "trackSave",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 72,
+                      "columnSpan": 86,
                       "rowSpan": 20
                     },
                     "props": {
@@ -1134,7 +1146,9 @@
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 32
                     },
                     "bindings": {
                       "value": {
@@ -1164,7 +1178,9 @@
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 32
                     },
                     "bindings": {
                       "value": {
@@ -1194,7 +1210,9 @@
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 32
                     },
                     "bindings": {
                       "value": {
@@ -1224,7 +1242,9 @@
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 32
                     },
                     "bindings": {
                       "value": {

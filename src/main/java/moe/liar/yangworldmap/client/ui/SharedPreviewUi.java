@@ -18,14 +18,8 @@ final class SharedPreviewUi {
     private SharedPreviewUi(){}
     private static Component t(String s){return Component.translatable("yangworldmap.ui."+s);}
     static void register(RegisterUiEvent event){
-        var b=Ui.window(ID).title(t("shared_preview")).cellSize(6).contentSize(64,30);
-        b.add(Ui.node("details","fallacy:text_block").at(1,1).size(62,10).bind("text","details"));
-        b.add(Ui.node("group","fallacy:dropdown").at(1,12).size(30,5).bind("options","groups").bind("value","group","write"));
-        b.add(Ui.textField("newGroup").at(32,12).size(31,5).property("placeholder",t("new_group")).bind("value","newGroup","write"));
-        b.add(Ui.label("status").at(1,18).size(62,4).bind("text","status"));
-        b.add(Ui.button("save").at(1,23).size(20,5).text(t("save")).action("save"));
-        b.add(Ui.button("view").at(23,23).size(25,5).text(t("view_map")).action("view"));
-        event.registerDefinition(b.build(),SCHEMA); event.registerPreview(ID,() -> bindings(new Waypoint(),false));
+        event.registerDefinition(BundledLayouts.load("shared_preview"),SCHEMA);
+        event.registerPreview(ID,() -> bindings(new Waypoint(),false));
     }
     static void open(Waypoint waypoint){MapUi.openDocument(ID,bindings(waypoint,true));}
     static BindingContext bindings(Waypoint source,boolean live){

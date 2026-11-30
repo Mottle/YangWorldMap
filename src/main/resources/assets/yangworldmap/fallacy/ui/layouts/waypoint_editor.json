@@ -13,16 +13,20 @@
         { "translate": "yangworldmap.ui.waypoint_editor" }
       ]
     },
-    "contentSizing": "fixed",
-    "contentSize": [
+    "contentSizing": "viewport",
+    "minContentSize": [
       320,
-      236
+      170
     ],
     "minSize": [
       1,
       1
     ],
     "anchor": "center",
+    "initialSize": [
+      320,
+      224
+    ],
     "draggable": true,
     "resizable": true,
     "closable": false,
@@ -39,10 +43,11 @@
       "column": 0,
       "row": 0,
       "columnSpan": 320,
-      "rowSpan": 236
+      "rowSpan": 224
     },
     "props": {
-      "showScrollbar": true
+      "showScrollbar": true,
+      "scrollbarGutter": "stable"
     },
     "children": [
       {
@@ -50,7 +55,7 @@
         "type": "fallacy:column",
         "layout": {
           "columnSpan": 320,
-          "rowSpan": 236,
+          "rowSpan": 224,
           "column": 0,
           "row": 0
         },
@@ -59,7 +64,8 @@
           "alignment": "stretch",
           "padding": 8,
           "widthPercent": 100.0,
-          "heightPercent": 100.0
+          "heightPercent": 100.0,
+          "minHeight": 221
         },
         "children": [
           {
@@ -275,7 +281,7 @@
                 "id": "color_button",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 44,
+                  "columnSpan": 48,
                   "rowSpan": 20
                 },
                 "props": {
@@ -388,7 +394,7 @@
                 "id": "enabled_toggle",
                 "type": "fallacy:toggle",
                 "layout": {
-                  "columnSpan": 56,
+                  "columnSpan": 60,
                   "rowSpan": 16
                 },
                 "props": {
@@ -407,7 +413,7 @@
                 "id": "global_toggle",
                 "type": "fallacy:toggle",
                 "layout": {
-                  "columnSpan": 60,
+                  "columnSpan": 48,
                   "rowSpan": 16
                 },
                 "props": {
@@ -426,7 +432,7 @@
                 "id": "minimap_toggle",
                 "type": "fallacy:toggle",
                 "layout": {
-                  "columnSpan": 60,
+                  "columnSpan": 56,
                   "rowSpan": 16
                 },
                 "props": {
@@ -445,7 +451,7 @@
                 "id": "world_toggle",
                 "type": "fallacy:toggle",
                 "layout": {
-                  "columnSpan": 60,
+                  "columnSpan": 62,
                   "rowSpan": 16
                 },
                 "props": {
@@ -464,7 +470,7 @@
                 "id": "beam_toggle",
                 "type": "fallacy:toggle",
                 "layout": {
-                  "columnSpan": 52,
+                  "columnSpan": 46,
                   "rowSpan": 16
                 },
                 "props": {
@@ -627,7 +633,9 @@
                   "rowSpan": 20
                 },
                 "props": {
-                  "grow": 1
+                  "grow": 1,
+                  "shrink": 1,
+                  "minWidth": 40
                 },
                 "bindings": {
                   "text": {

@@ -41,16 +41,9 @@ final class WaypointManagerUi {
     static void register(RegisterUiEvent event) {
         event.registerDefinition(document(), SCHEMA);
         event.registerPreview(ID, () -> bindings(false));
-        event.registerDefinition(Ui.window(CONFIRM).title(t("delete")).cellSize(6).contentSize(54,24)
-                .add(Ui.node("message","fallacy:text_block").at(1,1).size(52,13).bind("text","message"))
-                .add(Ui.button("confirm").at(1,17).size(20,5).text(t("delete")).action("confirm"))
-                .add(Ui.button("cancel").at(23,17).size(20,5).text(t("cancel")).action("cancel")).build(), CONFIRM_SCHEMA);
+        event.registerDefinition(BundledLayouts.load("waypoint_delete"), CONFIRM_SCHEMA);
         event.registerPreview(CONFIRM, () -> confirm(1, "Preview", () -> {}, () -> {}));
-        event.registerDefinition(Ui.window(IMPORT).title(t("import_preview")).cellSize(6).contentSize(70,22)
-                .add(Ui.node("summary","fallacy:text_block").at(1,1).size(68,10).bind("text","summary"))
-                .add(Ui.button("unique").at(1,13).size(21,5).text(t("skip_duplicates")).action("unique"))
-                .add(Ui.button("all").at(24,13).size(21,5).text(t("include_duplicates")).action("all"))
-                .add(Ui.button("cancel").at(47,13).size(21,5).text(t("cancel")).action("cancel")).build(), IMPORT_SCHEMA);
+        event.registerDefinition(BundledLayouts.load("waypoint_import_confirm"), IMPORT_SCHEMA);
         event.registerPreview(IMPORT, () -> importConfirmation("Preview", ignored -> {}, () -> {}));
     }
     static void purgeExpired() {

@@ -22,23 +22,8 @@ final class PolicyUi {
     private PolicyUi() {}
     private static Component t(String key){return Component.translatable("yangworldmap.ui."+key);}
     static void register(RegisterUiEvent event){
-        var b=Ui.window(ID).title(t("policy")).cellSize(4).contentSize(96,52);
-        b.add(Ui.label("version").at(0,0).size(48,5).bind("text","version"));
-        b.add(Ui.node("exempt_operators","fallacy:toggle").at(49,0).size(47,5).property("text",t("policy_exempt_operators")).bind("value","exemptOperators","write"));
-        b.add(Ui.node("category","fallacy:dropdown").at(0,6).size(30,5).bind("options","categories").bind("value","category","write"));
-        b.add(Ui.node("key","fallacy:dropdown").at(31,6).size(65,5).bind("options","keys").bind("value","key","write"));
-        b.add(Ui.node("rules","fallacy:dropdown").at(0,12).size(65,5).bind("options","rules").bind("value","selected","write"));
-        b.add(Ui.button("add").at(66,12).size(14,5).text(t("policy_add_rule")).action("add"));
-        b.add(Ui.button("remove").at(81,12).size(15,5).text(t("policy_remove_rule")).action("remove"));
-        b.add(Ui.node("inspector","fallacy:property_inspector").at(0,18).size(96,22).property("targetType",TARGET).bind("value","properties","write"));
-        b.add(Ui.label("status").at(0,41).size(96,4).bind("text","status"));
-        b.add(Ui.button("refresh").at(0,46).size(28,5).text(t("refresh")).action("refresh"));
-        b.add(Ui.button("submit").at(30,46).size(30,5).text(t("policy_preview")).action("submit"));
-        event.registerDefinition(b.build(),SCHEMA); event.registerPreview(ID,()->bindings(false));
-        event.registerDefinition(Ui.window(CONFIRM).title(t("policy")).cellSize(4).contentSize(80,50)
-                .add(Ui.node("preview","fallacy:text_block").at(1,1).size(78,41).bind("text","preview"))
-                .add(Ui.button("confirm").at(1,44).size(30,5).text(t("submit_policy")).action("confirm"))
-                .add(Ui.button("cancel").at(33,44).size(24,5).text(t("cancel")).action("cancel")).build(),CONFIRM_SCHEMA);
+        event.registerDefinition(BundledLayouts.load("policy"),SCHEMA); event.registerPreview(ID,()->bindings(false));
+        event.registerDefinition(BundledLayouts.load("policy_confirm"),CONFIRM_SCHEMA);
         event.registerPreview(CONFIRM,()->confirmation(null,0));
     }
     private static BindingContext confirmation(String payload,long version){

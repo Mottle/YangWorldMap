@@ -28,23 +28,18 @@ final class SettingsUi {
     private static Component t(String key){return Component.translatable("yangworldmap.ui."+key);}
     static void register(RegisterUiEvent event){
         event.registerDefinition(BundledLayouts.load("settings"),SCHEMA);event.registerPreview(ID,()->bindings(false));
-        var columns=List.of(Map.of("field","key","label","Setting","width",24),Map.of("field","requested","label","Requested","width",15),Map.of("field","effective","label","Effective","width",15),Map.of("field","locked","label","Locked","width",10),Map.of("field","limit","label","Limit","width",20),Map.of("field","source","label","Source","width",15));
-        event.registerDefinition(Ui.window(PREVIEW).title(t("preview_preset")).cellSize(4).contentSize(100,52)
-            .add(Ui.node("changes","fallacy:table_view").at(0,0).size(100,39).property("itemsSource",PREVIEW_ROWS).property("rowHeight",3).property("columns",columns))
-            .add(Ui.label("status").at(0,40).size(100,5).bind("text","status"))
-            .add(Ui.button("confirm").at(0,46).size(25,5).text(t("apply_preset")).action("confirm"))
-            .add(Ui.button("cancel").at(27,46).size(25,5).text(t("cancel")).action("cancel")).build(),PREVIEW_SCHEMA);
+        event.registerDefinition(BundledLayouts.load("settings_preset_preview"),PREVIEW_SCHEMA);
         event.registerPreview(PREVIEW,()->presetPreview(List.of(),()->""));
     }
     static dev.fallacy.lib.ui.api.UiNode configure(dev.fallacy.lib.ui.api.UiNode node) {
         if ("changes".equals(node.id())) {
             var columns = List.of(
-                    Map.of("field", "key", "label", t("setting").getString(), "width", 24),
-                    Map.of("field", "requested", "label", t("requested").getString(), "width", 15),
-                    Map.of("field", "effective", "label", t("effective").getString(), "width", 15),
-                    Map.of("field", "locked", "label", t("locked").getString(), "width", 10),
-                    Map.of("field", "limit", "label", t("limit").getString(), "width", 20),
-                    Map.of("field", "source", "label", t("source").getString(), "width", 15));
+                    Map.of("field", "key", "label", t("setting").getString(), "width", -1),
+                    Map.of("field", "requested", "label", t("requested").getString(), "width", 58),
+                    Map.of("field", "effective", "label", t("effective").getString(), "width", 58),
+                    Map.of("field", "locked", "label", t("locked").getString(), "width", 44),
+                    Map.of("field", "limit", "label", t("limit").getString(), "width", 72),
+                    Map.of("field", "source", "label", t("source").getString(), "width", 54));
             return node.withProperty("columns", columns);
         }
         return node.children().isEmpty() ? node : node.withChildren(node.children().stream().map(SettingsUi::configure).toList());

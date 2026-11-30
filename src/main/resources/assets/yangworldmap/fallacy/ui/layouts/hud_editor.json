@@ -77,22 +77,22 @@
             "type": "fallacy:row",
             "layout": {
               "columnSpan": 320,
-              "rowSpan": 172
+              "rowSpan": 146
             },
             "props": {
               "position": "absolute",
               "justifyContent": "center",
               "left": 0,
               "right": 0,
-              "bottom": 32
+              "bottom": 30
             },
             "children": [
               {
                 "id": "controls",
                 "type": "fallacy:column",
                 "layout": {
-                  "columnSpan": 300,
-                  "rowSpan": 172
+                  "columnSpan": 312,
+                  "rowSpan": 146
                 },
                 "bindings": {
                   "hidden": {
@@ -103,18 +103,20 @@
                 "props": {
                   "alignment": "stretch",
                   "paint": {
-                    "type": "color",
-                    "color": "#E0161B22"
+                    "type": "rounded",
+                    "color": "#E61B1D21",
+                    "radius": 6,
+                    "borderColor": "#1FFFFFFF"
                   },
                   "padding": 6,
-                  "gap": 4
+                  "gap": 3
                 },
                 "children": [
                   {
                     "id": "header",
                     "type": "fallacy:row",
                     "layout": {
-                      "columnSpan": 288,
+                      "columnSpan": 300,
                       "rowSpan": 20
                     },
                     "props": {
@@ -125,7 +127,7 @@
                         "id": "title",
                         "type": "fallacy:label",
                         "layout": {
-                          "columnSpan": 60,
+                          "columnSpan": 74,
                           "rowSpan": 20
                         },
                         "props": {
@@ -138,7 +140,7 @@
                         "id": "preset",
                         "type": "fallacy:dropdown",
                         "layout": {
-                          "columnSpan": 100,
+                          "columnSpan": 92,
                           "rowSpan": 20
                         },
                         "bindings": {
@@ -148,6 +150,7 @@
                           }
                         },
                         "props": {
+                          "grow": 1,
                           "options": [
                             {
                               "value": "none",
@@ -174,7 +177,7 @@
                         "id": "reset",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 56,
+                          "columnSpan": 62,
                           "rowSpan": 20
                         },
                         "props": {
@@ -190,7 +193,7 @@
                         "id": "close",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 60,
+                          "columnSpan": 56,
                           "rowSpan": 20
                         },
                         "props": {
@@ -205,10 +208,10 @@
                     ]
                   },
                   {
-                    "id": "scope_row",
+                    "id": "sizing_options",
                     "type": "fallacy:row",
                     "layout": {
-                      "columnSpan": 288,
+                      "columnSpan": 300,
                       "rowSpan": 20
                     },
                     "props": {
@@ -219,7 +222,7 @@
                         "id": "scope",
                         "type": "fallacy:dropdown",
                         "layout": {
-                          "columnSpan": 200,
+                          "columnSpan": 116,
                           "rowSpan": 20
                         },
                         "bindings": {
@@ -244,29 +247,19 @@
                             }
                           ]
                         }
-                      }
-                    ]
-                  },
-                  {
-                    "id": "sizing_options",
-                    "type": "fallacy:row",
-                    "layout": {
-                      "columnSpan": 288,
-                      "rowSpan": 20
-                    },
-                    "props": {
-                      "gap": 4
-                    },
-                    "children": [
+                      },
                       {
                         "id": "auto_size",
                         "type": "fallacy:toggle",
                         "layout": {
-                          "columnSpan": 140,
+                          "columnSpan": 74,
                           "rowSpan": 20
                         },
                         "props": {
                           "text": {
+                            "translate": "yangworldmap.ui.hud_auto_size_short"
+                          },
+                          "tooltip": {
                             "translate": "yangworldmap.setting.minimap.autoSize"
                           }
                         },
@@ -281,10 +274,11 @@
                         "id": "enlarge_mode",
                         "type": "fallacy:dropdown",
                         "layout": {
-                          "columnSpan": 144,
+                          "columnSpan": 102,
                           "rowSpan": 20
                         },
                         "props": {
+                          "grow": 1,
                           "options": [
                             {
                               "value": "detail",
@@ -313,7 +307,7 @@
                     "id": "size_row",
                     "type": "fallacy:row",
                     "layout": {
-                      "columnSpan": 288,
+                      "columnSpan": 300,
                       "rowSpan": 14
                     },
                     "props": {
@@ -338,10 +332,11 @@
                         "id": "size",
                         "type": "fallacy:slider",
                         "layout": {
-                          "columnSpan": 208,
+                          "columnSpan": 220,
                           "rowSpan": 14
                         },
                         "props": {
+                          "grow": 1,
                           "min": 32.0,
                           "max": 1024.0,
                           "step": 1.0,
@@ -360,7 +355,7 @@
                     "id": "opacity_row",
                     "type": "fallacy:row",
                     "layout": {
-                      "columnSpan": 288,
+                      "columnSpan": 300,
                       "rowSpan": 14
                     },
                     "props": {
@@ -385,10 +380,11 @@
                         "id": "opacity",
                         "type": "fallacy:slider",
                         "layout": {
-                          "columnSpan": 208,
+                          "columnSpan": 220,
                           "rowSpan": 14
                         },
                         "props": {
+                          "grow": 1,
                           "min": 0.0,
                           "max": 1.0,
                           "step": 0.01
@@ -406,18 +402,18 @@
                     "id": "anchors",
                     "type": "fallacy:row",
                     "layout": {
-                      "columnSpan": 288,
+                      "columnSpan": 300,
                       "rowSpan": 20
                     },
                     "props": {
-                      "gap": 4
+                      "gap": 3
                     },
                     "children": [
                       {
                         "id": "tl",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 53,
+                          "columnSpan": 50,
                           "rowSpan": 20
                         },
                         "props": {
@@ -433,7 +429,7 @@
                         "id": "tr",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 53,
+                          "columnSpan": 56,
                           "rowSpan": 20
                         },
                         "props": {
@@ -449,7 +445,7 @@
                         "id": "bl",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 53,
+                          "columnSpan": 64,
                           "rowSpan": 20
                         },
                         "props": {
@@ -465,7 +461,7 @@
                         "id": "br",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 53,
+                          "columnSpan": 70,
                           "rowSpan": 20
                         },
                         "props": {
@@ -481,7 +477,7 @@
                         "id": "save",
                         "type": "fallacy:button",
                         "layout": {
-                          "columnSpan": 56,
+                          "columnSpan": 48,
                           "rowSpan": 20
                         },
                         "props": {
@@ -499,7 +495,7 @@
                     "id": "status",
                     "type": "fallacy:text_block",
                     "layout": {
-                      "columnSpan": 288,
+                      "columnSpan": 300,
                       "rowSpan": 24
                     },
                     "bindings": {
@@ -525,7 +521,7 @@
               "justifyContent": "center",
               "left": 0,
               "right": 0,
-              "bottom": 8
+              "bottom": 6
             },
             "children": [
               {

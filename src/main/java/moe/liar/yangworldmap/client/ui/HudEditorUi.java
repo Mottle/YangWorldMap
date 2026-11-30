@@ -1,7 +1,5 @@
 package moe.liar.yangworldmap.client.ui;
 
-import dev.fallacy.lib.ui.Ui;
-import dev.fallacy.lib.ui.api.WindowOptions;
 import dev.fallacy.lib.ui.binding.*;
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.client.MapClient;
@@ -20,43 +18,10 @@ final class HudEditorUi {
             .action("save").action("close").action("reset").action("togglePanel").action("topLeft").action("topRight").action("bottomLeft").action("bottomRight").build();
     private HudEditorUi() {}
     private static Component t(String key){return Component.translatable("yangworldmap.ui."+key);}
-    private static Ui.NodeBuilder pinned(String id,String type,int width,int height){return Ui.node(id,type).size(width,height).property("position","absolute");}
     /** Full-screen transparent canvas: the preview maps 1:1 to the real HUD, controls float in a docked panel. */
     static void register(RegisterUiEvent event){
-        var panel=Ui.column("controls").size(300,172).property("padding",6).property("gap",4).property("alignment","stretch")
-                .property("paint",Map.of("type","color","color","#E0161B22")).bind("hidden","panelHidden")
-                .child(Ui.row("header").size(288,20).property("gap",4)
-                        .child(Ui.label("title").size(60,20).text(t("hud_editor")))
-                        .child(Ui.node("preset","fallacy:dropdown").size(100,20).property("options",List.of(Map.of("value","none","label",Map.of("translate","yangworldmap.ui.hud_preset_none")),Map.of("value","corner","label",Map.of("translate","yangworldmap.ui.hud_preset_corner")),Map.of("value","large","label",Map.of("translate","yangworldmap.ui.hud_preset_large")))).bind("value","preset","write"))
-                        .child(Ui.button("reset").size(56,20).text(t("restore_default")).action("reset"))
-                        .child(Ui.button("close").size(60,20).text(t("close")).action("close")))
-                .child(Ui.row("scope_row").size(288,20).property("gap",4)
-                        .child(Ui.node("scope","fallacy:dropdown").size(200,20).property("options",List.of(Map.of("value","world","label",Map.of("translate","yangworldmap.ui.world_scope")),Map.of("value","global","label",Map.of("translate","yangworldmap.ui.global_scope")))).bind("value","scope","write")))
-                .child(Ui.row("sizing_options").size(288,20).property("gap",4)
-                        .child(Ui.node("auto_size","fallacy:toggle").size(140,20).property("text",Component.translatable("yangworldmap.setting.minimap.autoSize")).bind("value","autoSize","write"))
-                        .child(Ui.node("enlarge_mode","fallacy:dropdown").size(144,20).property("options",List.of(Map.of("value","detail","label",Map.of("translate","yangworldmap.ui.hud_enlarge_detail")),Map.of("value","area","label",Map.of("translate","yangworldmap.ui.hud_enlarge_area")))).bind("value","enlargeMode","write")))
-                .child(Ui.row("size_row").size(288,14).property("gap",4)
-                        .child(Ui.label("size_label").size(76,14).bind("text","sizeLabel"))
-                        .child(Ui.slider("size").size(208,14).property("min",32).property("max",1024).property("step",1).property("numberType","integer").bind("value","size","write")))
-                .child(Ui.row("opacity_row").size(288,14).property("gap",4)
-                        .child(Ui.label("opacity_label").size(76,14).bind("text","opacityLabel"))
-                        .child(Ui.slider("opacity").size(208,14).property("min",0).property("max",1).property("step",0.01).bind("value","opacity","write")))
-                .child(Ui.row("anchors").size(288,20).property("gap",4)
-                        .child(Ui.button("tl").size(53,20).text(t("top_left")).action("topLeft"))
-                        .child(Ui.button("tr").size(53,20).text(t("top_right")).action("topRight"))
-                        .child(Ui.button("bl").size(53,20).text(t("bottom_left")).action("bottomLeft"))
-                        .child(Ui.button("br").size(53,20).text(t("bottom_right")).action("bottomRight"))
-                        .child(Ui.button("save").size(56,20).text(t("save")).action("save")))
-                .child(Ui.node("status","fallacy:text_block").size(288,24).bind("text","status"));
-        var content=Ui.column("editor_content").size(320,200).property("widthPercent",100).property("heightPercent",100).property("alignment","stretch")
-                .child(pinned("preview","yangworldmap:hud_preview",320,200).property("left",0).property("right",0).property("top",0).property("bottom",0))
-                .child(pinned("dock","fallacy:row",320,172).property("left",0).property("right",0).property("bottom",32).property("justifyContent","center").child(panel))
-                .child(pinned("panel_toggle_bar","fallacy:row",320,20).property("left",0).property("right",0).property("bottom",8).property("justifyContent","center")
-                        .child(Ui.button("toggle_panel").size(96,20).bind("text","panelToggleLabel").action("togglePanel")));
-        var document=Ui.window(ID).title(t("hud_editor")).cellSize(1).viewportSized(true).minSize(1,1).contentSize(320,200)
-                .window(WindowOptions.builder().fillHost(true).draggable(false).resizable(false).closable(true).modal(false).pauseGame(false).drawBackground(false).minSize(1,1).chrome(WindowOptions.Chrome.NONE).build())
-                .root(Ui.node("root","fallacy:scroll_panel").size(320,200).property("showScrollbar",false).child(content).build()).build();
-        event.registerDefinition(document,SCHEMA);event.registerPreview(ID,()->bindings(new MapViewState(),false));
+        event.registerDefinition(BundledLayouts.load("hud_editor"),SCHEMA);
+        event.registerPreview(ID,()->bindings(new MapViewState(),false));
     }
     private static void close(){
         if(Minecraft.getInstance().screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host){var window=host.window(ID);if(window!=null)host.closeWindow(window);}

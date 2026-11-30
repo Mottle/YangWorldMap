@@ -46,7 +46,8 @@
       "rowSpan": 214
     },
     "props": {
-      "showScrollbar": false
+      "showScrollbar": true,
+      "scrollbarGutter": "stable"
     },
     "children": [
       {
@@ -148,7 +149,7 @@
                     "id": "profile_label",
                     "type": "fallacy:label",
                     "layout": {
-                      "columnSpan": 30,
+                      "columnSpan": 38,
                       "rowSpan": 20
                     },
                     "props": {
@@ -166,6 +167,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 60,
                       "tooltip": {
                         "translate": "yangworldmap.ui.profile_select"
                       }
@@ -185,7 +188,7 @@
                     "id": "instance_label",
                     "type": "fallacy:label",
                     "layout": {
-                      "columnSpan": 30,
+                      "columnSpan": 38,
                       "rowSpan": 20
                     },
                     "props": {
@@ -203,6 +206,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 60,
                       "tooltip": {
                         "translate": "yangworldmap.ui.instance_select"
                       }
@@ -240,6 +245,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 60,
                       "placeholder": {
                         "translate": "yangworldmap.ui.profile_name"
                       }
@@ -260,6 +267,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 60,
                       "placeholder": {
                         "translate": "yangworldmap.ui.instance_name"
                       }
@@ -275,7 +284,7 @@
                     "id": "rename",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 64,
+                      "columnSpan": 72,
                       "rowSpan": 20
                     },
                     "props": {
@@ -312,7 +321,9 @@
                 },
                 "props": {
                   "readOnly": true,
-                  "grow": 1
+                  "grow": 1,
+                  "shrink": 1,
+                  "minHeight": 24
                 },
                 "bindings": {
                   "value": {
@@ -340,14 +351,15 @@
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1
                     }
                   },
                   {
                     "id": "skip",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 72,
+                      "columnSpan": 84,
                       "rowSpan": 20
                     },
                     "props": {
@@ -435,7 +447,7 @@
                     "id": "source_label",
                     "type": "fallacy:label",
                     "layout": {
-                      "columnSpan": 52,
+                      "columnSpan": 62,
                       "rowSpan": 20
                     },
                     "props": {
@@ -453,6 +465,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 60,
                       "tooltip": {
                         "translate": "yangworldmap.ui.merge_source"
                       }
@@ -472,7 +486,7 @@
                     "id": "preview_merge",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 56,
+                      "columnSpan": 84,
                       "rowSpan": 20
                     },
                     "props": {
@@ -522,6 +536,8 @@
                     },
                     "props": {
                       "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 64,
                       "placeholder": {
                         "translate": "yangworldmap.ui.archive_path"
                       }
@@ -587,7 +603,9 @@
                       "rowSpan": 8
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1,
+                      "minWidth": 32
                     },
                     "bindings": {
                       "value": {
@@ -633,7 +651,7 @@
                     "id": "cancel_backfill",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 40,
+                      "columnSpan": 46,
                       "rowSpan": 20
                     },
                     "props": {
@@ -697,18 +715,19 @@
                     "id": "danger_spacer",
                     "type": "fallacy:label",
                     "layout": {
-                      "columnSpan": 10,
+                      "columnSpan": 1,
                       "rowSpan": 20
                     },
                     "props": {
-                      "grow": 1
+                      "grow": 1,
+                      "shrink": 1
                     }
                   },
                   {
                     "id": "clear_cache",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 64,
+                      "columnSpan": 74,
                       "rowSpan": 20
                     },
                     "props": {
@@ -724,7 +743,7 @@
                     "id": "delete_profile",
                     "type": "fallacy:button",
                     "layout": {
-                      "columnSpan": 64,
+                      "columnSpan": 82,
                       "rowSpan": 20
                     },
                     "props": {
@@ -747,7 +766,9 @@
                 },
                 "props": {
                   "readOnly": true,
-                  "grow": 1
+                  "grow": 1,
+                  "shrink": 1,
+                  "minHeight": 24
                 },
                 "bindings": {
                   "value": {

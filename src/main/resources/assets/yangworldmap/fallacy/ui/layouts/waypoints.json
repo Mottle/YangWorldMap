@@ -7,7 +7,11 @@
   },
   "window": {
     "title": {
-      "translate": "yangworldmap.ui.waypoints"
+      "translate": "yangworldmap.ui.window_title_inset",
+      "fallback": " %s",
+      "with": [
+        { "translate": "yangworldmap.ui.waypoints" }
+      ]
     },
     "contentSizing": "viewport",
     "minContentSize": [
@@ -42,7 +46,8 @@
       "rowSpan": 310
     },
     "props": {
-      "showScrollbar": true
+      "showScrollbar": true,
+      "scrollbarGutter": "stable"
     },
     "children": [
       {
@@ -59,7 +64,8 @@
           "alignment": "stretch",
           "padding": 8,
           "widthPercent": 100.0,
-          "heightPercent": 100.0
+          "heightPercent": 100.0,
+          "minHeight": 236
         },
         "children": [
           {
@@ -100,7 +106,7 @@
                 "id": "trash",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 72,
+                  "columnSpan": 104,
                   "rowSpan": 20
                 },
                 "bindings": {
@@ -117,7 +123,7 @@
                 "id": "add",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 64,
+                  "columnSpan": 68,
                   "rowSpan": 20
                 },
                 "props": {
@@ -245,7 +251,7 @@
                 "id": "table",
                 "type": "fallacy:table_view",
                 "layout": {
-                  "columnSpan": 312,
+                  "columnSpan": 294,
                   "rowSpan": 100
                 },
                 "props": {
@@ -489,7 +495,7 @@
                 "id": "import",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 64,
+                  "columnSpan": 86,
                   "rowSpan": 20
                 },
                 "props": {
@@ -505,7 +511,7 @@
                 "id": "export",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 52,
+                  "columnSpan": 54,
                   "rowSpan": 20
                 },
                 "props": {

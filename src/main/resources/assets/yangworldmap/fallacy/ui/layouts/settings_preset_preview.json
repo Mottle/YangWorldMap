@@ -3,133 +3,194 @@
   "id": "yangworldmap:settings_preset_preview",
   "surface": "window",
   "grid": {
-    "cellSize": 4
+    "cellSize": 1
   },
   "window": {
     "title": {
-      "translate": "yangworldmap.ui.preview_preset"
+      "translate": "yangworldmap.ui.window_title_inset",
+      "fallback": " %s",
+      "with": [
+        { "translate": "yangworldmap.ui.preview_preset" }
+      ]
     },
-    "contentSizing": "fixed",
-    "contentSize": [
-      100,
-      52
+    "contentSizing": "viewport",
+    "minContentSize": [
+      340,
+      170
     ],
     "minSize": [
-      8,
-      4
+      1,
+      1
     ],
     "anchor": "center",
+    "initialSize": [
+      420,
+      214
+    ],
     "draggable": true,
     "resizable": true,
     "closable": true,
     "modal": false
   },
-  "root": {
-    "id": "root",
-    "type": "fallacy:grid_panel",
-    "children": [
-      {
-        "id": "changes",
-        "type": "fallacy:table_view",
-        "layout": {
-          "column": 0,
-          "row": 0,
-          "columnSpan": 100,
-          "rowSpan": 39
-        },
-        "props": {
-          "itemsSource": "preset_rows",
-          "rowHeight": 3,
-          "columns": [
-            {
-              "width": 24,
-              "field": "key",
-              "label": "Setting"
-            },
-            {
-              "width": 15,
-              "field": "requested",
-              "label": "Requested"
-            },
-            {
-              "width": 15,
-              "field": "effective",
-              "label": "Effective"
-            },
-            {
-              "width": 10,
-              "field": "locked",
-              "label": "Locked"
-            },
-            {
-              "width": 20,
-              "field": "limit",
-              "label": "Limit"
-            },
-            {
-              "width": 15,
-              "field": "source",
-              "label": "Source"
-            }
-          ]
-        }
-      },
-      {
-        "id": "status",
-        "type": "fallacy:label",
-        "layout": {
-          "column": 0,
-          "row": 40,
-          "columnSpan": 100,
-          "rowSpan": 5
-        },
-        "bindings": {
-          "text": {
-            "source": "status",
-            "mode": "read"
-          }
-        }
-      },
-      {
-        "id": "confirm",
-        "type": "fallacy:button",
-        "layout": {
-          "column": 0,
-          "row": 46,
-          "columnSpan": 25,
-          "rowSpan": 5
-        },
-        "props": {
-          "text": {
-            "translate": "yangworldmap.ui.apply_preset"
-          }
-        },
-        "events": {
-          "activate": "confirm"
-        }
-      },
-      {
-        "id": "cancel",
-        "type": "fallacy:button",
-        "layout": {
-          "column": 27,
-          "row": 46,
-          "columnSpan": 25,
-          "rowSpan": 5
-        },
-        "props": {
-          "text": {
-            "translate": "yangworldmap.ui.cancel"
-          }
-        },
-        "events": {
-          "activate": "cancel"
-        }
-      }
-    ]
-  },
   "theme": "yangworldmap:map",
   "stylesheets": [
     "yangworldmap:map"
-  ]
+  ],
+  "root": {
+    "id": "root",
+    "type": "fallacy:scroll_panel",
+    "layout": {
+      "column": 0,
+      "row": 0,
+      "columnSpan": 420,
+      "rowSpan": 214
+    },
+    "props": {
+      "showScrollbar": false
+    },
+    "children": [
+      {
+        "id": "content",
+        "type": "fallacy:column",
+        "layout": {
+          "column": 0,
+          "row": 0,
+          "columnSpan": 420,
+          "rowSpan": 214
+        },
+        "props": {
+          "gap": 6,
+          "alignment": "stretch",
+          "padding": 8,
+          "widthPercent": 100.0,
+          "heightPercent": 100.0
+        },
+        "children": [
+          {
+            "id": "changes",
+            "type": "fallacy:table_view",
+            "layout": {
+              "columnSpan": 404,
+              "rowSpan": 152
+            },
+            "props": {
+              "grow": 1,
+              "shrink": 1,
+              "minHeight": 80,
+              "itemsSource": "preset_rows",
+              "rowHeight": 16,
+              "headerRows": 16,
+              "columns": [
+                {
+                  "width": -1,
+                  "field": "key",
+                  "label": {
+                    "translate": "yangworldmap.ui.setting"
+                  }
+                },
+                {
+                  "width": 58,
+                  "field": "requested",
+                  "label": {
+                    "translate": "yangworldmap.ui.requested"
+                  }
+                },
+                {
+                  "width": 58,
+                  "field": "effective",
+                  "label": {
+                    "translate": "yangworldmap.ui.effective"
+                  }
+                },
+                {
+                  "width": 44,
+                  "field": "locked",
+                  "label": {
+                    "translate": "yangworldmap.ui.locked"
+                  }
+                },
+                {
+                  "width": 72,
+                  "field": "limit",
+                  "label": {
+                    "translate": "yangworldmap.ui.limit"
+                  }
+                },
+                {
+                  "width": 54,
+                  "field": "source",
+                  "label": {
+                    "translate": "yangworldmap.ui.source"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "status",
+            "type": "fallacy:label",
+            "layout": {
+              "columnSpan": 404,
+              "rowSpan": 14
+            },
+            "props": {
+              "shrink": 0
+            },
+            "bindings": {
+              "text": {
+                "source": "status",
+                "mode": "read"
+              }
+            }
+          },
+          {
+            "id": "footer",
+            "type": "fallacy:row",
+            "layout": {
+              "columnSpan": 404,
+              "rowSpan": 20
+            },
+            "props": {
+              "gap": 6,
+              "shrink": 0
+            },
+            "children": [
+              {
+                "id": "confirm",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 96,
+                  "rowSpan": 20
+                },
+                "props": {
+                  "text": {
+                    "translate": "yangworldmap.ui.apply_preset"
+                  }
+                },
+                "events": {
+                  "activate": "confirm"
+                }
+              },
+              {
+                "id": "cancel",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 72,
+                  "rowSpan": 20
+                },
+                "props": {
+                  "text": {
+                    "translate": "yangworldmap.ui.cancel"
+                  }
+                },
+                "events": {
+                  "activate": "cancel"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
 }

@@ -67,11 +67,7 @@ public final class WaypointEditor {
     public static void register(RegisterUiEvent event) {
         event.registerDefinition(document(), SCHEMA);
         event.registerPreview(ID, () -> context(new Session(new Waypoint(), p -> true), () -> null, false));
-        event.registerDefinition(Ui.window(CONFIRM).title(text("unsaved_title")).cellSize(6).contentSize(54, 16)
-                .add(Ui.label("message").at(1,1).size(52,4).text(text("unsaved_message")))
-                .add(Ui.button("save").at(1,8).size(16,5).text(text("save")).action("save"))
-                .add(Ui.button("discard").at(19,8).size(16,5).text(text("discard")).action("discard"))
-                .add(Ui.button("cancel").at(37,8).size(16,5).text(text("cancel")).action("cancel")).build(), CONFIRM_SCHEMA);
+        event.registerDefinition(BundledLayouts.load("waypoint_unsaved"), CONFIRM_SCHEMA);
         event.registerPreview(CONFIRM, () -> confirmation(null));
         NeoForge.EVENT_BUS.addListener(WaypointEditor::onKey);
     }

@@ -7,7 +7,11 @@
   },
   "window": {
     "title": {
-      "translate": "yangworldmap.ui.delete"
+      "translate": "yangworldmap.ui.window_title_inset",
+      "fallback": " %s",
+      "with": [
+        { "translate": "yangworldmap.ui.delete" }
+      ]
     },
     "contentSizing": "fixed",
     "contentSize": [
@@ -20,7 +24,7 @@
     ],
     "anchor": "center",
     "draggable": true,
-    "resizable": true,
+    "resizable": false,
     "closable": true,
     "modal": false
   },

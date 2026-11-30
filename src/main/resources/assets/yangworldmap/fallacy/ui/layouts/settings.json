@@ -174,7 +174,7 @@
                 "id": "inspector",
                 "type": "fallacy:property_inspector",
                 "layout": {
-                  "columnSpan": 300,
+                  "columnSpan": 298,
                   "rowSpan": 110
                 },
                 "props": {
@@ -245,6 +245,9 @@
                 },
                 "props": {
                   "text": {
+                    "translate": "yangworldmap.ui.entity_toggle_short"
+                  },
+                  "tooltip": {
                     "translate": "yangworldmap.ui.entity_toggle"
                   }
                 },
@@ -330,7 +333,7 @@
                 "id": "minimap_layout",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 68,
+                  "columnSpan": 82,
                   "rowSpan": 20
                 },
                 "props": {
@@ -346,7 +349,7 @@
                 "id": "reset",
                 "type": "fallacy:button",
                 "layout": {
-                  "columnSpan": 60,
+                  "columnSpan": 68,
                   "rowSpan": 20
                 },
                 "props": {

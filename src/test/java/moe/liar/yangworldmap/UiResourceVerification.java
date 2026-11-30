@@ -158,15 +158,51 @@ public final class UiResourceVerification {
             if(document.id().equals("yangworldmap:hud_editor")) {
                 if(!document.viewportSized()||!document.window().fillHost()||document.window().draggable()||document.window().resizable()||document.window().drawBackground()||document.window().chrome()!=dev.fallacy.lib.ui.api.WindowOptions.Chrome.NONE)
                     throw new AssertionError("HUD editor must be a frameless, transparent full-host canvas");
-                for(int[] size:List.of(new int[]{320,240},new int[]{854,480},new int[]{1920,1080})) {
+                for(int[] size:List.of(new int[]{320,200},new int[]{320,240},new int[]{854,480},new int[]{1920,1080})) {
                     var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
                             type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
                     var previewRect=findAbsolute(layout,"preview",0,0);
                     if(previewRect==null||!previewRect.equals(new dev.fallacy.lib.ui.api.GridRect(0,0,size[0],size[1])))
                         throw new AssertionError("HUD preview must map 1:1 to the screen at "+size[0]+"x"+size[1]+": "+previewRect);
                     var controls=findAbsolute(layout,"controls",0,0);
                     if(controls==null||controls.column()<0||controls.column()+controls.columnSpan()>size[0]||controls.row()<0||controls.row()+controls.rowSpan()>size[1])
                         throw new AssertionError("HUD editor controls must stay on screen at "+size[0]+"x"+size[1]+": "+controls);
+                }
+            }
+            if(document.id().equals("yangworldmap:exploration")) {
+                for(int[] size:List.of(new int[]{360,170},new int[]{420,214},new int[]{427,220})) {
+                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
+                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
+                }
+            }
+            if(document.id().equals("yangworldmap:profiles")) {
+                for(int[] size:List.of(new int[]{320,180},new int[]{420,214},new int[]{427,220})) {
+                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
+                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
+                }
+            }
+            if(document.id().equals("yangworldmap:waypoint_editor")) {
+                for(int[] size:List.of(new int[]{320,170},new int[]{320,224},new int[]{427,220})) {
+                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
+                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
+                }
+            }
+            if(document.id().equals("yangworldmap:policy")) {
+                for(int[] size:List.of(new int[]{340,180},new int[]{420,230},new int[]{427,220})) {
+                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
+                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
+                }
+            }
+            if(document.id().equals("yangworldmap:settings_preset_preview")) {
+                for(int[] size:List.of(new int[]{340,170},new int[]{420,214},new int[]{427,220})) {
+                    var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(document.root(),size[0],size[1],
+                            type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
+                    checkActionBounds(layout);
                 }
             }
             System.out.println("Validated "+document.id());
@@ -178,7 +214,19 @@ public final class UiResourceVerification {
         var settings=new moe.liar.yangworldmap.config.MapSettings(Path.of("build/ui-check-settings")).registry();
         Files.write(Path.of("build/setting-keys.txt"),settings.keySet());
         for(String locale:List.of("zh_cn","en_us")) {
-            var language=JsonParser.parseString(Files.readString(Path.of("src/main/resources/assets/yangworldmap/lang/"+locale+".json"))).getAsJsonObject();
+            Path langPath = Path.of("src/main/resources/assets/yangworldmap/lang/"+locale+".json");
+            String rawLang = Files.readString(langPath);
+            Set<String> langKeys = new HashSet<>();
+            try(var reader = new com.google.gson.stream.JsonReader(new java.io.StringReader(rawLang))) {
+                reader.beginObject();
+                while(reader.hasNext()) {
+                    String k = reader.nextName();
+                    if(!langKeys.add(k)) throw new AssertionError(locale+" contains duplicate key: "+k);
+                    reader.skipValue();
+                }
+                reader.endObject();
+            }
+            var language=JsonParser.parseString(rawLang).getAsJsonObject();
             List<String> missing=settings.keySet().stream().filter(k->!language.has("yangworldmap.setting."+k)).toList();
             if(!missing.isEmpty())throw new IllegalStateException(locale+" missing setting labels: "+missing);
         }
