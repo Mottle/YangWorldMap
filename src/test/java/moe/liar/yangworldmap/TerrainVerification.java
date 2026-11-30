@@ -717,6 +717,7 @@ final class TerrainVerification {
         verifyColumnScannerHelpers();
         verifyIncrementalSubTileRecolor(root.resolve("subtile-check"), fixture);
         verifyDynamicLightingCacheReuse(root.resolve("lighting-cache-check"), fixture);
+        verifyExportOverlaysAndBounds(root.resolve("export-overlays-check"), fixture);
         String cOwner = "chunk-ops", cDim = "test:chunk_ops";
         Path cRoot = root.resolve("chunk-ops");
         Path cRegion = cRoot.resolve("terrain").resolve(hash(cOwner)).resolve(hash(cDim)).resolve("surface/-1_0.ywm");
@@ -970,6 +971,111 @@ final class TerrainVerification {
             for (Object tp : readyTiles) fullTile = tp;
             check(fullTile != null && Arrays.equals(incPixels, (int[]) field(fullTile, "pixels")),
                     "Incremental 64x64 patch produces bit-exact output matching full rebuild");
+        }
+    }
+    @SuppressWarnings("unchecked")
+    private static void verifyExportOverlaysAndBounds(Path root, Path fixture) throws Exception {
+        String owner = "export-check", dim = "minecraft:overworld";
+        Path regionDir = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface");
+        Files.createDirectories(regionDir);
+        Files.copy(fixture, regionDir.resolve("-1_0.ywm"));
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            check(engine.recordedHorizontalBounds("test:empty_dim", -1) == null,
+                    "recordedHorizontalBounds returns null when no recorded region exists");
+            int[] diskOnlyBounds = engine.recordedHorizontalBounds(dim, -1);
+            check(diskOnlyBounds != null && diskOnlyBounds[0] == -512 && diskOnlyBounds[1] == 0
+                            && diskOnlyBounds[2] == -1 && diskOnlyBounds[3] == 511,
+                    "recordedHorizontalBounds detects disk-backed regions (-1, 0 -> [-512, 0..-1, 511])");
+
+            var regionKey = construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, -1, 0);
+            engine.column(dim, -1, -1, 0);
+            engine.flushResult();
+            Object rd = ((Map<Object, Object>) field(engine, "regions")).get(regionKey);
+            Object rdCols = field(rd, "columns");
+            Class<?> colType = Class.forName("moe.liar.yangworldmap.terrain.MapColumn");
+            var colCtor = colType.getDeclaredConstructor(int.class, int.class, int.class, String.class, String.class,
+                    int.class, int.class, long.class, int.class, String.class, int.class, int.class, int.class, String.class, int.class, int.class);
+            colCtor.setAccessible(true);
+            var put = method(rdCols.getClass(), "put", int.class, colType);
+            var idx = method(TerrainEngine.class, "index", int.class, int.class);
+            for (int z = 0; z < 64; z++) for (int x = -64; x < 0; x++) {
+                put.invoke(rdCols, (int) idx.invoke(null, x, z),
+                        colCtor.newInstance(x, z, 64, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
+            }
+
+            // Inject an empty in-memory region at (1, 0) and non-empty at (0, 1) to verify both bounds rules.
+            var rdCtor = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$RegionData").getDeclaredConstructor();
+            rdCtor.setAccessible(true);
+            Map<Object, Object> regions = (Map<Object, Object>) field(engine, "regions");
+            regions.put(construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, 1, 0), rdCtor.newInstance());
+            Object reg01 = rdCtor.newInstance();
+            put.invoke(field(reg01, "columns"), (int) idx.invoke(null, 5, 515),
+                    colCtor.newInstance(5, 515, 64, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
+            regions.put(construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, 0, 1), reg01);
+            int[] mergedBounds = engine.recordedHorizontalBounds(dim, -1);
+            check(mergedBounds != null && mergedBounds[0] == -512 && mergedBounds[1] == 0
+                            && mergedBounds[2] == 511 && mergedBounds[3] == 1023,
+                    "recordedHorizontalBounds expands for non-empty in-memory region and skips empty region");
+
+            // Compare daytime vs nighttime exported terrain pixels.
+            var dayReq = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, 15);
+            var nightReq = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, 4);
+            Path dayPng = root.resolve("day.png");
+            Path nightPng = root.resolve("night.png");
+            engine.exportRegion(dayPng, -1, -64, 0, -1, 63,
+                    new TerrainEngine.ExportOptions(dayReq, false, false, List.of(), List.of(), List.of())).get();
+            engine.exportRegion(nightPng, -1, -64, 0, -1, 63,
+                    new TerrainEngine.ExportOptions(nightReq, false, false, List.of(), List.of(), List.of())).get();
+            var dayImg = javax.imageio.ImageIO.read(dayPng.toFile());
+            var nightImg = javax.imageio.ImageIO.read(nightPng.toFile());
+            check(dayImg.getWidth() == 64 && dayImg.getHeight() == 64 && nightImg.getWidth() == 64 && nightImg.getHeight() == 64,
+                    "Exported lighting PNGs match requested 64x64 bounds");
+            check((dayImg.getRGB(5, 5) & 255) > (nightImg.getRGB(5, 5) & 255),
+                    "Night lighting ViewRequest darkens exported PNG terrain pixels");
+
+            // Export with all vector/grid overlays enabled and verify actual drawn pixels + cross-edge clipping.
+            double[] mutableStart = new double[]{-56, 56};
+            var exitingPolyline = new TerrainEngine.ExportPolyline(List.of(mutableStart, new double[]{200, 56}, new double[]{300, 56}), 0xff00ff, 3.0f);
+            mutableStart[0] = 9999; // Mutating caller array must not alter immutable ExportPolyline copy.
+            check(exitingPolyline.points().getFirst()[0] == -56.0, "ExportPolyline deep-copies input coordinates");
+
+            Path overlayPng = root.resolve("overlays.png");
+            var options = new TerrainEngine.ExportOptions(
+                    dayReq,
+                    true,
+                    true,
+                    List.of(new TerrainEngine.ExportMarker(-32.0, 32.0, "Base", 0x00ffff)),
+                    List.of(
+                            new TerrainEngine.ExportArea(-60, 8, -40, 28, "Claim", 0x00ff00),
+                            new TerrainEngine.ExportArea(-58, 36, 10, 44, "East", 0x0000ff)),
+                    List.of(
+                            new TerrainEngine.ExportPolyline(List.of(new double[]{-56, 48}, new double[]{-8, 48}), 0xff0000, 3.0f),
+                            exitingPolyline));
+            engine.exportRegion(overlayPng, -1, -64, 0, -1, 63, options).get();
+            var overlayImg = javax.imageio.ImageIO.read(overlayPng.toFile());
+            check(overlayImg.getWidth() == 64 && overlayImg.getHeight() == 64, "Overlay PNG preserves exact requested size");
+            int claimEdge = overlayImg.getRGB(-60 + 64, 18);
+            check(((claimEdge >> 8) & 255) > ((claimEdge >> 16) & 255) && ((claimEdge >> 8) & 255) > (claimEdge & 255),
+                    "Claim border renders green outline onto exported PNG");
+            int eastTrueBorder = overlayImg.getRGB(-58 + 64, 40);
+            int eastInterior = overlayImg.getRGB(-5 + 64, 40);
+            int eastClippedEdge = overlayImg.getRGB(-1 + 64, 40);
+            check((eastTrueBorder & 255) > (eastInterior & 255) + 20
+                            && Math.abs((eastClippedEdge & 255) - (eastInterior & 255)) <= 2,
+                    "Partially off-canvas claim draws true border without adding a fake clipped border on canvas edge");
+            int routePx = overlayImg.getRGB(-24 + 64, 48);
+            check(((routePx >> 16) & 255) > ((routePx >> 8) & 255) + 40 && ((routePx >> 16) & 255) > (routePx & 255) + 40,
+                    "Route/track polyline renders red stroke onto exported PNG");
+            int exitingPx = overlayImg.getRGB(-10 + 64, 56);
+            check(((exitingPx >> 16) & 255) > ((exitingPx >> 8) & 255) + 40 && (exitingPx & 255) > ((exitingPx >> 8) & 255) + 40,
+                    "Polyline segment exiting canvas bounds still renders its visible portion");
+            int markerPx = overlayImg.getRGB(-30 + 64, 32);
+            check((markerPx & 255) > ((markerPx >> 16) & 255) + 40 && ((markerPx >> 8) & 255) > ((markerPx >> 16) & 255) + 40,
+                    "Waypoint marker renders cyan dot onto exported PNG");
+            int gridPx = overlayImg.getRGB(-48 + 64, 4);
+            int basePx = dayImg.getRGB(-48 + 64, 4);
+            check(gridPx != basePx, "Chunk grid line alters exported pixel at chunk boundary x=-48");
         }
     }
 }

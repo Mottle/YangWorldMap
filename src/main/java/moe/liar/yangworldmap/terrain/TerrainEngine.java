@@ -2079,9 +2079,78 @@ public final class TerrainEngine implements AutoCloseable {
         catch (IOException ex) { LOG.debug("Could not clear render tiles for {}", instanceId, ex); }
     }
     public record ExportProgress(boolean running, long completed, long total) { }
+    public record ExportMarker(double x, double z, String label, int color) { }
+    public record ExportArea(int minX, int minZ, int maxX, int maxZ, String label, int color) { }
+    public record ExportPolyline(List<double[]> points, int color, float width) {
+        public ExportPolyline {
+            points = points == null ? List.of()
+                    : points.stream().filter(p -> p != null && p.length >= 2).map(p -> new double[]{p[0], p[1]}).toList();
+        }
+    }
+    public record ExportOptions(ViewRequest view, boolean chunkGrid, boolean regionGrid,
+                                List<ExportMarker> waypoints, List<ExportArea> claims, List<ExportPolyline> polylines) {
+        public static final ExportOptions PLAIN = new ExportOptions(null, false, false, List.of(), List.of(), List.of());
+        public ExportOptions {
+            waypoints = waypoints == null ? List.of() : List.copyOf(waypoints);
+            claims = claims == null ? List.of() : List.copyOf(claims);
+            polylines = polylines == null ? List.of() : List.copyOf(polylines);
+        }
+    }
     public ExportProgress exportProgress() { return exportProgress; }
+    /** Inclusive horizontal block bounds covering recorded non-empty regions for the given dimension and layer, or null when empty. */
+    public int[] recordedHorizontalBounds(String dim, int layer) {
+        Objects.requireNonNull(dim);
+        String inst; int height; boolean useDisk;
+        int minRx = Integer.MAX_VALUE, minRz = Integer.MAX_VALUE, maxRx = Integer.MIN_VALUE, maxRz = Integer.MIN_VALUE;
+        Set<Long> emptyInMemory = new HashSet<>();
+        synchronized (lock) {
+            if (closed || instance.isEmpty()) return null;
+            inst = instance; height = layerHeight; useDisk = diskWrites;
+            for (var entry : regions.entrySet()) {
+                Key k = entry.getKey();
+                if (!k.instance.equals(inst) || !k.dimension.equals(dim) || k.layer != layer || k.height != height) continue;
+                if (entry.getValue().columns.isEmpty()) { emptyInMemory.add(pack(k.rx, k.rz)); continue; }
+                minRx = Math.min(minRx, k.rx); maxRx = Math.max(maxRx, k.rx);
+                minRz = Math.min(minRz, k.rz); maxRz = Math.max(maxRz, k.rz);
+            }
+        }
+        if (useDisk) {
+            Path dir = path(new Key(inst, dim, layer, height, 0, 0)).getParent();
+            if (dir != null && Files.isDirectory(dir)) {
+                try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.ywm")) {
+                    for (Path file : files) {
+                        String name = file.getFileName().toString();
+                        int dot = name.lastIndexOf('.');
+                        int sep = name.indexOf('_');
+                        if (sep <= 0 || dot <= sep + 1) continue;
+                        try {
+                            int rx = Integer.parseInt(name.substring(0, sep));
+                            int rz = Integer.parseInt(name.substring(sep + 1, dot));
+                            if (emptyInMemory.contains(pack(rx, rz))) continue;
+                            try {
+                                Summary summary = readCurrentSummary(new Key(inst, dim, layer, height, rx, rz), fileVersion(file));
+                                if (summary != null && summary.count() == 0) continue;
+                            } catch (IOException ignored) { }
+                            minRx = Math.min(minRx, rx); maxRx = Math.max(maxRx, rx);
+                            minRz = Math.min(minRz, rz); maxRz = Math.max(maxRz, rz);
+                        } catch (NumberFormatException ignored) { }
+                    }
+                } catch (IOException ignored) { }
+            }
+        }
+        if (minRx > maxRx || minRz > maxRz) return null;
+        int minX = (int) Math.max(Integer.MIN_VALUE, (long) minRx * REGION);
+        int minZ = (int) Math.max(Integer.MIN_VALUE, (long) minRz * REGION);
+        int maxX = (int) Math.min(Integer.MAX_VALUE, (long) maxRx * REGION + REGION - 1L);
+        int maxZ = (int) Math.min(Integer.MAX_VALUE, (long) maxRz * REGION + REGION - 1L);
+        return new int[]{minX, minZ, maxX, maxZ};
+    }
     /** Exports recorded pixels asynchronously. Bounds are inclusive; progress counts processed block columns. */
     public CompletableFuture<Path> exportRegion(Path output, int layer, int minX, int minZ, int maxX, int maxZ) {
+        return exportRegion(output, layer, minX, minZ, maxX, maxZ, ExportOptions.PLAIN);
+    }
+    /** Exports recorded pixels plus optional view styling and vector overlays asynchronously. */
+    public CompletableFuture<Path> exportRegion(Path output, int layer, int minX, int minZ, int maxX, int maxZ, ExportOptions options) {
         long width = (long)maxX - minX + 1, height = (long)maxZ - minZ + 1;
         if (width <= 0 || height <= 0 || width > 64_000_000L || height > 64_000_000L || width * height > 64_000_000L)
             return CompletableFuture.failedFuture(new IllegalArgumentException("export dimensions"));
@@ -2090,7 +2159,9 @@ public final class TerrainEngine implements AutoCloseable {
         if (imageBytes > Math.min(cpuBudget / 2, Runtime.getRuntime().maxMemory() / 8))
             return CompletableFuture.failedFuture(new IllegalArgumentException(translate("export_memory_limit")));
         Objects.requireNonNull(output);
+        ExportOptions opts = options == null ? ExportOptions.PLAIN : options;
         final long gen; final String inst, dim; final int regionHeight;
+        final ViewRequest effectiveView;
         final Object exportAccount = new Object();
         synchronized (lock) {
             if (closed || instance.isEmpty()) return CompletableFuture.failedFuture(new IllegalStateException(translate("identity_or_closed")));
@@ -2100,6 +2171,7 @@ public final class TerrainEngine implements AutoCloseable {
             evictRegions(Math.max(0, cpuBudget - WORK_RESERVE - imageBytes * 2));
             if (!moe.liar.yangworldmap.client.render.CpuBudget.reserve(exportAccount, imageBytes * 2, null)) return CompletableFuture.failedFuture(new IllegalStateException(translate("export_memory_limit")));
             gen = generation.get(); inst = instance; dim = dimension; regionHeight = layerHeight;
+            effectiveView = opts.view() != null ? opts.view() : defaultView();
             exportProgress = new ExportProgress(true, 0, width * height);
         }
         CompletableFuture<Path> result = new CompletableFuture<>();
@@ -2120,13 +2192,15 @@ public final class TerrainEngine implements AutoCloseable {
                     if (r == null) throw new IOException(translate("region_unreadable", rx, rz));
                     synchronized (lock) {
                         if (!active(k, gen) || result.isCancelled()) throw new CancellationException();
-                        for (MapColumn c : r.columns.values()) if (c.x()>=minX && c.x()<=maxX && c.z()>=minZ && c.z()<=maxZ) image.setRGB(c.x()-minX,c.z()-minZ,color(c,k,r));
+                        for (MapColumn c : r.columns.values()) if (c.x()>=minX && c.x()<=maxX && c.z()>=minZ && c.z()<=maxZ) image.setRGB(c.x()-minX,c.z()-minZ,color(c,k,r,effectiveView));
                         long x0 = Math.max((long)minX, (long)rx * REGION), x1 = Math.min((long)maxX, (long)rx * REGION + REGION - 1);
                         long z0 = Math.max((long)minZ, (long)rz * REGION), z1 = Math.min((long)maxZ, (long)rz * REGION + REGION - 1);
                         exportProgress = new ExportProgress(true, exportProgress.completed() + (x1 - x0 + 1) * (z1 - z0 + 1), width * height);
                         evictRegions();
                     }
                 }
+                if (result.isCancelled() || gen != generation.get() || Thread.currentThread().isInterrupted()) throw new CancellationException();
+                ExportOverlays.render(image, minX, minZ, maxX, maxZ, opts);
                 Path absolute = output.toAbsolutePath();
                 temp = Files.createTempFile(absolute.getParent(), ".ywm-export-", ".png");
                 if (!ImageIO.write(image,"PNG",temp.toFile())) throw new IOException("PNG writer unavailable");
