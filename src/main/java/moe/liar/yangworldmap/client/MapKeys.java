@@ -49,16 +49,26 @@ public final class MapKeys {
     }
     public static boolean matches(String action, KeyEvent event) {
         KeyMapping key = KEYS.get(action);
-        return key != null && key.matches(event);
+        return key != null && key.matches(event) && key.getKeyModifier().isActive(key.getKeyConflictContext());
+    }
+    /** Allows Control as the default chord when a canvas shortcut has no explicit modifier bound. */
+    public static boolean matchesWithControl(String action, KeyEvent event) {
+        KeyMapping key = KEYS.get(action);
+        if (key == null || !key.matches(event)) return false;
+        var mod = key.getKeyModifier();
+        return mod == net.neoforged.neoforge.client.settings.KeyModifier.NONE
+                ? event.hasControlDown()
+                : mod.isActive(key.getKeyConflictContext());
     }
     public static KeyMapping get(String action) { return KEYS.get(action); }
     /** Checks physical key state so held actions (e.g. show names) also work while a GUI screen is open. */
     public static boolean isHeld(String action) {
         KeyMapping key = KEYS.get(action);
-        if (key == null || key.isUnbound()) return false;
         var mc = net.minecraft.client.Minecraft.getInstance();
-        if (mc != null && mc.getWindow() != null && key.getKey().getType() == InputConstants.Type.KEYSYM) {
-            return InputConstants.isKeyDown(mc.getWindow(), key.getKey().getValue());
+        if (key == null || key.isUnbound() || mc == null || !key.getKeyModifier().isActive(key.getKeyConflictContext())) return false;
+        if (mc.getWindow() != null) {
+            if (key.getKey().getType() == InputConstants.Type.KEYSYM) return InputConstants.isKeyDown(mc.getWindow(), key.getKey().getValue());
+            if (key.getKey().getType() == InputConstants.Type.MOUSE) return GLFW.glfwGetMouseButton(mc.getWindow().handle(), key.getKey().getValue()) == GLFW.GLFW_PRESS;
         }
         return key.isDown();
     }

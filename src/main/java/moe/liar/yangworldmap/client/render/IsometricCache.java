@@ -304,10 +304,10 @@ final class IsometricCache implements AutoCloseable {
                 if(!terrain.reserveRenderWorkspace(workspace,diskBytes,key.view.dimension,-1,source.minX(),source.minZ(),source.maxX(),source.maxZ()))
                     throw new TerrainEngine.RenderWorkspaceException("workspace reservation failed: "+diskBytes);
                 var restored=terrain.readRenderTile(source,true);
-                if(restored!=null) {
+                if(restored!=null && (restored.current() || restored.pixels().length!=0)) {
                     pixels=restored.pixels();
                     fromDisk=true;
-                    if(!restored.current() || !canonicalLighting) result=new Key(key.view,key.x,key.y,-1);
+                    if(!restored.current() || (pixels.length!=0 && !canonicalLighting)) result=new Key(key.view,key.x,key.y,-1);
                 } else {
                     diskMissed=true;
                     if(dependencies(key.view,source.minX()+1,source.minZ()+1,source.maxX()-1,source.maxZ()-1,false).reason!=null) {

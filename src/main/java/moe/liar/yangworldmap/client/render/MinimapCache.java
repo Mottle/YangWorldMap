@@ -38,6 +38,7 @@ final class MinimapCache implements AutoCloseable {
     private TerrainEngine leaseTerrain;
 
     Identifier texture(){return clearPending.isEmpty()?id:null;}
+    void unpin() { if(pinned) { GpuBudget.unpin(this); pinned=false; } }
     int step(){return step;}
     long lastUploadBytes(){return lastUploadBytes;}
     private int lastCenterX,lastCenterZ;

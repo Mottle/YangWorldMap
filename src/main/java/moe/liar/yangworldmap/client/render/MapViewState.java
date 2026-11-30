@@ -32,6 +32,7 @@ public final class MapViewState {
     private final java.util.Map<String,String> remoteModes = new java.util.HashMap<>();
     private double zoomStart, zoomTarget, zoomAnchorX, zoomAnchorZ, zoomScreenX, zoomScreenY;
     private long zoomAt;
+    private boolean zoomActive;
 
     public double heightScale = 1.0;
     public String minimapPreset = "corner";
@@ -93,9 +94,9 @@ public final class MapViewState {
     public final List<Route> routes = new ArrayList<>();
 
     public void center(double x, double z) {
-        if (Double.isFinite(x) && Double.isFinite(z)) { zoomAt=0; centerX = x; centerZ = z; following = false; }
+        if (Double.isFinite(x) && Double.isFinite(z)) { zoomActive = false; centerX = x; centerZ = z; following = false; }
     }
-    public void follow() { zoomAt=0; following = true; }
+    public void follow() { zoomActive = false; following = true; }
     /** Locate the camera on the isometric renderer's Y=64 reference plane. */
     void followPosition(double x, Double y, double z) {
         double height=isometric && y!=null && Double.isFinite(y) ? (y-64)*heightScale : 0;
@@ -122,9 +123,9 @@ public final class MapViewState {
     public void zoomFollowing(double target, boolean smooth) {
         target=Math.max(.125,Math.min(32,target));
         if(!smooth) { setZoom(target); return; }
-        zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime();
+        zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime(); zoomActive=true;
     }
-    public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(0.125, Math.min(32, value)); zoomAt=0; } }
+    public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(0.125, Math.min(32, value)); zoomActive = false; } }
     private static double dimensionCoordinateScale(MapClient client, String dim) {
         if (client != null && client.terrain() != null && dim != null) {
             try {
@@ -150,7 +151,7 @@ public final class MapViewState {
             }
             following=false; layer=-1; mode="auto";
         }
-        zoomAt=0; synchronize(); setIsometric(isometric);
+        zoomActive = false; synchronize(); setIsometric(isometric);
     }
     static String constrainedMode(String requested, moe.liar.yangworldmap.config.MapSettings.Effective effective) {
         if (effective.locked() || (!effective.allowed().isEmpty() && !effective.allowed().contains(requested)))
@@ -210,8 +211,8 @@ public final class MapViewState {
     public void reset() {
         closeContextMenu();
         centerX = 0; centerZ = 0; zoom = 2.0; dimension = null; layer = -1; mode = "auto";
-        following = true; isometric = false; orientation = 0; zoomAt = 0; showHelp = false;
-        dimensions.clear(); remoteModes.clear();
+        following = true; isometric = false; orientation = 0; zoomActive = false; showHelp = false;
+        dimensions.clear(); remoteModes.clear(); groupVisibility.clear(); canvasSelection = null;
         selectedWaypoint = null; hoveredWaypointId = null;
         clearChunkSelection(); menuChunkX = menuChunkZ = menuBlockX = menuBlockZ = null;
         measurement.clear(); pendingExportBounds = null;
@@ -281,15 +282,15 @@ public final class MapViewState {
         target=Math.max(.125,Math.min(32,target));
         if(!smooth) { setZoom(target); center(worldX-screenX/zoom,worldZ-screenY/zoom); return; }
         zoomStart=zoom; zoomTarget=target; zoomAnchorX=worldX; zoomAnchorZ=worldZ;
-        zoomScreenX=screenX; zoomScreenY=screenY; zoomAt=System.nanoTime(); following=false;
+        zoomScreenX=screenX; zoomScreenY=screenY; zoomAt=System.nanoTime(); zoomActive=true; following=false;
     }
-    public double targetZoom() { return zoomAt==0?zoom:zoomTarget; }
+    public double targetZoom() { return zoomActive?zoomTarget:zoom; }
     public void advanceZoom() {
-        if(zoomAt==0) return;
-        double t=Math.min(1,(System.nanoTime()-zoomAt)/100_000_000.0);
+        if(!zoomActive) return;
+        double t=Math.max(0,Math.min(1,(System.nanoTime()-zoomAt)/100_000_000.0));
         zoom=zoomStart*Math.pow(zoomTarget/zoomStart,t);
         if(!following) { centerX=zoomAnchorX-zoomScreenX/zoom; centerZ=zoomAnchorZ-zoomScreenY/zoom; }
-        if(t>=1) zoomAt=0;
+        if(t>=1) zoomActive=false;
     }
     public void rotate(int steps) { orientation = Math.floorMod(orientation + steps, 4); }
     public void setHeightScale(double value) { if (Double.isFinite(value)) heightScale = Math.max(0.5, Math.min(2, value)); }

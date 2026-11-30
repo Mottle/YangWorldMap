@@ -55,8 +55,8 @@ public final class WorldMarkers {
         double clampDist=Math.min(128.0,Math.max(32.0,mc.options.getEffectiveRenderDistance()*12.0));
         double aimCos=Math.cos(Math.toRadians(map.settings().decimal("waypoint.nameAngleDegrees",instance,dim)));
         for(Waypoint w:points) {
-            var column=w.y==null?map.terrain().column(dim,-1,(int)Math.floor(w.x),(int)Math.floor(w.z)):null;
-            double height=w.y!=null?w.y:column!=null?column.height():mc.player.getY();
+            Integer terrainHeight=w.y==null?map.terrain().cachedHeight(dim,-1,(int)Math.floor(w.x),(int)Math.floor(w.z)):null;
+            double height=w.y!=null?w.y:terrainHeight!=null?terrainHeight:mc.player.getY();
             double dx=w.x-camera.pos.x,dy=height-camera.pos.y,dz=w.z-camera.pos.z;
             double distance=Math.sqrt(dx*dx+dy*dy+dz*dz);
             double rx=dx, ry=dy, rz=dz, renderDistance=distance;

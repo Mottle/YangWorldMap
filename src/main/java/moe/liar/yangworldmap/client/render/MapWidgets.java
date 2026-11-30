@@ -192,7 +192,8 @@ public final class MapWidgets {
     private static void radarMarker(UiRenderContext r, MapClient m, RadarContact contact, double x, double y, String dimension, int hudAlpha) {
         if (hudAlpha <= 0) return;
         var position=m.currentPosition();
-        double difference=position.y()==null?0:contact.y()-position.y();
+        Double py = position == null ? null : position.y();
+        double difference=py==null?0:contact.y()-py;
         int elevAlpha=(int)Math.max(90,255-Math.min(165,Math.abs(difference)*3));
         int alpha=Math.max(1, (int)Math.round(elevAlpha * (hudAlpha / 255.0)));
         int markerColor=(alpha<<24)|(contact.color()&0xffffff);
@@ -211,8 +212,8 @@ public final class MapWidgets {
             else if(difference< -4) { line(r,x,y+4,x-4,y-3,markerColor); line(r,x,y+4,x+4,y-3,markerColor); line(r,x-4,y-3,x+4,y-3,markerColor); }
             else r.fill(ir(x)-(contact.category().equals("player")?2:2), ir(y)-(contact.category().equals("player")?2:2), contact.category().equals("player")?5:4, contact.category().equals("player")?5:4, markerColor);
         }
-        if(bool(m,"radar.showHeightDifference",dimension) && position.y()!=null && Math.abs(contact.y()-position.y())>4)
-            r.text(contact.y()>position.y()?"↑":"↓",ir(x)+3,ir(y)-6,markerColor,true);
+        if(bool(m,"radar.showHeightDifference",dimension) && py!=null && Math.abs(contact.y()-py)>4)
+            r.text(contact.y()>py?"↑":"↓",ir(x)+3,ir(y)-6,markerColor,true);
     }
     private static void playerArrow(UiRenderContext r,double x,double y,double yaw) { playerArrow(r, x, y, yaw, 255); }
     private static void playerArrow(UiRenderContext r,double x,double y,double yaw,int alpha) {
@@ -254,10 +255,11 @@ public final class MapWidgets {
         public void close() { if(terrain!=null) { terrain.unpinTiles(tiles); terrain.releaseRenderRegions(this); } terrain=null; tiles=List.of(); }
     }
     private static void tiles(UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String dimension, double x, double z, double zoom, int layer, FlatPins pins) {
-        int minX=floor(x-b.width()/2.0/zoom), minZ=floor(z-b.height()/2.0/zoom), maxX=floor(x+b.width()/2.0/zoom), maxZ=floor(z+b.height()/2.0/zoom);
+        double dMinX=x-b.width()/2.0/zoom, dMinZ=z-b.height()/2.0/zoom, dMaxX=x+b.width()/2.0/zoom, dMaxZ=z+b.height()/2.0/zoom;
+        int minX=floor(dMinX), minZ=floor(dMinZ), maxX=floor(Math.nextDown(dMaxX)), maxZ=floor(Math.nextDown(dMaxZ));
         pins.nextFrame();
         pins.touch(m.terrain(),dimension,layer,minX,minZ,maxX,maxZ);
-        List<MapTile> tiles=m.terrain().tiles(dimension,minX,minZ,maxX,maxZ,zoom,layer,viewRequest(m,s,dimension,false));
+        List<MapTile> tiles=m.terrain().tiles(dimension,dMinX,dMinZ,dMaxX,dMaxZ,zoom,layer,viewRequest(m,s,dimension,false));
         pins.hold(m.terrain(),tiles);
         if(layer<0) UnexploredMapBackground.render(r,b,s);
         else r.fill(b,0xff22252a);
@@ -484,32 +486,43 @@ public final class MapWidgets {
         }
     }
     private static double[] pick(WidgetContext c, MapClient m, MapViewState s, double x, double y) {
-        PixelRect b=c.bounds();
+        return pick(c.bounds(), m, s, x, y);
+    }
+    private static double[] pick(PixelRect b, MapClient m, MapViewState s, double x, double y) {
         if(!s.isometric) return new double[]{s.centerX+(x-cx(b))/s.zoom,s.centerZ+(y-cy(b))/s.zoom};
         // Trace the screen ray through the recorded vertical extent, testing top and visible faces.
         double dx=(x-cx(b))/(2*s.zoom), dy=(y-cy(b))/s.zoom;
-        int[] bounds=m.terrain().recordedHeightBounds(dim(s,m),-1);
+        String dim=dim(s,m);
+        int[] bounds=m.terrain().recordedHeightBounds(dim,-1);
         if(bounds==null) return null;
         double bestDepth=Double.NEGATIVE_INFINITY; double[] best=null;
-        for(int h=bounds[0]-128;h<=bounds[1];h++) {
+        for(int h=bounds[0]-4;h<=bounds[1];h++) {
             double sum=dy+(h-64)*2*s.heightScale;
             double[] v=unrotate((sum+dx)/2,(sum-dx)/2,s.orientation);
             int baseX=floor(s.centerX+v[0]), baseZ=floor(s.centerZ+v[1]);
             for(int ox=-1;ox<=1;ox++) for(int oz=-1;oz<=1;oz++) {
-            int wx=baseX+ox,wz=baseZ+oz;
-            MapColumn col=m.terrain().column(dim(s,m),-1,wx,wz);
-            if(col!=null) {
-                double[] top=project(b,s,wx,wz,col.height());
-                double vertical=y-top[1], horizontal=x-top[0], half=2*s.zoom;
-                boolean hit=Math.abs(horizontal)/half+Math.abs(vertical)/s.zoom<=1;
-                double[] side=rotate(horizontal>=0?1:0,horizontal>=0?0:1,-s.orientation);
-                MapColumn neighbor=m.terrain().column(dim(s,m),-1,wx+(int)side[0],wz+(int)side[1]);
-                int depth=Math.max(0,Math.min(neighbor==null?4:128,col.height()-(neighbor==null?col.height()-4:neighbor.height())));
-                hit |= Math.abs(horizontal)<=half && vertical>=0 && vertical<=depth*2*s.heightScale*s.zoom;
-                double[] rotated=rotate(wx-s.centerX,wz-s.centerZ,s.orientation);
-                double order=rotated[0]+rotated[1];
-                if(hit && order>bestDepth) {bestDepth=order;best=new double[]{wx,wz,col.height()-Math.max(0,Math.min(depth,Math.floor(vertical/(2*s.heightScale*s.zoom))))};}
-            }
+                int wx=baseX+ox,wz=baseZ+oz;
+                Integer colHeight=m.terrain().cachedHeight(dim,-1,wx,wz);
+                if(colHeight!=null) {
+                    int height=colHeight;
+                    double[] top=project(b,s,wx,wz,height);
+                    double vertical=y-top[1], horizontal=x-top[0], half=2*s.zoom;
+                    boolean hitTop=Math.abs(horizontal)/half+Math.abs(vertical)/s.zoom<=1;
+                    double[] side=rotate(horizontal>=0?1:0,horizontal>=0?0:1,-s.orientation);
+                    Integer neighbor=m.terrain().cachedHeight(dim,-1,wx+(int)side[0],wz+(int)side[1]);
+                    int depth=neighbor==null?4:Math.max(0,height-neighbor);
+                    double faceTop=(1-Math.abs(horizontal)/half)*s.zoom;
+                    boolean hitSide=depth>0 && Math.abs(horizontal)<=half && vertical>=faceTop && vertical<=faceTop+depth*2*s.heightScale*s.zoom;
+                    if(hitTop || hitSide) {
+                        double[] rotated=rotate(wx-s.centerX,wz-s.centerZ,s.orientation);
+                        double order=rotated[0]+rotated[1];
+                        if(order>bestDepth) {
+                            bestDepth=order;
+                            double offset=!hitTop && hitSide ? Math.max(0,Math.min(depth,Math.floor((vertical-faceTop)/(2*s.heightScale*s.zoom)))) : 0;
+                            best=new double[]{wx,wz,height-offset};
+                        }
+                    }
+                }
             }
         }
         return best;
@@ -942,6 +955,8 @@ public final class MapWidgets {
                             m.sendChunkAction(act, target.dimension(), target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ());
                         }
                         case "refresh_chunk" -> {
+                            long dx=(long)target.maxChunkX()-target.minChunkX()+1L, dz=(long)target.maxChunkZ()-target.minChunkZ()+1L;
+                            if(dx<=0 || dz<=0 || dx>1024 || dz>1024 || dx*dz>1024) { m.notify("yangworldmap.ui.chunk_action_failed", "", "warning"); return false; }
                             int queued = m.terrain().refreshChunks(target.dimension(), actLayer, target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ());
                             if(queued > 0) m.notify("yangworldmap.ui.chunk_refreshed", Integer.toString(queued), "success");
                             else m.notify("yangworldmap.ui.chunk_not_loaded", "", "info");
@@ -950,6 +965,8 @@ public final class MapWidgets {
                             if(!Boolean.TRUE.equals(c.state("map.confirmClearChunk"))) { c.putState("map.confirmClearChunk",true); return true; }
                             else {
                                 c.putState("map.confirmClearChunk",false);
+                                long dx=(long)target.maxChunkX()-target.minChunkX()+1L, dz=(long)target.maxChunkZ()-target.minChunkZ()+1L;
+                                if(dx<=0 || dz<=0 || dx>1024 || dz>1024 || dx*dz>1024) { m.notify("yangworldmap.ui.chunk_clear_failed", "", "error"); return false; }
                                 m.terrain().clearChunks(target.dimension(), actLayer, target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ())
                                         .whenComplete((cleared, error) -> Minecraft.getInstance().execute(() -> {
                                             if(error != null) m.notify("yangworldmap.ui.chunk_clear_failed", java.util.Objects.toString(error.getMessage(), ""), "error");
@@ -1036,7 +1053,7 @@ public final class MapWidgets {
             return true;
         }
         public boolean mouseDragged(WidgetContext c, MouseButtonEvent e,double dx,double dy) {
-            if(e.button()!=0) return false; MapViewState s=state(c); MapClient m=MapClient.get(); if(!bool(m,"worldmap.enabled",dim(s,m))) return false;
+            if(e.button()!=0) return false; MapViewState s=state(c); MapClient m=MapClient.get(); if(m==null || !bool(m,"worldmap.enabled",dim(s,m))) return false;
             double stepDx=dx, stepDy=dy;
             if(c.state("map.press") instanceof Press press) {
                 if(press.selecting()) {
@@ -1100,42 +1117,19 @@ public final class MapWidgets {
             }
             if(MapKeys.matches("follow",e)) s.followPlayer();
             else if(MapKeys.matches("help",e)) {moe.liar.yangworldmap.client.ui.MapUi.toggleHelp();}
-            else if(MapKeys.matches("jump",e) && e.hasControlDown()) { if(view!=null) view.requestFocus("search"); }
+            else if(MapKeys.matchesWithControl("jump",e)) { if(view!=null) view.requestFocus("search"); }
             else if(MapKeys.matches("rotate_left",e) && s.isometric) s.rotate(-1);
             else if(MapKeys.matches("rotate_right",e) && s.isometric) s.rotate(1);
             else if(MapKeys.matches("layer_up",e) && !s.isometric) s.stepLayer(1);
             else if(MapKeys.matches("layer_down",e) && !s.isometric) s.stepLayer(-1);
             else if(MapKeys.matches("create",e)) {
                 if(b==null || !b.contains(mx,my) || s.disabledLayerKey(m,dim(s,m),s.displayedLayer())!=null) return false;
-                double dx=(mx-cx(b))/(2*s.zoom), dy=(my-cy(b))/s.zoom;
-                double[] p;
-                if(!s.isometric) p=new double[]{s.centerX+(mx-cx(b))/s.zoom,s.centerZ+(my-cy(b))/s.zoom};
-                else {
-                    p=null;
-                    int[] bounds=m.terrain().recordedHeightBounds(dim(s,m),-1);
-                    if(bounds!=null) {
-                        double bestDepth=Double.NEGATIVE_INFINITY;
-                        for(int h=bounds[0]-128;h<=bounds[1];h++) {
-                            double sum=dy+(h-64)*2*s.heightScale; double[] v=unrotate((sum+dx)/2,(sum-dx)/2,s.orientation);
-                            int baseX=floor(s.centerX+v[0]), baseZ=floor(s.centerZ+v[1]);
-                            for(int ox=-1;ox<=1;ox++) for(int oz=-1;oz<=1;oz++) {
-                                int wx=baseX+ox, wz=baseZ+oz; MapColumn col=m.terrain().column(dim(s,m),-1,wx,wz); if(col==null) continue;
-                                double[] top=project(b,s,wx,wz,col.height()); double vertical=my-top[1], horizontal=mx-top[0], half=2*s.zoom;
-                                boolean hit=Math.abs(horizontal)/half+Math.abs(vertical)/s.zoom<=1;
-                                double[] side=rotate(horizontal>=0?1:0,horizontal>=0?0:1,-s.orientation);
-                                MapColumn neighbor=m.terrain().column(dim(s,m),-1,wx+(int)side[0],wz+(int)side[1]);
-                                int depth=Math.max(0,Math.min(neighbor==null?4:128,col.height()-(neighbor==null?col.height()-4:neighbor.height())));
-                                hit |= Math.abs(horizontal)<=half && vertical>=0 && vertical<=depth*2*s.heightScale*s.zoom;
-                                double[] rotated=rotate(wx-s.centerX,wz-s.centerZ,s.orientation); double order=rotated[0]+rotated[1];
-                                if(hit && order>bestDepth) { bestDepth=order; p=new double[]{wx,wz,col.height()-Math.max(0,Math.min(depth,Math.floor(vertical/(2*s.heightScale*s.zoom))))}; }
-                            }
-                        }
-                    }
-                    if(p==null) p=isometricZoomFallback(s,mx-cx(b),my-cy(b));
-                }
-                MapColumn col=m.terrain().column(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1]));
-                Double yVal=col==null?(p.length>2?p[2]:null):s.isometric&&p.length>2?p[2]:(double)col.height();
-                m.createWaypoint(floor(p[0]),yVal==null?null:Math.floor(yVal),floor(p[1]),dim(s,m),col==null?"unknown":"map");
+                double[] p=pick(b,m,s,mx,my);
+                if(p==null && s.isometric) p=isometricZoomFallback(s,mx-cx(b),my-cy(b));
+                if(p==null) return false;
+                Integer recorded=m.terrain().cachedHeight(dim(s,m),s.displayedLayer(),floor(p[0]),floor(p[1]));
+                Double yVal=recorded==null?(p.length>2?p[2]:null):s.isometric&&p.length>2?p[2]:Double.valueOf(recorded);
+                m.createWaypoint(floor(p[0]),yVal==null?null:Math.floor(yVal),floor(p[1]),dim(s,m),recorded==null?"unknown":"map");
             }
             else return false;
             return true;
@@ -1145,8 +1139,14 @@ public final class MapWidgets {
         private static MinimapCache sharedMinimapCache;
         static void closeSharedCache() { if (sharedMinimapCache != null) { sharedMinimapCache.close(); sharedMinimapCache = null; } }
         public String id(){return "yangworldmap:minimap_view";} public LayoutKind layoutKind(){return LayoutKind.LEAF;}
-        public void unmounted(WidgetContext c) { if(c.state("map.minimapCache") instanceof MinimapCache cache) cache.close(); c.putState("map.minimapCache",null); }
-        private void suspend(WidgetContext c, boolean liveHud) { if(!liveHud) { if(c.state("map.minimapCache") instanceof MinimapCache cache) cache.close(); c.putState("map.minimapCache",null); } }
+        public void unmounted(WidgetContext c) {
+            if(c.state("map.minimapCache") instanceof MinimapCache cache) { cache.close(); c.putState("map.minimapCache",null); }
+            else if(sharedMinimapCache!=null) sharedMinimapCache.unpin();
+        }
+        private void suspend(WidgetContext c, boolean liveHud) {
+            if(!liveHud) { if(c.state("map.minimapCache") instanceof MinimapCache cache) cache.close(); c.putState("map.minimapCache",null); }
+            else if(sharedMinimapCache!=null) sharedMinimapCache.unpin();
+        }
         public void render(WidgetContext c) { draw(c,c.bounds(),null); }
         /** Draws the live minimap into {@code b}; the layout editor reuses it at the draft position. */
         void draw(WidgetContext c,PixelRect b,Double opacity) {
@@ -1195,7 +1195,7 @@ public final class MapWidgets {
                 }
             }
             String enlargeMode=view.hudPreviewSetting==null?text(m,"minimap.enlargeMode",d):(String)view.hudPreviewSetting.apply("minimap.enlargeMode");
-            if(MapKeys.ENLARGE.isDown() && "area".equals(enlargeMode)) {
+            if(MapKeys.isHeld("enlarge") && "area".equals(enlargeMode)) {
                 coverage=Math.min(8192,coverage*2);
                 var limit=m.settings().effective("minimap.coverage",instance(m),d);
                 if(limit.locked()) coverage=((Number)limit.value()).intValue();
