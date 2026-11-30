@@ -57,7 +57,7 @@ public final class WaypointKeysSmoke {
         require(host.mouseClicked(click, false), "Icon dropdown did not accept click");
         require(view.popups().blocksInput(), "Icon dropdown popup did not open on press; bounds " + bounds
                 + ", focus " + view.focusedNodeId() + ", options property "
-                + view.resolveProperty(Objects.requireNonNull(view.definition("icon_field")), "options")
+                + view.resolveBound(Objects.requireNonNull(view.definition("icon_field")), "options", null)
                 + ", bound icons " + window.bindings().read("icons", java.util.List.class));
         host.mouseReleased(click);
         require(view.popups().blocksInput(), "Icon dropdown popup did not remain open after release");

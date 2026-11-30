@@ -7,7 +7,10 @@ import dev.fallacy.lib.ui.client.WindowHostScreen;
 import java.util.List;
 import java.util.Objects;
 
-/** 0.8.2 selectors read options/items as properties instead of bound values. */
+/**
+ * Context menus still read {@code items} as a static property in FallacyLib 0.10.0,
+ * whereas {@code dropdown} and {@code search_select} bind {@code options} natively.
+ */
 public final class MenuOptions082 {
     private MenuOptions082() {}
 
@@ -22,23 +25,16 @@ public final class MenuOptions082 {
             if(!view.document().id().startsWith("yangworldmap:") || view.popups().blocksInput())continue;
             var current=view.document();
             var updated=prepare(current,window.bindings());
-            // 0.8.2's ordinary replaceDocument clears focus, scroll and edit buffers.
-            // This version-specific projection path reconciles unchanged nodes instead.
-            if(updated!=current)view.updateEditorProjection(updated);
+            if(updated!=current)view.replaceDocumentRetainingState(updated);
         }
     }
 
     private static UiNode prepare(UiNode node, BindingContext bindings) {
-        String property = switch (node.type()) {
-            case "fallacy:dropdown", "fallacy:search_select" -> "options";
-            case "fallacy:context_menu" -> "items";
-            default -> null;
-        };
-        if (property != null) {
-            var ref = node.bindingRefs().get(property);
+        if ("fallacy:context_menu".equals(node.type())) {
+            var ref = node.bindingRefs().get("items");
             if (ref != null && ref.source() != null) {
-                var options=bindings.read(ref.source(), List.class);
-                if(!Objects.equals(node.props().get(property),options))node=node.withProperty(property,options);
+                var items=bindings.read(ref.source(), List.class);
+                if(!Objects.equals(node.props().get("items"),items))node=node.withProperty("items",items);
             }
         }
         var children=node.children().stream().map(child -> prepare(child, bindings)).toList();

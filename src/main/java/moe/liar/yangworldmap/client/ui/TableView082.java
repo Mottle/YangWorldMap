@@ -3,7 +3,7 @@ package moe.liar.yangworldmap.client.ui;
 import dev.fallacy.lib.ui.binding.ItemSource;
 import dev.fallacy.lib.ui.runtime.UiView;
 
-/** FallacyLib 0.8.2 table_view keeps selection and row scroll in node state. */
+/** FallacyLib 0.10.0 table_view keeps selection and row scroll in node state. */
 final class TableView082 {
     private TableView082() {}
 
@@ -26,9 +26,9 @@ final class TableView082 {
     }
 
     /**
-     * Row key under the pointer. Mirrors 0.8.2's fixed-height hit test and its display order: the table's
-     * own data version, sort column and direction, cells compared as numbers or case-insensitive text,
-     * missing cells last. Returns null while the table has not yet snapshotted the current data.
+     * Row key under the pointer. Mirrors 0.10.0's fixed-height hit test and its display order: the table's
+     * own data version, sort column (skipping hidden columns) and direction, numbers sorted before
+     * case-insensitive text, missing cells last. Returns null while the table has not yet snapshotted the current data.
      */
     static <T> String rowAt(UiView view, String node, double x, double y, ItemSource<T> source, HoverRows cache) {
         var box=view.screenBounds(node); var definition=view.layoutDefinition(node);
@@ -66,14 +66,26 @@ final class TableView082 {
     }
 
     private static String field(Object columns, int index) {
-        if(!(columns instanceof java.util.List<?> list) || index>=list.size()) return null;
-        Object entry=list.get(index);
-        if(entry instanceof CharSequence text) return text.toString();
-        return entry instanceof java.util.Map<?,?> map && map.get("field")!=null ? map.get("field").toString() : null;
+        if(!(columns instanceof java.util.List<?> list) || index<0) return null;
+        int visibleIndex=0;
+        for(Object entry:list) {
+            if(entry instanceof java.util.Map<?,?> map && Boolean.TRUE.equals(map.get("hidden"))) continue;
+            String field=null;
+            if(entry instanceof CharSequence text) field=text.toString();
+            else if(entry instanceof java.util.Map<?,?> map && map.get("field")!=null) field=map.get("field").toString();
+            if(field!=null) {
+                if(visibleIndex==index) return field;
+                visibleIndex++;
+            }
+        }
+        return null;
     }
 
     private static int compareCells(Object left, Object right) {
-        if(left instanceof Number a && right instanceof Number b) return Double.compare(a.doubleValue(),b.doubleValue());
+        boolean leftNum = left instanceof Number;
+        boolean rightNum = right instanceof Number;
+        if(leftNum && rightNum) return Double.compare(((Number) left).doubleValue(), ((Number) right).doubleValue());
+        if(leftNum != rightNum) return leftNum ? -1 : 1;
         return dev.fallacy.lib.ui.render.UiText.string(left).compareToIgnoreCase(dev.fallacy.lib.ui.render.UiText.string(right));
     }
 }
