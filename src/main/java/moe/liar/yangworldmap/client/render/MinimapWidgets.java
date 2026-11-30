@@ -1,0 +1,553 @@
+package moe.liar.yangworldmap.client.render;
+
+import com.mojang.blaze3d.platform.cursor.CursorType;
+import com.mojang.blaze3d.platform.cursor.CursorTypes;
+import dev.fallacy.lib.ui.layout.LayoutKind;
+import dev.fallacy.lib.ui.layout.PixelRect;
+import dev.fallacy.lib.ui.render.ClipShape;
+import dev.fallacy.lib.ui.render.UiRenderContext;
+import dev.fallacy.lib.ui.widget.WidgetContext;
+import dev.fallacy.lib.ui.widget.WidgetType;
+import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.client.MapKeys;
+import moe.liar.yangworldmap.client.RadarContact;
+import moe.liar.yangworldmap.client.ui.MinimapSizing;
+import moe.liar.yangworldmap.core.Coordinates;
+import moe.liar.yangworldmap.core.Waypoint;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/** Minimap HUD widgets: live minimap surface, info band, and interactive HUD layout preview. */
+final class MinimapWidgets {
+    private MinimapWidgets() {}
+
+    /** Live minimap view (`yangworldmap:minimap_view`). */
+    static final class Minimap implements WidgetType {
+        private static MinimapCache sharedMinimapCache;
+
+        static void closeSharedCache() {
+            if (sharedMinimapCache != null) {
+                sharedMinimapCache.close();
+                sharedMinimapCache = null;
+            }
+        }
+
+        @Override
+        public String id() { return "yangworldmap:minimap_view"; }
+
+        @Override
+        public LayoutKind layoutKind() { return LayoutKind.LEAF; }
+
+        @Override
+        public void unmounted(WidgetContext c) {
+            if (c.state("map.minimapCache") instanceof MinimapCache cache) {
+                cache.close();
+                c.putState("map.minimapCache", null);
+            } else if (MapWidgets.state(c).hudPreviewSetting == null && sharedMinimapCache != null) {
+                sharedMinimapCache.unpin();
+            }
+        }
+
+        private void suspend(WidgetContext c, boolean liveHud) {
+            if (!liveHud) {
+                if (c.state("map.minimapCache") instanceof MinimapCache cache) cache.close();
+                c.putState("map.minimapCache", null);
+            } else if (sharedMinimapCache != null) {
+                sharedMinimapCache.unpin();
+            }
+        }
+
+        @Override
+        public void render(WidgetContext c) {
+            draw(c, c.bounds(), null);
+        }
+
+        private static int clampCoverage(MapClient m, String dimension, int coverage) {
+            var limit = m.settings().effective("minimap.coverage", MapWidgets.instance(m), dimension);
+            if (limit.locked()) return ((Number) limit.value()).intValue();
+            if (limit.min() != null) coverage = Math.max(coverage, ((Number) limit.min()).intValue());
+            if (limit.max() != null) coverage = Math.min(coverage, ((Number) limit.max()).intValue());
+            if (!limit.allowed().isEmpty() && !limit.allowed().contains(coverage)) {
+                coverage = ((Number) limit.allowed().get(0)).intValue();
+            }
+            return coverage;
+        }
+
+        /** Draws the live minimap into {@code b}; the layout editor reuses it at the draft position. */
+        void draw(WidgetContext c, PixelRect b, Double opacity) {
+            MapViewState view = MapWidgets.state(c);
+            boolean liveHud = view.hudPreviewSetting == null && opacity == null;
+            MapClient m = MapClient.get();
+            if (m.terrain() == null || m.dimension() == null || !m.active()) {
+                suspend(c, liveHud);
+                return;
+            }
+            String d = m.dimension();
+            int displayedLayer = m.minimapCaveMode() ? m.layer() : -1;
+            if (!MapWidgets.bool(m, "minimap.enabled", d) || b.width() == 0 || b.height() == 0) {
+                suspend(c, liveHud);
+                return;
+            }
+            String activePreset = view.hudPreviewSetting == null
+                    ? MapWidgets.text(m, "minimap.preset.active", d)
+                    : (String) view.hudPreviewSetting.apply("minimap.preset.active");
+            boolean usePreset = !"none".equals(activePreset);
+            String preset = "minimap.preset." + activePreset + ".";
+            String shapeKey = usePreset ? preset + "shape" : "minimap.shape";
+            boolean circle = "circle".equals(view.hudPreviewSetting == null
+                    ? MapWidgets.text(m, shapeKey, d)
+                    : view.hudPreviewSetting.apply(shapeKey));
+            UiRenderContext r = c.render();
+            double chatOpacity = Minecraft.getInstance().screen instanceof ChatScreen
+                    && "fade".equals(MapWidgets.text(m, "minimap.chatVisibility", d)) ? 0.35 : 1.0;
+            double rawOpacity = opacity != null ? opacity : m.settings().decimal("minimap.opacity", MapWidgets.instance(m), d);
+            int tint = ((int) Math.round(rawOpacity * chatOpacity * 255) << 24) | 0xffffff;
+            int alpha = (tint >>> 24) & 0xff;
+            if (view.disabledLayerKey(m, d, displayedLayer) != null) {
+                suspend(c, liveHud);
+                int bg = MapWidgets.withAlpha(0x14181e, Math.min(alpha, 180));
+                if (circle) {
+                    for (int y = b.y(); y < b.bottom(); y++) {
+                        int[] chord = ClipShape.ELLIPSE.chord(b, y);
+                        if (chord != null) r.fill(chord[0], y, Math.max(0, chord[1] - chord[0]), 1, bg);
+                    }
+                } else {
+                    r.fill(b, bg);
+                }
+                if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
+                Component msg = Component.translatable("yangworldmap.ui.disabled");
+                r.text(msg, MapWidgets.ir(MapWidgets.cx(b)) - r.textWidth(msg) / 2,
+                        MapWidgets.ir(MapWidgets.cy(b)) - r.fontHeight() / 2, MapWidgets.withAlpha(0xd0d6e0, alpha), true);
+                return;
+            }
+            Coordinates.Position pos = m.currentPosition();
+            if (Minecraft.getInstance().player != null) {
+                var interpolated = Minecraft.getInstance().player.getPosition(c.delta());
+                pos = new Coordinates.Position(interpolated.x, interpolated.y, interpolated.z, d);
+            }
+            String coverageKey = usePreset ? preset + "coverage" : "minimap.coverage";
+            int coverage = view.hudPreviewSetting == null
+                    ? MapWidgets.integer(m, coverageKey, d)
+                    : ((Number) view.hudPreviewSetting.apply(coverageKey)).intValue();
+            if (usePreset) coverage = clampCoverage(m, d, coverage);
+            String enlargeMode = view.hudPreviewSetting == null
+                    ? MapWidgets.text(m, "minimap.enlargeMode", d)
+                    : (String) view.hudPreviewSetting.apply("minimap.enlargeMode");
+            if (MapKeys.isHeld("enlarge") && "area".equals(enlargeMode)) {
+                coverage = clampCoverage(m, d, Math.min(8192, coverage * 2));
+            }
+            double zoom = Math.min(b.width(), b.height()) / (double) Math.max(1, coverage);
+            String rotateKey = usePreset ? preset + "rotate" : "minimap.rotate";
+            boolean rotating = view.hudPreviewSetting == null
+                    ? MapWidgets.bool(m, rotateKey, d)
+                    : (Boolean) view.hudPreviewSetting.apply(rotateKey);
+            if (usePreset) {
+                var rotation = m.settings().effective("minimap.rotate", MapWidgets.instance(m), d);
+                if (rotation.locked()) rotating = (Boolean) rotation.value();
+                else if (!rotation.allowed().isEmpty() && !rotation.allowed().contains(rotating)) {
+                    rotating = (Boolean) rotation.allowed().get(0);
+                }
+            }
+            float angle = rotating && Minecraft.getInstance().player != null
+                    ? (float) Math.toRadians(180 - Minecraft.getInstance().player.getViewYRot(c.delta()))
+                    : 0;
+            MinimapCache cache;
+            if (liveHud) {
+                if (sharedMinimapCache == null) sharedMinimapCache = new MinimapCache();
+                cache = sharedMinimapCache;
+            } else {
+                cache = (MinimapCache) c.state("map.minimapCache");
+                if (cache == null) {
+                    cache = new MinimapCache();
+                    c.putState("map.minimapCache", cache);
+                }
+            }
+            cache.update(m.terrain(), MapWidgets.instance(m), d, displayedLayer, pos.x(), pos.z(), coverage, MapWidgets.viewRequest(m, view, d, true));
+            double cxCenter = MapWidgets.cx(b);
+            double cyCenter = MapWidgets.cy(b);
+            if (cache.texture() != null) {
+                int side = (int) Math.ceil(Math.hypot(b.width(), b.height())) + 2;
+                PixelRect mapRect = new PixelRect(MapWidgets.ir(cxCenter - side / 2.0), MapWidgets.ir(cyCenter - side / 2.0), side, side);
+                double half = side / 2.0 / zoom;
+                double unit = cache.step() * 1024.0;
+                double baseU = pos.x() / unit - Math.floor(pos.x() / unit);
+                double baseV = pos.z() / unit - Math.floor(pos.z() / unit);
+                float u0 = (float) (baseU - half / unit);
+                float v0 = (float) (baseV - half / unit);
+                float u1 = (float) (baseU + half / unit);
+                float v1 = (float) (baseV + half / unit);
+                if (circle) {
+                    for (int y = b.y(); y < b.bottom(); y++) {
+                        int[] chord = ClipShape.ELLIPSE.chord(b, y);
+                        if (chord == null) continue;
+                        r.pushClip(new PixelRect(chord[0], y, Math.max(0, chord[1] - chord[0]), 1));
+                        if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
+                        r.textureTinted(cache.texture(), mapRect, u0, v0, u1, v1, tint);
+                        if (rotating) r.popTransform();
+                        r.popClip();
+                    }
+                } else {
+                    r.pushClip(b);
+                    if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
+                    r.textureTinted(cache.texture(), mapRect, u0, v0, u1, v1, tint);
+                    if (rotating) r.popTransform();
+                    r.popClip();
+                }
+            } else {
+                int bg = MapWidgets.withAlpha(0x161a20, Math.min(alpha, 180));
+                if (circle) {
+                    for (int y = b.y(); y < b.bottom(); y++) {
+                        int[] chord = ClipShape.ELLIPSE.chord(b, y);
+                        if (chord != null) r.fill(chord[0], y, Math.max(0, chord[1] - chord[0]), 1, bg);
+                    }
+                } else {
+                    r.fill(b, bg);
+                }
+            }
+            boolean showNorth = MapWidgets.bool(m, "minimap.showNorth", d);
+            double northAx = Math.sin(angle);
+            double northAy = -Math.cos(angle);
+            double northRadius = Math.min(b.width(), b.height()) / 2.0 - 6;
+            if (!circle) northRadius /= Math.max(Math.abs(northAx), Math.abs(northAy));
+            int northX = MapWidgets.ir(cxCenter + northAx * northRadius);
+            int northY = MapWidgets.ir(cyCenter + northAy * northRadius);
+            r.pushClip(b);
+            Waypoint target = MapWidgets.target(m, d);
+            List<double[]> arrowPositions = new ArrayList<>();
+            for (Waypoint w : MapOverlayRenderer.shownPoints(m, view, d, true)) {
+                double dx = (w.x - pos.x()) * zoom;
+                double dz = (w.z - pos.z()) * zoom;
+                double px = dx * Math.cos(angle) - dz * Math.sin(angle);
+                double py = dx * Math.sin(angle) + dz * Math.cos(angle);
+                double limit = Math.min(b.width(), b.height()) / 2.0 - 5;
+                double dist = circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py));
+                if (dist > limit) {
+                    if (w == target ? !MapWidgets.bool(m, "minimap.showTargetArrow", d) : !MapWidgets.bool(m, "minimap.showAllWaypointArrows", d)) {
+                        continue;
+                    }
+                    double direction = Math.atan2(py, px);
+                    double ax = 0, ay = 0;
+                    boolean placed = false;
+                    double dirX = Math.cos(direction);
+                    double dirY = Math.sin(direction);
+                    for (int attempt = 0; attempt <= 50; attempt++) {
+                        double a = direction + (attempt == 0 ? 0 : ((attempt + 1) / 2) * (attempt % 2 == 0 ? -1 : 1) * Math.PI / 180);
+                        double vx = Math.cos(a);
+                        double vy = Math.sin(a);
+                        double radius = circle ? limit : limit / Math.max(Math.abs(vx), Math.abs(vy));
+                        double candidateX = cxCenter + vx * radius;
+                        double candidateY = cyCenter + vy * radius;
+                        if (showNorth && Math.hypot(candidateX - northX, candidateY - northY) < 11) continue;
+                        boolean collision = false;
+                        for (double[] used : arrowPositions) {
+                            if (Math.hypot(candidateX - used[0], candidateY - used[1]) < 10) {
+                                collision = true;
+                                break;
+                            }
+                        }
+                        if (!collision) {
+                            ax = candidateX;
+                            ay = candidateY;
+                            placed = true;
+                            break;
+                        }
+                    }
+                    if (!placed) continue;
+                    arrowPositions.add(new double[]{ax, ay});
+                    int ac = MapWidgets.withAlpha(w.color, alpha);
+                    if (w == target) {
+                        int shadow = MapWidgets.withAlpha(0x0b0d10, alpha);
+                        MapOverlayRenderer.line(r, ax, ay + 1, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4 + 1, shadow);
+                        MapOverlayRenderer.line(r, ax, ay + 1, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4 + 1, shadow);
+                    }
+                    MapOverlayRenderer.line(r, ax, ay, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4, ac);
+                    MapOverlayRenderer.line(r, ax, ay, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4, ac);
+                    continue;
+                }
+                MapOverlayRenderer.waypointMarker(r, w, cxCenter + px, cyCenter + py, w == target ? 7 : 5, alpha);
+                if (w.y != null && pos.y() != null && Math.abs(w.y - pos.y()) > 4) {
+                    int direction = w.y > pos.y() ? -1 : 1;
+                    MapOverlayRenderer.line(r, cxCenter + px + 5, cyCenter + py, cxCenter + px + 5, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, alpha));
+                }
+            }
+            if (view.showRadar) {
+                for (RadarContact contact : m.radar(c.delta())) {
+                    double dx = (contact.x() - pos.x()) * zoom;
+                    double dz = (contact.z() - pos.z()) * zoom;
+                    double px = dx * Math.cos(angle) - dz * Math.sin(angle);
+                    double py = dx * Math.sin(angle) + dz * Math.cos(angle);
+                    double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
+                    if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
+                        MapOverlayRenderer.radarMarker(r, m, contact, cxCenter + px, cyCenter + py, d, alpha);
+                    }
+                }
+            }
+            if (view.showTeam && MapWidgets.bool(m, "player.teamPositions", d)) {
+                for (var contact : m.teamPositions()) {
+                    if (Objects.equals(d, contact.dimension()) && contact.expiresAt() > System.currentTimeMillis()) {
+                        double dx = (contact.x() - pos.x()) * zoom;
+                        double dz = (contact.z() - pos.z()) * zoom;
+                        double px = dx * Math.cos(angle) - dz * Math.sin(angle);
+                        double py = dx * Math.sin(angle) + dz * Math.cos(angle);
+                        double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
+                        if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
+                            MapOverlayRenderer.dot(r, cxCenter + px, cyCenter + py, 4, MapWidgets.withAlpha(0x70d0ff, alpha));
+                        }
+                    }
+                }
+            }
+            double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(c.delta());
+            MapOverlayRenderer.playerArrow(r, cxCenter, cyCenter, playerYaw, alpha);
+            r.popClip();
+            if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
+            if (showNorth) {
+                r.fill(northX - 5, northY - 5, 10, 10, (Math.min(alpha, 200) << 24) | 0x101318);
+                Component n = Component.translatable("yangworldmap.ui.north");
+                r.text(n, northX - r.textWidth(n) / 2 + 1, northY - 4, MapWidgets.withAlpha(0xff5555, alpha), true);
+            }
+        }
+
+        /** Two-tone rim so the minimap reads against any terrain. */
+        private static void frame(UiRenderContext r, PixelRect b, boolean circle, int alpha) {
+            int dark = (Math.min(255, alpha + 40) << 24) | 0x0b0d10;
+            int light = (Math.min(200, alpha) << 24) | 0xa0a8b4;
+            if (!circle) {
+                r.outline(b, 1, dark);
+                r.outline(new PixelRect(b.x() + 1, b.y() + 1, Math.max(0, b.width() - 2), Math.max(0, b.height() - 2)), 1, light);
+                return;
+            }
+            double rx = b.width() / 2.0;
+            double ry = b.height() / 2.0;
+            double cxCenter = MapWidgets.cx(b);
+            double cyCenter = MapWidgets.cy(b);
+            int steps = (int) Math.max(64, Math.ceil(Math.PI * (rx + ry) * 1.5));
+            for (int i = 0; i < steps; i++) {
+                double a = i * Math.PI * 2 / steps;
+                double cs = Math.cos(a);
+                double sn = Math.sin(a);
+                r.fill(MapWidgets.ir(cxCenter + cs * (rx - 1) - .5), MapWidgets.ir(cyCenter + sn * (ry - 1) - .5), 1, 1, dark);
+                r.fill(MapWidgets.ir(cxCenter + cs * (rx - 2) - .5), MapWidgets.ir(cyCenter + sn * (ry - 2) - .5), 1, 1, light);
+            }
+        }
+    }
+
+    /** Minimap information band: shadowed lines on a translucent backing so they stay legible over bright terrain. */
+    static final class Info implements WidgetType {
+        @Override
+        public String id() { return "yangworldmap:minimap_info"; }
+
+        @Override
+        public LayoutKind layoutKind() { return LayoutKind.LEAF; }
+
+        @Override
+        public void render(WidgetContext c) {
+            Object raw = c.isBound("text") ? c.bound("text", c.property("text")) : c.property("text");
+            String text = raw == null ? "" : raw.toString();
+            if (text.isBlank()) return;
+            Object rawOpacity = c.isBound("opacity") ? c.bound("opacity", c.property("opacity")) : c.property("opacity");
+            double op = rawOpacity instanceof Number n ? Math.max(0.0, Math.min(1.0, n.doubleValue())) : 1.0;
+            if (!c.isBound("opacity")) {
+                MapClient mcClient = MapClient.get();
+                if (mcClient != null && mcClient.active() && mcClient.dimension() != null
+                        && Minecraft.getInstance().screen instanceof ChatScreen
+                        && "fade".equals(MapWidgets.text(mcClient, "minimap.chatVisibility", mcClient.dimension()))) {
+                    op = 0.35;
+                }
+            }
+            if (op <= 0.01) return;
+            int bgColor = Math.max(1, (int) Math.round(0x90 * op)) << 24;
+            int textColor = (Math.max(4, (int) Math.round(255 * op)) << 24) | 0xffffff;
+            UiRenderContext r = c.render();
+            PixelRect b = c.bounds();
+            int y = b.y() + 1;
+            for (var seq : Minecraft.getInstance().font.split(Component.literal(text), Math.max(1, b.width() - 6))) {
+                if (y + r.fontHeight() > b.bottom()) return;
+                int w = r.textWidth(seq);
+                int x = b.x() + Math.max(0, (b.width() - w) / 2);
+                r.fill(x - 3, y - 1, w + 6, r.fontHeight() + 2, bgColor);
+                r.text(seq, x, y, textColor, true);
+                y += r.fontHeight() + 3;
+            }
+        }
+    }
+
+    /** Layout editor surface: shows the real minimap at the draft position; drag moves it, the wheel resizes it. */
+    static final class Preview implements WidgetType {
+        private static final int MARGIN = 4, SNAP = 6, ACCENT = 0xfff2b33d;
+        private final Minimap minimap = new Minimap();
+
+        @Override
+        public String id() { return "yangworldmap:hud_preview"; }
+
+        @Override
+        public LayoutKind layoutKind() { return LayoutKind.LEAF; }
+
+        @Override
+        public void unmounted(WidgetContext c) { minimap.unmounted(c); }
+
+        private double scale(WidgetContext c) {
+            var window = Minecraft.getInstance().getWindow();
+            return Math.max(.01, Math.min(
+                    c.bounds().width() / (double) Math.max(1, window.getGuiScaledWidth()),
+                    c.bounds().height() / (double) Math.max(1, window.getGuiScaledHeight())));
+        }
+
+        private static int screenW() { return Minecraft.getInstance().getWindow().getGuiScaledWidth(); }
+        private static int screenH() { return Minecraft.getInstance().getWindow().getGuiScaledHeight(); }
+
+        private static String information(MapViewState s) {
+            return s.hudPreviewInfo == null ? "" : Objects.toString(s.hudPreviewInfo.get(), "");
+        }
+
+        private static int informationHeight(MapViewState s) {
+            if (s.hudPreviewInfoHeight >= 0) return s.hudPreviewInfoHeight;
+            int side = Math.max(0, MapWidgets.ir(s.hudPreviewSize));
+            return Math.min(Math.max(0, screenH() - 8 - side), MinimapSizing.informationHeight(information(s), side));
+        }
+
+        /** Minimap plus its information band, in preview pixels. */
+        private PixelRect frame(WidgetContext c) {
+            PixelRect b = c.bounds();
+            MapViewState s = MapWidgets.state(c);
+            double scale = scale(c);
+            int side = Math.max(4, MapWidgets.ir(s.hudPreviewSize * scale));
+            int height = side + MapWidgets.ir(informationHeight(s) * scale);
+            int x = Math.max(b.x(), Math.min(b.right() - side, b.x() + MapWidgets.ir(s.hudX * scale)));
+            int y = Math.max(b.y(), Math.min(b.bottom() - height, b.y() + MapWidgets.ir(s.hudY * scale)));
+            return new PixelRect(x, y, Math.min(side, b.width()), Math.min(height, b.height()));
+        }
+
+        @Override
+        public void render(WidgetContext c) {
+            PixelRect b = c.bounds();
+            MapViewState s = MapWidgets.state(c);
+            var r = c.render();
+            r.fill(b, 0x30000000);
+            if (s.hudPreviewRefresh != null) s.hudPreviewRefresh.run();
+            PixelRect f = frame(c);
+            int side = f.width();
+            PixelRect map = new PixelRect(f.x(), f.y(), side, Math.min(side, f.height()));
+            boolean dragging = c.state("hud.grab") instanceof double[];
+            int[] guides = c.state("hud.guides") instanceof int[] g ? g : null;
+            if (dragging && guides != null) {
+                if (guides[0] >= 0) r.fill(new PixelRect(guides[0], b.y(), 1, b.height()), ACCENT);
+                if (guides[1] >= 0) r.fill(new PixelRect(b.x(), guides[1], b.width(), 1), ACCENT);
+            }
+            // Placeholder under the live map: visible when the minimap is disabled or still loading.
+            r.fill(map, 0x80202226);
+            MapClient m = MapClient.get();
+            if (m.terrain() != null) minimap.draw(c, map, Math.max(0, Math.min(1, s.hudPreviewOpacity)));
+            String info = information(s);
+            int bandHeight = Math.max(0, f.height() - side);
+            double infoOp = Math.max(0.0, Math.min(1.0, s.hudPreviewOpacity));
+            if (!info.isBlank() && bandHeight > 0 && infoOp > 0.01) {
+                int logicalSide = Math.max(1, MapWidgets.ir(s.hudPreviewSize));
+                int logicalHeight = informationHeight(s);
+                int y = f.y() + side + 1;
+                int infoBg = Math.max(1, (int) Math.round(0x90 * infoOp)) << 24;
+                int infoText = (Math.max(4, (int) Math.round(255 * infoOp)) << 24) | 0xffffff;
+                r.pushClip(new PixelRect(f.x(), f.y() + side, f.width(), bandHeight));
+                r.pushTransform((float) scale(c), f.x(), f.y() + side);
+                for (var line : Minecraft.getInstance().font.split(Component.literal(info), Math.max(1, logicalSide - 6))) {
+                    if (y + r.fontHeight() > f.y() + side + logicalHeight) break;
+                    int width = r.textWidth(line);
+                    int x = f.x() + Math.max(0, (logicalSide - width) / 2);
+                    r.fill(x - 3, y - 1, width + 6, r.fontHeight() + 2, infoBg);
+                    r.text(line, x, y, infoText, true);
+                    y += r.fontHeight() + 3;
+                }
+                r.popTransform();
+                r.popClip();
+            }
+            boolean hover = f.contains(c.mouseX(), c.mouseY());
+            r.outline(f, 1, dragging || hover ? ACCENT : 0x99ffffff);
+            r.text(Math.round(s.hudPreviewSize) + " px", f.x() + 3, f.y() + 3, 0xffffffff, true);
+        }
+
+        @Override
+        public CursorType cursor(WidgetContext c) {
+            return c.state("hud.grab") instanceof double[] || frame(c).contains(c.mouseX(), c.mouseY())
+                    ? CursorTypes.RESIZE_ALL
+                    : null;
+        }
+
+        @Override
+        public boolean mousePressed(WidgetContext c, MouseButtonEvent e, boolean doubleClick) {
+            if (e.button() != 0) return false;
+            PixelRect f = frame(c);
+            if (!f.contains(e.x(), e.y())) return false;
+            MapViewState s = MapWidgets.state(c);
+            double scale = scale(c);
+            c.putState("hud.grab", new double[]{(e.x() - c.bounds().x()) / scale - s.hudX, (e.y() - c.bounds().y()) / scale - s.hudY});
+            return true;
+        }
+
+        @Override
+        public boolean mouseReleased(WidgetContext c, MouseButtonEvent e) {
+            boolean had = c.state("hud.grab") != null;
+            c.putState("hud.grab", null);
+            c.putState("hud.guides", null);
+            return had;
+        }
+
+        @Override
+        public void pointerCancelled(WidgetContext c) {
+            c.putState("hud.grab", null);
+            c.putState("hud.guides", null);
+        }
+
+        @Override
+        public boolean mouseDragged(WidgetContext c, MouseButtonEvent e, double dx, double dy) {
+            if (e.button() != 0 || !(c.state("hud.grab") instanceof double[] grab)) return false;
+            MapViewState s = MapWidgets.state(c);
+            double scale = scale(c);
+            int side = MapWidgets.ir(s.hudPreviewSize);
+            int height = side + informationHeight(s);
+            int x = MapWidgets.ir((e.x() - c.bounds().x()) / scale - grab[0]);
+            int y = MapWidgets.ir((e.y() - c.bounds().y()) / scale - grab[1]);
+            int maxX = Math.max(0, screenW() - side);
+            int maxY = Math.max(0, screenH() - height);
+            int gx = -1, gy = -1;
+            // Snap to the screen margins and centre lines; the guide shows which one caught.
+            int[] xs = {MARGIN, maxX - MARGIN, (screenW() - side) / 2};
+            int[] ys = {MARGIN, maxY - MARGIN, (screenH() - height) / 2};
+            int[] xg = {MARGIN, screenW() - MARGIN, screenW() / 2};
+            int[] yg = {MARGIN, screenH() - MARGIN, screenH() / 2};
+            for (int i = 0; i < 3; i++) {
+                if (Math.abs(x - xs[i]) <= SNAP) {
+                    x = xs[i];
+                    gx = c.bounds().x() + MapWidgets.ir(xg[i] * scale);
+                    break;
+                }
+            }
+            for (int i = 0; i < 3; i++) {
+                if (Math.abs(y - ys[i]) <= SNAP) {
+                    y = ys[i];
+                    gy = c.bounds().y() + MapWidgets.ir(yg[i] * scale);
+                    break;
+                }
+            }
+            s.hudX = Math.max(0, Math.min(maxX, x));
+            s.hudY = Math.max(0, Math.min(maxY, y));
+            c.putState("hud.guides", new int[]{gx, gy});
+            c.fire("move", new int[]{s.hudX, s.hudY});
+            return true;
+        }
+
+        @Override
+        public boolean mouseScrolled(WidgetContext c, double mouseX, double mouseY, double scrollX, double scrollY) {
+            if (scrollY == 0 || !frame(c).contains(mouseX, mouseY)) return false;
+            MapViewState s = MapWidgets.state(c);
+            int size = (int) Math.max(32, Math.min(1024, Math.round(s.hudPreviewSize) + Math.signum(scrollY) * 8));
+            if (s.hudPreviewResize != null) s.hudPreviewResize.accept(size);
+            else s.hudPreviewSize = size;
+            return true;
+        }
+    }
+}

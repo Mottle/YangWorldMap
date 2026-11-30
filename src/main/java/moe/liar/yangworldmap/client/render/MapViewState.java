@@ -1,5 +1,6 @@
 package moe.liar.yangworldmap.client.render;
 
+import moe.liar.yangworldmap.core.MapProjection;
 import moe.liar.yangworldmap.core.Route;
 import moe.liar.yangworldmap.core.Waypoint;
 import moe.liar.yangworldmap.client.MapClient;
@@ -97,17 +98,12 @@ public final class MapViewState {
         if (Double.isFinite(x) && Double.isFinite(z)) { zoomActive = false; centerX = x; centerZ = z; following = false; }
     }
     public void follow() { zoomActive = false; following = true; }
-    /** Locate the camera on the isometric renderer's Y=64 reference plane. */
+    /** Locate the camera on the isometric renderer's reference plane. */
     void followPosition(double x, Double y, double z) {
-        double height=isometric && y!=null && Double.isFinite(y) ? (y-64)*heightScale : 0;
-        double dx, dz;
-        switch (Math.floorMod(orientation,4)) {
-            case 1 -> { dx=height; dz=-height; }
-            case 2 -> { dx=-height; dz=-height; }
-            case 3 -> { dx=-height; dz=height; }
-            default -> { dx=height; dz=height; }
-        }
-        centerX=x-dx; centerZ=z-dz;
+        double height = isometric && y != null && Double.isFinite(y) ? (y - MapProjection.REFERENCE_Y) * heightScale : 0;
+        double[] d = MapProjection.rotate(height, height, -orientation);
+        centerX = x - d[0];
+        centerZ = z - d[1];
     }
     private static MapClient client() {
         return net.minecraft.client.Minecraft.getInstance() == null ? null : MapClient.get();
@@ -133,7 +129,7 @@ public final class MapViewState {
                 if (meta != null && Double.isFinite(meta.coordinateScale()) && meta.coordinateScale() > 0) return meta.coordinateScale();
             } catch (java.io.IOException ignored) { }
         }
-        return "minecraft:the_nether".equals(dim) ? 8.0 : 1.0;
+        return MapProjection.fallbackCoordinateScale(dim);
     }
     public void setDimension(String value) {
         if (java.util.Objects.equals(dimension,value)) return;
