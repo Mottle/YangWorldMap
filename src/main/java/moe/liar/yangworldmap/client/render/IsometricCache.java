@@ -590,8 +590,8 @@ final class IsometricCache implements AutoCloseable {
             double[] p=project(c.x(),c.z(),c.height(),v.orientation,v.heightScale); double x=p[0]-tx*(double)SIZE,y=p[1]-ty*(double)SIZE;
             MapColumn a=lookup.get(coord(c.x()+(int)n1[0],c.z()+(int)n1[1])), b=lookup.get(coord(c.x()+(int)n2[0],c.z()+(int)n2[1]));
             face(pixels,x,y,c,a,v.heightScale,true); face(pixels,x,y,c,b,v.heightScale,false);
-            polygon(pixels,new double[]{x,x+2,x,x-2},new double[]{y-1,y,y+1,y},c.color());
-            if(c.waterDepth()>0) polygon(pixels,new double[]{x,x+2,x,x-2},new double[]{y-1,y,y+1,y},(0x80<<24)|(c.waterColor()&0xffffff));
+            fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,c.color());
+            if(c.waterDepth()>0) fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,(0x80<<24)|(c.waterColor()&0xffffff));
         }
     }
     private static long coord(int x,int z) { return ((long)x<<32)|(z&0xffffffffL); }
@@ -605,14 +605,25 @@ final class IsometricCache implements AutoCloseable {
         } else side(pixels,x,y,0,length,right,color);
     }
     private static void side(int[] p,double x,double y,double a,double b,boolean right,int color) {
-        double edge=right?2:-2; polygon(p,new double[]{x,x+edge,x+edge,x},new double[]{y+1+a,y+a,y+b,y+1+b},color);
+        double edge=right?2:-2; fillQuad(p,x,y+1+a,x+edge,y+a,x+edge,y+b,x,y+1+b,color);
     }
     private static int shade(int c,double f) {return (c&0xff000000)|((int)((c>>16&255)*f)<<16)|((int)((c>>8&255)*f)<<8)|(int)((c&255)*f);}
-    private static void polygon(int[] p,double[] xs,double[] ys,int color) {
-        double minX=Arrays.stream(xs).min().orElse(0),maxX=Arrays.stream(xs).max().orElse(0),minY=Arrays.stream(ys).min().orElse(0),maxY=Arrays.stream(ys).max().orElse(0);
-        for(int y=Math.max(0,(int)Math.floor(minY));y<Math.min(SIZE,(int)Math.ceil(maxY));y++) for(int x=Math.max(0,(int)Math.floor(minX));x<Math.min(SIZE,(int)Math.ceil(maxX));x++) {
-            boolean inside=false; for(int i=0,j=xs.length-1;i<xs.length;j=i++) if((ys[i]>y+.5)!=(ys[j]>y+.5) && x+.5<(xs[j]-xs[i])*(y+.5-ys[i])/(ys[j]-ys[i])+xs[i]) inside=!inside;
-            if(inside) p[y*SIZE+x]=blend(p[y*SIZE+x],color);
+    private static void fillQuad(int[] p,double x0,double y0,double x1,double y1,double x2,double y2,double x3,double y3,int color) {
+        double minX=Math.min(Math.min(x0,x1),Math.min(x2,x3)), maxX=Math.max(Math.max(x0,x1),Math.max(x2,x3));
+        double minY=Math.min(Math.min(y0,y1),Math.min(y2,y3)), maxY=Math.max(Math.max(y0,y1),Math.max(y2,y3));
+        int xStart=Math.max(0,(int)Math.floor(minX)), xEnd=Math.min(SIZE,(int)Math.ceil(maxX));
+        int yStart=Math.max(0,(int)Math.floor(minY)), yEnd=Math.min(SIZE,(int)Math.ceil(maxY));
+        for(int y=yStart;y<yEnd;y++) {
+            double py=y+.5;
+            for(int x=xStart;x<xEnd;x++) {
+                double px=x+.5;
+                boolean inside=false;
+                if((y0>py)!=(y3>py) && px<(x3-x0)*(py-y0)/(y3-y0)+x0) inside=!inside;
+                if((y1>py)!=(y0>py) && px<(x0-x1)*(py-y1)/(y0-y1)+x1) inside=!inside;
+                if((y2>py)!=(y1>py) && px<(x1-x2)*(py-y2)/(y1-y2)+x2) inside=!inside;
+                if((y3>py)!=(y2>py) && px<(x2-x3)*(py-y3)/(y2-y3)+x3) inside=!inside;
+                if(inside) p[y*SIZE+x]=blend(p[y*SIZE+x],color);
+            }
         }
     }
     private static int blend(int dst,int src) {

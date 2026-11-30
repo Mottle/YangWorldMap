@@ -32,6 +32,7 @@ final class MinimapCache implements AutoCloseable {
     // Bits use physical ring coordinates, so moving the window never moves valid pixels.
     private final BitSet dirty=new BitSet(SIZE*SIZE);
     private final BitSet clearPending=new BitSet(SIZE*SIZE);
+    private final BitSet clearedPendingUpload=new BitSet(SIZE*SIZE);
     private List<MapTile> previousTiles=List.of();
     private long lastUploadBytes;
     private TerrainEngine leaseTerrain;
@@ -80,8 +81,18 @@ final class MinimapCache implements AutoCloseable {
         List<MapTile> tiles=terrain.tiles(dim,(double)firstX*step,(double)firstZ*step,((double)firstX+span)*step,((double)firstZ+span)*step,1.0/step,currentLayer,view);
         planTiles(tiles);
         int remaining=clearExposed(output,PIXEL_BUDGET);
-        if(!clearPending.isEmpty() || remaining==0) return;
-        if(dirty.isEmpty()) return;
+        if(!clearPending.isEmpty()) {
+            flushCleared(output);
+            return;
+        }
+        if(remaining==0) {
+            if(!clearedPendingUpload.isEmpty()) flushCleared(output);
+            return;
+        }
+        if(dirty.isEmpty()) {
+            if(!clearedPendingUpload.isEmpty()) flushCleared(output);
+            return;
+        }
         terrain.pinTiles(tiles);
         try {
             List<Source> sources=new ArrayList<>();
@@ -98,39 +109,88 @@ final class MinimapCache implements AutoCloseable {
                 cells.add(new int[]{cx,cz,(int)Math.min(Integer.MAX_VALUE,lx*lx+lz*lz)});
             }
             cells.sort(Comparator.comparingInt(c->c[2]));
+            List<Source> cellSources=new ArrayList<>(sources.size());
             for(int[] cell:cells) {
-                if(remaining<CELL*CELL) break;
+                if(remaining<=0) break;
                 int px=cell[0], py=cell[1];
-                for(int dy=0;dy<CELL;dy++) for(int dx=0;dx<CELL;dx++) {
-                    int ringX=px+dx,ringZ=py+dy;
-                    if(!dirty.get(ringZ*SIZE+ringX)) continue;
-                    long wx=(long)firstX+Math.floorMod(ringX-originX,SIZE);
+                filterCellSources(sources,cellSources,px,py,originX,originZ);
+                int minDx=CELL, maxDx=-1, minDy=CELL, maxDy=-1;
+                for(int dy=0;dy<CELL;dy++) {
+                    int ringZ=py+dy, rowStart=ringZ*SIZE+px;
+                    int nextBit=dirty.nextSetBit(rowStart);
+                    if(nextBit<0 || nextBit>=rowStart+CELL) continue;
                     long wz=(long)firstZ+Math.floorMod(ringZ-originZ,SIZE);
-                    double worldX=(double)wx*step,worldZ=(double)wz*step;
-                    int argb=0;
-                    for(int i=sources.size()-1;i>=0;i--) {
-                        Source src=sources.get(i); MapTile tile=src.tile;
-                        if(worldX>=tile.x() && worldX<(double)tile.x()+tile.size() && worldZ>=tile.z() && worldZ<(double)tile.z()+tile.size()) {
-                            int sx=(int)((worldX-tile.sourceX())*src.image.getWidth()/tile.sourceSize());
-                            int sz=(int)((worldZ-tile.sourceZ())*src.image.getHeight()/tile.sourceSize());
-                            argb=src.image.getPixel(sx,sz); break;
+                    double worldZ=(double)wz*step;
+                    for(int dx=nextBit-rowStart;dx<CELL;dx++) {
+                        int ringX=px+dx;
+                        if(!dirty.get(ringZ*SIZE+ringX)) continue;
+                        long wx=(long)firstX+Math.floorMod(ringX-originX,SIZE);
+                        double worldX=(double)wx*step;
+                        int argb=0;
+                        for(int i=cellSources.size()-1;i>=0;i--) {
+                            Source src=cellSources.get(i); MapTile tile=src.tile;
+                            if(worldX>=tile.x() && worldX<(double)tile.x()+tile.size() && worldZ>=tile.z() && worldZ<(double)tile.z()+tile.size()) {
+                                int sx=(int)((worldX-tile.sourceX())*src.image.getWidth()/tile.sourceSize());
+                                int sz=(int)((worldZ-tile.sourceZ())*src.image.getHeight()/tile.sourceSize());
+                                argb=src.image.getPixel(sx,sz); break;
+                            }
                         }
+                        output.setPixel(ringX,ringZ,argb);
+                        if(dx<minDx) minDx=dx; if(dx>maxDx) maxDx=dx;
+                        if(dy<minDy) minDy=dy; if(dy>maxDy) maxDy=dy;
                     }
-                    output.setPixel(ringX,ringZ,argb);
                 }
-                upload(output,px,py,CELL,CELL);
-                for(int dy=0;dy<CELL;dy++) dirty.clear((py+dy)*SIZE+px,(py+dy)*SIZE+px+CELL);
-                remaining-=CELL*CELL;
+                if(maxDx>=minDx) {
+                    int upX=px+minDx, upY=py+minDy, upW=maxDx-minDx+1, upH=maxDy-minDy+1;
+                    upload(output,upX,upY,upW,upH);
+                    for(int dy=minDy;dy<=maxDy;dy++) {
+                        int from=(py+dy)*SIZE+upX, to=from+upW;
+                        dirty.clear(from,to);
+                        clearedPendingUpload.clear(from,to);
+                    }
+                    remaining-=upW*upH;
+                } else {
+                    for(int dy=0;dy<CELL;dy++) dirty.clear((py+dy)*SIZE+px,(py+dy)*SIZE+px+CELL);
+                }
             }
+            if(!clearedPendingUpload.isEmpty()) flushCleared(output);
         } finally { terrain.unpinTiles(tiles); }
     }
 
+    private void filterCellSources(List<Source> all,List<Source> out,int px,int py,int originX,int originZ) {
+        out.clear();
+        long x0a=px<originX ? ((long)firstX+SIZE+px-originX)*step : Long.MAX_VALUE;
+        long x1a=px<originX ? ((long)firstX+SIZE+Math.min(px+CELL,originX)-originX)*step : Long.MIN_VALUE;
+        long x0b=px+CELL>originX ? ((long)firstX+Math.max(px,originX)-originX)*step : Long.MAX_VALUE;
+        long x1b=px+CELL>originX ? ((long)firstX+px+CELL-originX)*step : Long.MIN_VALUE;
+        long z0a=py<originZ ? ((long)firstZ+SIZE+py-originZ)*step : Long.MAX_VALUE;
+        long z1a=py<originZ ? ((long)firstZ+SIZE+Math.min(py+CELL,originZ)-originZ)*step : Long.MIN_VALUE;
+        long z0b=py+CELL>originZ ? ((long)firstZ+Math.max(py,originZ)-originZ)*step : Long.MAX_VALUE;
+        long z1b=py+CELL>originZ ? ((long)firstZ+py+CELL-originZ)*step : Long.MIN_VALUE;
+        for(Source src:all) {
+            MapTile t=src.tile; long tx0=t.x(), tx1=tx0+t.size(), tz0=t.z(), tz1=tz0+t.size();
+            boolean hitX=(x0a<x1a && tx0<x1a && tx1>x0a) || (x0b<x1b && tx0<x1b && tx1>x0b);
+            if(!hitX) continue;
+            boolean hitZ=(z0a<z1a && tz0<z1a && tz1>z0a) || (z0b<z1b && tz0<z1b && tz1>z0b);
+            if(hitZ) out.add(src);
+        }
+    }
     private static int clamp(double value) { return (int)Math.max(Integer.MIN_VALUE,Math.min(Integer.MAX_VALUE,Math.floor(value))); }
 
     private void upload(NativeImage image,int x,int y,int width,int height) {
         if(width>0 && height>0) {
             RenderSystem.getDevice().createCommandEncoder().writeToTexture(texture.getTexture(),image,0,0,x,y,width,height,x,y);
             lastUploadBytes+=(long)width*height*4;
+        }
+    }
+    private void flushCleared(NativeImage image) {
+        while(!clearedPendingUpload.isEmpty()) {
+            int bit=clearedPendingUpload.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
+            int width=Math.min(SIZE-x,clearedPendingUpload.nextClearBit(bit)-bit);
+            int height=1, maxHeight=SIZE-y;
+            while(height<maxHeight && clearedPendingUpload.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
+            upload(image,x,y,width,height);
+            for(int dy=0;dy<height;dy++) clearedPendingUpload.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
         }
     }
     // Clear newly exposed physical slots before publishing the new window. Clearing
@@ -142,8 +202,11 @@ final class MinimapCache implements AutoCloseable {
             int height=1, maxHeight=Math.min(SIZE-y,remaining/width);
             while(height<maxHeight && clearPending.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
             for(int dy=0;dy<height;dy++) for(int dx=0;dx<width;dx++) image.setPixel(x+dx,y+dy,0);
-            upload(image,x,y,width,height);
-            for(int dy=0;dy<height;dy++) clearPending.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
+            for(int dy=0;dy<height;dy++) {
+                int from=(y+dy)*SIZE+x, to=from+width;
+                clearPending.clear(from,to);
+                clearedPendingUpload.set(from,to);
+            }
             remaining-=width*height;
         }
         return remaining;
@@ -151,11 +214,23 @@ final class MinimapCache implements AutoCloseable {
 
     private record TileKey(Identifier texture,int x,int z,int size,int sourceX,int sourceZ,int sourceSize) { }
     private static TileKey key(MapTile tile) { return new TileKey(tile.texture(),tile.x(),tile.z(),tile.size(),tile.sourceX(),tile.sourceZ(),tile.sourceSize()); }
+    private static boolean sameTileKey(MapTile a,MapTile b) {
+        return a.x()==b.x() && a.z()==b.z() && a.size()==b.size() && a.sourceX()==b.sourceX() && a.sourceZ()==b.sourceZ() && a.sourceSize()==b.sourceSize() && Objects.equals(a.texture(),b.texture());
+    }
 
     /** Plan against uploaded revisions only; missing intermediate diffs fall back to the whole tile. */
     void planTiles(List<MapTile> tiles) {
-        var old=new java.util.HashMap<TileKey,MapTile>();
-        var next=new java.util.HashMap<TileKey,MapTile>();
+        int n=tiles.size();
+        if(n==previousTiles.size()) {
+            boolean identical=true;
+            for(int i=0;i<n;i++) {
+                MapTile a=previousTiles.get(i), b=tiles.get(i);
+                if(a!=b && (a.revision()!=b.revision() || !sameTileKey(a,b))) { identical=false; break; }
+            }
+            if(identical) return;
+        }
+        var old=new java.util.HashMap<TileKey,MapTile>(Math.max(16,previousTiles.size()*2));
+        var next=new java.util.HashMap<TileKey,MapTile>(Math.max(16,n*2));
         for(MapTile tile:previousTiles) old.put(key(tile),tile);
         for(MapTile tile:tiles) next.put(key(tile),tile);
         for(MapTile tile:previousTiles) if(!next.containsKey(key(tile))) markTile(tile);
@@ -165,9 +240,21 @@ final class MinimapCache implements AutoCloseable {
             else if(before.revision()!=tile.revision()) markChange(before,tile);
         }
         // Changing source precedence can change any overlapping pixel.
-        var oldOrder=previousTiles.stream().map(MinimapCache::key).filter(next::containsKey).toList();
-        var newOrder=tiles.stream().map(MinimapCache::key).filter(old::containsKey).toList();
-        if(!oldOrder.equals(newOrder)) for(MapTile tile:tiles) markTile(tile);
+        int oi=0, ni=0; boolean sameOrder=true;
+        while(oi<previousTiles.size() && ni<n) {
+            while(oi<previousTiles.size() && !next.containsKey(key(previousTiles.get(oi)))) oi++;
+            while(ni<n && !old.containsKey(key(tiles.get(ni)))) ni++;
+            if(oi<previousTiles.size() && ni<n) {
+                if(!sameTileKey(previousTiles.get(oi),tiles.get(ni))) { sameOrder=false; break; }
+                oi++; ni++;
+            }
+        }
+        if(sameOrder) {
+            while(oi<previousTiles.size() && !next.containsKey(key(previousTiles.get(oi)))) oi++;
+            while(ni<n && !old.containsKey(key(tiles.get(ni)))) ni++;
+            if(oi<previousTiles.size() || ni<n) sameOrder=false;
+        }
+        if(!sameOrder) for(MapTile tile:tiles) markTile(tile);
         previousTiles=List.copyOf(tiles);
     }
 
@@ -189,7 +276,7 @@ final class MinimapCache implements AutoCloseable {
         if(nextSpan<1||nextSpan>SIZE)throw new IllegalArgumentException("ring window span");
         if(!window || span!=nextSpan || Math.abs((long)nx-firstX)>=span || Math.abs((long)nz-firstZ)>=span) {
             boolean wasWindow=window;
-            dirty.clear();clearPending.clear();firstX=nx;firstZ=nz;span=nextSpan;window=true;
+            dirty.clear();clearPending.clear();clearedPendingUpload.clear();firstX=nx;firstZ=nz;span=nextSpan;window=true;
             markRect(nx,nz,(long)nx+span,(long)nz+span,true);
             if(wasWindow) markBits(clearPending,nx,nz,(long)nx+span,(long)nz+span,true);
         } else if(nx!=firstX || nz!=firstZ) {
@@ -203,6 +290,8 @@ final class MinimapCache implements AutoCloseable {
             markBits(clearPending,firstX,top,left,bottom,false);markBits(clearPending,right,top,oldRight,bottom,false);
             markBits(clearPending,nx,nz,newRight,top,true);markBits(clearPending,nx,bottom,newRight,newBottom,true);
             markBits(clearPending,nx,top,left,bottom,true);markBits(clearPending,right,top,newRight,bottom,true);
+            markBits(clearedPendingUpload,firstX,firstZ,oldRight,top,false);markBits(clearedPendingUpload,firstX,bottom,oldRight,oldBottom,false);
+            markBits(clearedPendingUpload,firstX,top,left,bottom,false);markBits(clearedPendingUpload,right,top,oldRight,bottom,false);
             firstX=nx;firstZ=nz;
         }
     }
@@ -235,6 +324,6 @@ final class MinimapCache implements AutoCloseable {
     public void close() {
         if(leaseTerrain!=null) { leaseTerrain.releaseRenderRegions(this); leaseTerrain=null; }
         if(id!=null) Minecraft.getInstance().getTextureManager().release(id);
-        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();previousTiles=List.of();GpuBudget.release(this);
+        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();clearedPendingUpload.clear();previousTiles=List.of();GpuBudget.release(this);
     }
 }
