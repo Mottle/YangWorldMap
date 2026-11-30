@@ -635,7 +635,7 @@ public final class MapClient implements ClientBridge {
         if (player == null) return;
         DeathTracker.Transition transition = deathTracker.update(player.getHealth() > 0, minecraft.screen instanceof DeathScreen, enabled("death.autoCreate"));
         if (transition.createdEventId() != null) {
-            String name = Component.translatable("yangworldmap.client.death_name", LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), dimension).getString();
+            String name = Component.translatable("yangworldmap.client.death_name", LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), moe.liar.yangworldmap.client.ui.UiLabels.dimension(dimension)).getString();
             pendingDeath = new WaypointManager(points).recordDeath(transition.createdEventId(), name, dimension, player.getX(), player.getY(), player.getZ(), System.currentTimeMillis(), settings.integer("death.keepCount", instance.id, dimension));
             pendingDeath.deathPending = true;
             if (player.getY() < minecraft.level.getMinY()) pendingDeath.note = Component.translatable("yangworldmap.client.void_death_warning").getString();
@@ -655,15 +655,27 @@ public final class MapClient implements ClientBridge {
         if (minecraft.screen != null) return;
         while (MapKeys.MAP.consumeClick()) MapUi.openMap();
         while (MapKeys.MANAGER.consumeClick()) MapUi.openWaypoints();
-        while (MapKeys.CREATE.consumeClick()) { var p = currentPosition(); createWaypoint(p.x(),p.y(),p.z(),dimension,"player"); }
-        while (MapKeys.INSTANT.consumeClick()) { var p = currentPosition(); Waypoint w = newWaypoint(p.x(),p.y(),p.z(),dimension,"player"); if (saveWaypoint(w)) notify("yangworldmap.client.waypoint_created",w.name,"success"); }
-        while (MapKeys.HIDE.consumeClick()) setShortcut("minimap.enabled", !enabled("minimap.enabled"));
-        while (MapKeys.MODE.consumeClick()) setMode(mode.equals("auto") ? "surface" : mode.equals("surface") ? "cave" : "auto");
+        while (MapKeys.CREATE.consumeClick()) { var p = currentPosition(); if (p != null) createWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), dimension, "player"); }
+        while (MapKeys.INSTANT.consumeClick()) { var p = currentPosition(); if (p != null) { Waypoint w = newWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), dimension, "player"); if (saveWaypoint(w)) notify("yangworldmap.client.waypoint_created", w.name, "success"); } }
+        while (MapKeys.HIDE.consumeClick()) {
+            boolean before = enabled("minimap.enabled");
+            setShortcut("minimap.enabled", !before);
+            boolean after = enabled("minimap.enabled");
+            if (after != before) notify(after ? "yangworldmap.ui.shortcut_minimap_shown" : "yangworldmap.ui.shortcut_minimap_hidden", "", "info");
+        }
+        while (MapKeys.MODE.consumeClick()) {
+            String before = mode;
+            String next = mode.equals("auto") ? "surface" : mode.equals("surface") ? "cave" : "auto";
+            if (setMode(next) && !mode.equals(before)) notify("yangworldmap.ui.shortcut_mode", Component.translatable("yangworldmap.ui." + mode).getString(), "info");
+        }
         while (MapKeys.LAYOUT.consumeClick()) MapUi.openHudEditor();
         while (MapKeys.PRESET.consumeClick()) {
-            String current=settings.text("minimap.preset.active",instanceId(),dimension);
-            setShortcut("minimap.preset.active",current.equals("large")?"corner":"large");
+            String before = settings.text("minimap.preset.active", instanceId(), dimension);
+            String next = before.equals("corner") ? "large" : before.equals("large") ? "none" : "corner";
+            setShortcut("minimap.preset.active", next);
+            String after = settings.text("minimap.preset.active", instanceId(), dimension);
             MapUi.refreshHud();
+            if (!after.equals(before)) notify("yangworldmap.ui.shortcut_preset", moe.liar.yangworldmap.client.ui.UiLabels.choice(after), "info");
         }
         while (MapKeys.RANGE_UP.consumeClick()) changeRange(1);
         while (MapKeys.RANGE_DOWN.consumeClick()) changeRange(-1);
@@ -671,10 +683,13 @@ public final class MapClient implements ClientBridge {
     private void changeRange(int direction) {
         String preset = settings.text("minimap.preset.active", instanceId(), dimension);
         String key = preset.equals("none") ? "minimap.coverage" : "minimap.preset." + preset + ".coverage";
-        if (settings.effective("minimap.coverage",instanceId(),dimension).locked()) return;
-        int[] ranges = {64,128,256,512}; int value = settings.integer(key,instanceId(),dimension);
-        int index = 0; while (index < ranges.length-1 && ranges[index] < value) index++;
-        setShortcut(key, ranges[Math.max(0,Math.min(ranges.length-1,index+direction))]);
+        if (settings.effective("minimap.coverage",instanceId(),dimension).locked() || settings.effective(key,instanceId(),dimension).locked()) return;
+        int[] ranges = {64,128,256,512}; int before = settings.integer(key,instanceId(),dimension);
+        int index = 0; while (index < ranges.length-1 && ranges[index] < before) index++;
+        int requested = ranges[Math.max(0,Math.min(ranges.length-1,index+direction))];
+        setShortcut(key, requested);
+        int after = settings.integer(key,instanceId(),dimension);
+        if (after != before) notify("yangworldmap.ui.shortcut_range", Integer.toString(after), "info");
     }
     private void setShortcut(String key, Object value) {
         if (settings.effective(key, instanceId(), dimension).locked()) return;

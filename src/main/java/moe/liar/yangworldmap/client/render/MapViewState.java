@@ -12,7 +12,9 @@ public final class MapViewState {
     public String dimension;
     public int layer = -1;
     public String mode = "auto";
-    public boolean following = true, isometric, chunkGrid, regionGrid, showHelp;
+    public boolean following = true, isometric, chunkGrid, regionGrid, showHelp, sidebarOpen;
+    public dev.fallacy.lib.ui.layout.PixelRect canvasBounds;
+    public double canvasMouseX = Double.NaN, canvasMouseY = Double.NaN;
     private Object contextMenuSession;
     private Runnable contextMenuClose;
     public boolean contextMenuOpen() { return contextMenuSession != null; }
@@ -74,8 +76,11 @@ public final class MapViewState {
         }
         centerX=x-dx; centerZ=z-dz;
     }
+    private static MapClient client() {
+        return net.minecraft.client.Minecraft.getInstance() == null ? null : MapClient.get();
+    }
     public void followPlayer() {
-        MapClient m=MapClient.get();
+        MapClient m=client();
         if(m==null || m.dimension()==null) return;
         setDimension(m.dimension());
         var pos=m.currentPosition();
@@ -88,15 +93,30 @@ public final class MapViewState {
         zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime();
     }
     public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(0.125, Math.min(32, value)); zoomAt=0; } }
+    private static double dimensionCoordinateScale(MapClient client, String dim) {
+        if (client != null && client.terrain() != null && dim != null) {
+            try {
+                var meta = client.terrain().dimensionMetadata(dim);
+                if (meta != null && Double.isFinite(meta.coordinateScale()) && meta.coordinateScale() > 0) return meta.coordinateScale();
+            } catch (java.io.IOException ignored) { }
+        }
+        return "minecraft:the_nether".equals(dim) ? 8.0 : 1.0;
+    }
     public void setDimension(String value) {
         if (java.util.Objects.equals(dimension,value)) return;
         closeContextMenu();
         String previous=dimension;
-        MapClient client=MapClient.get(); if(previous==null && client!=null) previous=client.dimension();
+        MapClient client=client(); if(previous==null && client!=null) previous=client.dimension();
         if (previous != null) dimensions.put(previous,new Saved(centerX,centerZ,zoom,mode,layer,following));
         dimension=value; Saved saved=dimensions.get(value);
         if(saved!=null) { centerX=saved.x; centerZ=saved.z; zoom=saved.zoom; mode=saved.mode; layer=saved.layer; following=saved.following; }
-        else { following=false; layer=-1; mode="auto"; }
+        else {
+            if (previous != null && Double.isFinite(centerX) && Double.isFinite(centerZ)) {
+                double ratio = dimensionCoordinateScale(client, previous) / Math.max(1e-6, dimensionCoordinateScale(client, value));
+                centerX *= ratio; centerZ *= ratio;
+            }
+            following=false; layer=-1; mode="auto";
+        }
         zoomAt=0; synchronize(); setIsometric(isometric);
     }
     static String constrainedMode(String requested, moe.liar.yangworldmap.config.MapSettings.Effective effective) {
@@ -106,7 +126,7 @@ public final class MapViewState {
     }
     /** Refresh policy-dependent state without writing settings or discarding remote choices. */
     public void synchronize() {
-        MapClient m=MapClient.get(); if(m==null || m.dimension()==null) return;
+        MapClient m=client(); if(m==null || m.dimension()==null) return;
         String d=dimension==null?m.dimension():dimension;
         var effective=m.settings().effective("worldmap.mapType",m.instanceId(),d);
         boolean current=d.equals(m.dimension());
@@ -131,7 +151,7 @@ public final class MapViewState {
         // Prefer showing the chosen layer in cave mode; if policy keeps another mode, still fix the layer as before.
         if(value>=0 && !"cave".equals(mode)) setMode("cave");
         int previous=layer;
-        layer=Math.max(-1,value); MapClient m=MapClient.get();
+        layer=Math.max(-1,value); MapClient m=client();
         if(layer>=0 && m!=null && (dimension==null || dimension.equals(m.dimension()))) { m.setLayer(layer); layer=m.layer(); }
         else if(layer>=0 && m!=null) {
             var metadata=dimensionMetadata();String d=dimension==null?m.dimension():dimension;
@@ -144,8 +164,27 @@ public final class MapViewState {
         }
         if(layer!=previous) closeContextMenu();
     }
+    /** Steps cave layers from the current layer or the player's elevation when leaving surface view. */
+    public void stepLayer(int delta) {
+        int base = layer;
+        if (base < 0) {
+            MapClient m = client();
+            base = m != null && (dimension == null || java.util.Objects.equals(dimension, m.dimension())) ? m.layer() : 0;
+        }
+        setLayer(Math.max(0, base + delta));
+    }
+    /** Clears per-world camera and selection state when leaving a world/server. */
+    public void reset() {
+        closeContextMenu();
+        centerX = 0; centerZ = 0; zoom = 2.0; dimension = null; layer = -1; mode = "auto";
+        following = true; isometric = false; orientation = 0; zoomAt = 0; showHelp = false;
+        dimensions.clear(); remoteModes.clear();
+        selectedWaypoint = null; hoveredWaypointId = null;
+        cursorX = null; cursorY = null; cursorZ = null; cursorDimension = null; cursorStatus = "outside";
+        hover = ""; status = ""; canvasBounds = null; canvasMouseX = Double.NaN; canvasMouseY = Double.NaN;
+    }
     public void followHeight() {
-        MapClient m=MapClient.get();
+        MapClient m=client();
         if(m==null || (dimension!=null && !dimension.equals(m.dimension()))) return;
         // Release a fixed layer even when policy forbids switching back to automatic mode.
         if(!"auto".equals(mode)) setMode("auto");
@@ -154,17 +193,17 @@ public final class MapViewState {
     }
     public int displayedLayer() { return isometric || "surface".equals(mode) ? -1 : layer; }
     public moe.liar.yangworldmap.terrain.TerrainEngine.DimensionMetadata dimensionMetadata() {
-        MapClient m=MapClient.get(); if(m==null || m.terrain()==null) return null;
+        MapClient m=client(); if(m==null || m.terrain()==null) return null;
         try { return m.terrain().dimensionMetadata(dimension==null?m.dimension():dimension); } catch(java.io.IOException e) { return null; }
     }
     public void retryCursorRegion() {
-        MapClient m=MapClient.get(); if(m==null || m.terrain()==null || cursorX==null || cursorZ==null) return;
+        MapClient m=client(); if(m==null || m.terrain()==null || cursorX==null || cursorZ==null) return;
         String d=dimension==null?m.dimension():dimension;
         m.terrain().retryRegion(d,displayedLayer(),Math.floorDiv((int)Math.floor(cursorX),512),Math.floorDiv((int)Math.floor(cursorZ),512));
     }
     public boolean setMode(String value) {
         if (value==null || !java.util.Set.of("auto", "surface", "cave").contains(value)) return false;
-        MapClient m=MapClient.get();
+        MapClient m=client();
         if(m!=null) {
             String d=dimension==null?m.dimension():dimension;
             var effective=m.settings().effective("worldmap.mapType",m.instanceId(),d);
@@ -182,7 +221,7 @@ public final class MapViewState {
         return true;
     }
     public String isometricDisabledReason() {
-        MapClient m=MapClient.get(); if(m==null || m.terrain()==null) return net.minecraft.network.chat.Component.translatable("yangworldmap.ui.map_unavailable").getString();
+        MapClient m=client(); if(m==null || m.terrain()==null) return net.minecraft.network.chat.Component.translatable("yangworldmap.ui.map_unavailable").getString();
         String d=dimension==null?m.dimension():dimension;
         if(d==null) return net.minecraft.network.chat.Component.translatable("yangworldmap.ui.dimension_unavailable").getString();
         if("cave".equals(m.defaultModeForDimension(d))) return net.minecraft.network.chat.Component.translatable("yangworldmap.ui.no_surface_dimension").getString();
@@ -196,7 +235,7 @@ public final class MapViewState {
     }
     public void setIsometric(boolean value) {
         boolean previous=isometric;
-        MapClient m=MapClient.get();
+        MapClient m=client();
         if(m==null || !isometricDisabledReason().isEmpty()) { isometric=false; if(previous) closeContextMenu(); return; }
         String d=dimension==null?m.dimension():dimension;
         var policy=m.settings().effective("worldmap.isometric",m.instanceId(),d);
@@ -224,11 +263,11 @@ public final class MapViewState {
     public void setHudPosition(int x, int y) { hudX = x; hudY = y; }
     public void setGroupVisible(String group, boolean visible) { groupVisibility.put(group,visible); }
     public void navigateTo(Waypoint waypoint) {
-        MapClient m=MapClient.get();
+        MapClient m=client();
         if(m==null || waypoint==null || m.navigateViaPortal(waypoint)) return;
         // Only a missing portal link deserves this hint; disabled or inactive navigation fails silently as before.
         if(m.active() && m.enabled("navigation.enabled") && waypoint.deletedAt==0 && !java.util.Objects.equals(waypoint.dimension,m.dimension()))
             m.notify("yangworldmap.ui.exploration.portal_route_missing", "", "warning");
     }
-    public void clearTarget() { MapClient m=MapClient.get(); if(m!=null) m.cancelNavigation(); }
+    public void clearTarget() { MapClient m=client(); if(m!=null) m.cancelNavigation(); }
 }

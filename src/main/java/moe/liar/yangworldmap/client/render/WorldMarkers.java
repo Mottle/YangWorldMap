@@ -41,18 +41,29 @@ public final class WorldMarkers {
         var points=candidates.stream().filter(w->(w.deletedAt==0 || w==target) && (w.enabled || w==target) && Objects.equals(dim,w.dimension) && (w.worldVisible || w==target))
                 .filter(w->w==target || map.groups().stream().noneMatch(g->Objects.equals(g.name,w.group) && !g.enabled))
                 .filter(w->w==target || maxDistance==0 || Math.hypot(w.x-camera.pos.x,w.z-camera.pos.z)<=maxDistance)
-                .sorted(Comparator.<Waypoint>comparingInt(w->w==target?0:1).thenComparingDouble(w->Math.hypot(w.x-camera.pos.x,w.z-camera.pos.z))).limit(map.settings().integer("waypoint.maxWorldMarkers",instance,dim)).toList();
+                .sorted(Comparator.<Waypoint>comparingInt(w->w==target?0:1).thenComparingDouble(w->Math.hypot(w.x-camera.pos.x,w.z-camera.pos.z)))
+                .limit(map.settings().integer("waypoint.maxWorldMarkers",instance,dim))
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        // Draw farthest markers first and the active target last so closer/target markers sit on top.
+        points.sort(Comparator.<Waypoint>comparingInt(w->w==target?1:0).thenComparingDouble(w->-Math.hypot(w.x-camera.pos.x,w.z-camera.pos.z)));
         var pose=event.getPoseStack(); var buffers=mc.renderBuffers().bufferSource();
         // AfterTranslucentBlocks supplies an identity pose; RenderType.draw applies
         // the world model-view already installed on RenderSystem's stack.
         pose.pushPose();
         var labels=new ArrayList<String>();
+        var forward=new org.joml.Vector3f(0,0,-1).rotate(camera.orientation);
+        double clampDist=Math.min(128.0,Math.max(32.0,mc.options.getEffectiveRenderDistance()*12.0));
+        double aimCos=Math.cos(Math.toRadians(map.settings().decimal("waypoint.nameAngleDegrees",instance,dim)));
         for(Waypoint w:points) {
             var column=w.y==null?map.terrain().column(dim,-1,(int)Math.floor(w.x),(int)Math.floor(w.z)):null;
             double height=w.y!=null?w.y:column!=null?column.height():mc.player.getY();
             double dx=w.x-camera.pos.x,dy=height-camera.pos.y,dz=w.z-camera.pos.z;
             double distance=Math.sqrt(dx*dx+dy*dy+dz*dz);
-            float scale=(float)(0.025*Math.max(1,Math.min(8,distance/24)));
+            double rx=dx, ry=dy, rz=dz, renderDistance=distance;
+            if(distance>clampDist && distance>1e-6) {
+                double f=clampDist/distance; rx=dx*f; ry=dy*f; rz=dz*f; renderDistance=clampDist;
+            }
+            float scale=(float)(0.025*Math.max(0.6,Math.min(4.0,renderDistance/20.0)));
             double horizontal=Math.hypot(dx,dz);
             int alpha=w==target || maxDistance==0?255:(int)Math.max(0,Math.min(255,255*(maxDistance-horizontal)/Math.max(1,maxDistance*0.2)));
             if(alpha==0) continue;
@@ -67,11 +78,12 @@ public final class WorldMarkers {
                 pose.popPose();
             }
             String vertical=w.y==null?" ?":w.y>mc.player.getY()+4?" ↑":w.y<mc.player.getY()-4?" ↓":"";
-            var forward=mc.player.getViewVector(1.0f);
-            boolean aimed=distance>0 && (dx*forward.x+dy*forward.y+dz*forward.z)/distance>=Math.cos(Math.toRadians(map.settings().decimal("waypoint.nameAngleDegrees",instance,dim)));
-            String label="◆"+vertical+(aimed || MapKeys.NAMES.isDown()?" "+w.name+"  "+Math.round(distance)+"m":"");
-            pose.pushPose(); pose.translate(dx,dy,dz); pose.mulPose(camera.orientation); pose.scale(scale,-scale,scale);
-            mc.font.drawInBatch(label,-mc.font.width(label)/2.0f,0,(alpha<<24)|(w.color&0xffffff),false,pose.last().pose(),buffers,Font.DisplayMode.SEE_THROUGH,0,0xf000f0);
+            boolean aimed=distance>0 && (dx*forward.x+dy*forward.y+dz*forward.z)/distance>=aimCos;
+            String symbol=(w.icon==null || w.icon.isBlank())?"◆":w.icon;
+            String label=symbol+vertical+(w==target || aimed || MapKeys.isHeld("names")?" "+w.name+"  "+Math.round(distance)+"m":"");
+            pose.pushPose(); pose.translate(rx,ry,rz); pose.mulPose(camera.orientation); pose.scale(scale,-scale,scale);
+            int bg=Math.min(alpha,150)<<24;
+            mc.font.drawInBatch(label,-mc.font.width(label)/2.0f,0,(alpha<<24)|(w.color&0xffffff),true,pose.last().pose(),buffers,Font.DisplayMode.SEE_THROUGH,bg,0xf000f0);
             labels.add(label);
             pose.popPose();
         }
