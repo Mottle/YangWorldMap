@@ -73,11 +73,14 @@ public final class WaypointMutationSmoke {
                     point -> draft[0] = point, () -> portalOpens[0]++);
             invoke(controls, "add");
             var position = client.currentPosition();
-            require(draft[0] != null && Objects.equals(draft[0].y, position.y()) && Objects.equals(draft[0].ySource, "player")
-                    && draft[0].x == position.x() && draft[0].z == position.z(), "New waypoint did not use the player's position");
+            Double expectedY = position.y() == null ? null : Math.floor(position.y());
+            require(draft[0] != null && Objects.equals(draft[0].y, expectedY) && Objects.equals(draft[0].ySource, "player")
+                    && draft[0].x == Math.floor(position.x()) && draft[0].z == Math.floor(position.z()), "New waypoint did not use the player's position");
             require(Objects.equals(controls.read("selectionHint", String.class), net.minecraft.network.chat.Component.translatable("yangworldmap.ui.multi_select_hint").getString()), "Missing multi-select hint");
             invoke(controls, "selectAll"); invoke(controls, "delete");
-            require(confirmation[0] != null && Objects.equals(confirmation[0].read("message", String.class), net.minecraft.network.chat.Component.translatable("yangworldmap.ui.delete_confirm").getString()), "Missing recycle bin confirmation");
+            require(confirmation[0] != null && Objects.equals(confirmation[0].read("message", String.class),
+                    net.minecraft.network.chat.Component.translatable("yangworldmap.ui.delete_confirm_count", 1, existing.name).getString()),
+                    "Missing recycle bin confirmation");
             invoke(controls, "clear"); confirmation[0] = null; invoke(controls, "delete");
             require(confirmation[0] == null, "Clear selection left a waypoint selected for deletion");
             invoke(controls, "trash");

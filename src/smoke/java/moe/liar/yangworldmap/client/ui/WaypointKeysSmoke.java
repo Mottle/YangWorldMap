@@ -110,10 +110,6 @@ public final class WaypointKeysSmoke {
             require(mc.screen == host && saves.get() == 0, "Popup shortcut saved or closed the editor");
             if (view.popups().blocksInput()) key(host, GLFW.GLFW_KEY_ESCAPE, 0);
 
-            view.requestFocus("name_field");
-            require(!key(host, GLFW.GLFW_KEY_ENTER, 0), "Plain Enter was intercepted");
-            require(mc.screen == host && saves.get() == 0, "Plain Enter saved or closed the editor");
-
             view.requestFocus("cancel_button");
             if ("cancel_button".equals(view.focusedNodeId())) {
                 require(!key(host, GLFW.GLFW_KEY_ENTER, 0), "Cancel Enter was intercepted");
@@ -135,12 +131,18 @@ public final class WaypointKeysSmoke {
             confirmWindow = Objects.requireNonNull(confirmation.window("yangworldmap:waypoint_unsaved"), "Unsaved confirmation missing");
             confirmWindow.bindings().invoke("cancel", new ActionContext("cancel", "click", null));
             require(mc.screen == host, "Confirmation cancel did not return to editor");
+            view.requestFocus("name_field");
+            require("name_field".equals(view.focusedNodeId()), "Name field did not receive focus");
+            require(key(host, GLFW.GLFW_KEY_ENTER, 0), "Text field Enter was not intercepted");
+            require(saves.get() == 1 && mc.screen != host, "Text field Enter did not save and close");
+
+            host = open(saves);
             require(key(host, GLFW.GLFW_KEY_ENTER, GLFW.GLFW_MOD_CONTROL), "Ctrl+Enter was not intercepted");
-            require(saves.get() == 1 && mc.screen != host, "Ctrl+Enter did not save and close");
+            require(saves.get() == 2 && mc.screen != host, "Ctrl+Enter did not save and close");
 
             host = open(saves);
             require(key(host, GLFW.GLFW_KEY_KP_ENTER, GLFW.GLFW_MOD_SUPER), "Cmd+keypad Enter was not intercepted");
-            require(saves.get() == 2 && mc.screen != host, "Cmd+keypad Enter did not save and close");
+            require(saves.get() == 3 && mc.screen != host, "Cmd+keypad Enter did not save and close");
         } finally {
             if (mc.screen != previous) mc.setScreen(previous);
         }

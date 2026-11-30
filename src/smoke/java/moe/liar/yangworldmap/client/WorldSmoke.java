@@ -414,7 +414,7 @@ public final class WorldSmoke {
                 case "preview-wait" -> {
                     if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:shared_preview") == null) return;
                     String details=host.window("yangworldmap:shared_preview").bindings().read("details",String.class);
-                    if(!details.contains("Smoke")||!details.contains("120.0")||!details.contains("64.0")||!details.contains("-350.0"))throw new IllegalStateException("Preview command opened incorrect content: "+details);
+                    if(!details.contains("Smoke")||!details.contains("X 120")||!details.contains("Y 64")||!details.contains("Z -350"))throw new IllegalStateException("Preview command opened incorrect content: "+details);
                     if (++frames < 20) return;
                     results.add("RunCommand click opened preview window");
                     capture(mc, "world-preview.png", "profiles-open");

@@ -87,6 +87,9 @@ public final class SettingsScopeSmoke {
             require(Objects.equals(fixture.worldValues(world).get("worldmap.mapType"), "surface"), "Search result edit was not saved");
             require(ui.read("info", String.class).contains(category), "Saving a search result hid the reset category");
             invoke(ui, "reset");
+            require(fixture.worldValues(world).containsKey("minimap.size"), "First page reset click bypassed confirmation");
+            require(ui.read("info", String.class).contains(category), "Reset confirmation did not identify the category");
+            invoke(ui, "reset");
             require(!fixture.worldValues(world).containsKey("minimap.size"), "Page reset did not reset the whole current category");
             require(Objects.equals(fixture.worldValues(world).get("worldmap.mapType"), "surface"), "Search reset another category");
             require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "World reset changed global values");
@@ -137,6 +140,7 @@ public final class SettingsScopeSmoke {
             ui.write("selectedKey", "minimap.size");
             invoke(ui, "resetSelected");
             require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "Global reset bypassed current-world policy");
+            invoke(ui, "reset");
             invoke(ui, "reset");
             require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "Page reset bypassed current-world policy");
         } finally {

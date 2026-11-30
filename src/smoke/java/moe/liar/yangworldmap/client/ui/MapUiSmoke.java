@@ -201,7 +201,7 @@ public final class MapUiSmoke {
             bindings.write("dimension", "minecraft:the_nether");
             if (state.contextMenuOpen() || !"minecraft:the_nether".equals(bindings.read("dimension", String.class)))
                 throw new IllegalStateException("Dimension change retained the old canvas context menu");
-            var staleCreate = new MouseButtonEvent(oldMenu.x() + 8, oldMenu.y() + 21, new MouseButtonInfo(0, 0));
+            var staleCreate = new MouseButtonEvent(oldMenu.x() + 8, oldMenu.y() + 31, new MouseButtonInfo(0, 0));
             host.mouseClicked(staleCreate, false); host.mouseReleased(staleCreate);
             if (Minecraft.getInstance().screen != host || window.view().popups().blocksInput())
                 throw new IllegalStateException("Stale menu created a waypoint or retained input capture");
@@ -210,7 +210,7 @@ public final class MapUiSmoke {
             host.mouseClicked(rightClick, false); host.mouseReleased(rightClick);
             var navigationMenu = window.view().popups().bounds();
             double contextX = state.centerX + (x - (bounds.x() + bounds.width() / 2.0)) / state.zoom, contextZ = state.centerZ + (y - (bounds.y() + bounds.height() / 2.0)) / state.zoom;
-            var navigate = new MouseButtonEvent(navigationMenu.x() + 8, navigationMenu.y() + 35, new MouseButtonInfo(0, 0));
+            var navigate = new MouseButtonEvent(navigationMenu.x() + 8, navigationMenu.y() + 45, new MouseButtonInfo(0, 0));
             host.mouseClicked(navigate, false); host.mouseReleased(navigate);
             var menuTarget = map.navigation().target();
             if (menuTarget == null || menuTarget.x != contextX || menuTarget.z != contextZ
@@ -373,8 +373,8 @@ public final class MapUiSmoke {
             if (!(Minecraft.getInstance().screen instanceof WindowHostScreen addHost) || addHost.window(WaypointEditor.ID)==null)
                 throw new IllegalStateException("Sidebar add did not open the editor");
             var draft=addHost.window(WaypointEditor.ID).bindings();
-            if (position==null || Double.parseDouble(draft.read("x",String.class))!=position.x()
-                    || Double.parseDouble(draft.read("z",String.class))!=position.z()
+            if (position==null || Double.parseDouble(draft.read("x",String.class))!=Math.floor(position.x())
+                    || Double.parseDouble(draft.read("z",String.class))!=Math.floor(position.z())
                     || !position.dimension().equals(draft.read("dimension",String.class)))
                 throw new IllegalStateException("Sidebar add did not preserve the current position");
             addHost.onClose();

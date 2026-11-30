@@ -27,6 +27,7 @@ public final class RouteNavigationSmoke {
         String groupName = "Route smoke " + original.id;
         String retryGroup = "Retry smoke " + retry.id;
         WaypointManager.Group invalidGroup = new WaypointManager.Group(null);
+        Waypoint invalidWrite = client.newWaypoint(0, 70.0, 0, null, "manual");
         try {
             client.settings().setWorld(client.instanceId(), "navigation.enabled", true);
             if (!client.enabled("navigation.enabled")) throw new IllegalStateException("Smoke navigation is disabled by policy");
@@ -38,11 +39,11 @@ public final class RouteNavigationSmoke {
             if (client.acceptWaypoint(original) != MapClient.SaveResult.SAVED || client.groups().stream().noneMatch(g -> groupName.equals(g.name)))
                 throw new IllegalStateException("Accepted waypoint or its group was not saved");
             if (client.setMode("invalid") || client.setMode(null)) throw new IllegalStateException("Invalid mode was accepted");
-            // The store rejects a missing dimension, forcing a write failure without touching files.
-            retry.dimension = null;
+            // The store rejects an invalid peer waypoint without touching files, while retry itself stays valid.
+            client.waypoints().add(invalidWrite);
             if (client.acceptWaypoint(retry) != MapClient.SaveResult.ACCEPTED_PENDING || !client.waypoints().contains(retry))
                 throw new IllegalStateException("Failed write did not retain the accepted waypoint");
-            retry.dimension = client.dimension();
+            client.waypoints().remove(invalidWrite);
             client.markWaypointsChanged();
             client.saveJourney();
             try {
@@ -188,7 +189,7 @@ public final class RouteNavigationSmoke {
             client.routes().remove(first);
             client.routes().remove(second);
             client.markRoutesChanged();
-            client.waypoints().removeIf(point -> original.id.equals(point.id) || retry.id.equals(point.id) || entrance.id.equals(point.id) || exit.id.equals(point.id) || backupEntrance.id.equals(point.id) || backupExit.id.equals(point.id));
+            client.waypoints().removeIf(point -> original.id.equals(point.id) || retry.id.equals(point.id) || entrance.id.equals(point.id) || exit.id.equals(point.id) || backupEntrance.id.equals(point.id) || backupExit.id.equals(point.id) || invalidWrite.id.equals(point.id));
             client.markWaypointsChanged();
             client.groups().remove(invalidGroup);
             client.groups().removeIf(group -> groupName.equals(group.name) || retryGroup.equals(group.name));

@@ -21,11 +21,13 @@ public final class HudExperienceSmoke {
                 settings.setWorld("smoke-world","minimap.size",220);
                 settings.setGlobal("minimap.preset.large.shape","circle");
                 settings.setWorld("smoke-world","minimap.preset.large.shape","square");
+                var cleanDraft=new HudEditorUi.Draft(settings,"clean-world","minecraft:overworld");
+                check(cleanDraft.scope.equals("global"),"editor without world overrides must default to global scope");
                 var draft=new HudEditorUi.Draft(settings,"smoke-world","minecraft:overworld");
                 draft.preview.hudPreviewInfo=()->"";
                 draft.width=800;draft.height=600;
-                check(draft.scope.equals("global"),"editor must default to the global scope like Settings");
-                draft.scope="world";draft.load();
+                check(draft.scope.equals("world"),"editor with world overrides must default to world scope");
+                draft.load();
                 check(draft.scope.equals("world") && draft.preset.equals("none") && draft.size==220,"world scope or none preset not loaded");
                 draft.autoSize=true;draft.size=300;draft.place();int automaticSide=draft.side();
                 draft.manualSize(260);
