@@ -62,6 +62,7 @@ public final class CollaborationServer {
     private static String lastError, policyError, cachedWorldId;
     private static long sequence;
     private static final Map<UUID, List<UUID>> TEAM_MEMBERS = new HashMap<>();
+    private static final Map<UUID, Long> HELLO_TIMES = new HashMap<>();
     private static final Map<UUID, Long> REQUEST_TIMES = new HashMap<>();
     private static final List<PublicPoint> POINTS = new ArrayList<>();
     private static final Map<String, List<Claim>> CLAIMS = new HashMap<>();
@@ -103,8 +104,8 @@ public final class CollaborationServer {
     }
     private static void logout(PlayerEvent.PlayerLoggedOutEvent e) { forget(e.getEntity().getUUID()); }
     /** Drops every piece of per-player state. */
-    private static void forget(UUID id) { SESSIONS.remove(id); CAPABILITIES.remove(id); CONTEXTS.remove(id); PERMISSIONS.remove(id); TEAM_MEMBERS.remove(id); REQUEST_TIMES.remove(id); }
-    private static void forgetAll() { SESSIONS.clear(); CAPABILITIES.clear(); CONTEXTS.clear(); PERMISSIONS.clear(); TEAM_MEMBERS.clear(); REQUEST_TIMES.clear(); }
+    private static void forget(UUID id) { SESSIONS.remove(id); CAPABILITIES.remove(id); CONTEXTS.remove(id); PERMISSIONS.remove(id); TEAM_MEMBERS.remove(id); HELLO_TIMES.remove(id); REQUEST_TIMES.remove(id); }
+    private static void forgetAll() { SESSIONS.clear(); CAPABILITIES.clear(); CONTEXTS.clear(); PERMISSIONS.clear(); TEAM_MEMBERS.clear(); HELLO_TIMES.clear(); REQUEST_TIMES.clear(); }
     private static boolean inSession(ServerPlayer p) { return SESSIONS.get(p.getUUID()) == p.connection; }
     /** Live players with a negotiated session. */
     private static List<ServerPlayer> sessionPlayers() {
@@ -177,7 +178,7 @@ public final class CollaborationServer {
         }
         return snapshot.values().computeIfAbsent(node.getNodeName(), ignored -> ServerPlatform.hasPermission(p, node));
     }
-    private static boolean admin(ServerPlayer p) { return permission(p, ADMIN); }
+    private static boolean admin(ServerPlayer p) { return level(p, PermissionLevel.ADMINS) || permission(p, ADMIN); }
     private static String truncate(String s, int max) { return s == null || s.length() <= max ? s : s.substring(0, max); }
     private static boolean canSend(ServerPlayer p, String kind) {
         String capability = Network.capabilityFor(kind);
@@ -248,11 +249,10 @@ public final class CollaborationServer {
     public static void receive(ServerPlayer p, Network.Serverbound packet) {
         ensureServer(p.level().getServer());
         long now = System.nanoTime();
-        Long last = REQUEST_TIMES.get(p.getUUID());
-        boolean throttled = last != null && now - last < 250_000_000L;
         if (packet.kind().equals("hello")) {
-            if (inSession(p) || throttled) return;
-            REQUEST_TIMES.put(p.getUUID(), now);
+            Long lastHello = HELLO_TIMES.get(p.getUUID());
+            if (inSession(p) || (lastHello != null && now - lastHello < 250_000_000L)) return;
+            HELLO_TIMES.put(p.getUUID(), now);
             Set<String> common = Network.negotiate(packet.json());
             if (common != null && ServerPlatform.hasClientChannel(p)) {
                 SESSIONS.put(p.getUUID(), p.connection); CAPABILITIES.put(p.getUUID(), common); snapshot(p);
@@ -262,9 +262,12 @@ public final class CollaborationServer {
         if (!inSession(p)) return;
         String capability = Network.capabilityFor(packet.kind());
         if (capability == null || !CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability)) return;
+        Long last = REQUEST_TIMES.get(p.getUUID());
+        boolean throttled = last != null && now - last < 250_000_000L;
         if (throttled) {
-            // A dropped save must not look like success to the admin.
+            // A dropped request must not look like success or stall silently.
             if (packet.kind().equals("update_policy") && admin(p)) send(p, "policy_error", "Policy not saved: too many requests, try again");
+            else if (packet.kind().equals("chunk_action")) send(p, "chunk_action_result", new ChunkActionResult(false, "", "Too many requests, try again"));
             return;
         }
         REQUEST_TIMES.put(p.getUUID(), now);
