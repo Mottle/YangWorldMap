@@ -55,6 +55,8 @@ public final class WaypointValidationVerification {
             rejects(() -> WaypointExchange.importJson(new StringReader("[{\"x\":null,\"z\":2}]")), "null x");
             rejects(() -> WaypointExchange.importJson(new StringReader("{\"version\":2,\"data\":[]}")), "unsupported interchange version");
             rejects(() -> WaypointExchange.importCsv(new StringReader("name,dimension,x,z,id\na,minecraft:overworld,1,2, \n")), "CSV blank id");
+            rejects(() -> WaypointExchange.importCsv(new StringReader("name,dimension,x,z\n,minecraft:overworld,1,2\n")), "CSV empty name");
+            rejects(() -> WaypointExchange.importCsv(new StringReader("name,dimension,x,z\n   ,minecraft:overworld,1,2\n")), "CSV blank name");
             rejects(() -> WaypointExchange.importCsv(new StringReader("name,dimension,x,z\na,minecraft:overworld,NaN,2\n")), "CSV nonfinite x");
 
             List<Waypoint> legacy = WaypointExchange.importJson(new StringReader("[{\"x\":1,\"z\":2,\"y\":null}]"));

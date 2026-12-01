@@ -20,7 +20,19 @@ import java.util.HexFormat;
 public final class AtomicFiles {
     private AtomicFiles() {}
 
+    private static final System.Logger LOGGER = System.getLogger("yangworldmap");
+
+    /** Moves a file or directory; afterwards {@code from} is gone, or the call fails with {@code to} untouched. */
     public static void atomicMove(Path from, Path to, boolean replace) throws IOException {
+        move(from, to, replace, false);
+    }
+
+    /**
+     * @param disposableSource {@code from} is a private temporary file: once the destination holds its content, a
+     *        failure to unlink the source (for example a lock held by another process on Windows) is logged and the
+     *        leftover is tolerated, instead of reporting a write that already succeeded as failed.
+     */
+    private static void move(Path from, Path to, boolean replace, boolean disposableSource) throws IOException {
         if (replace) {
             try {
                 Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -33,16 +45,33 @@ public final class AtomicFiles {
             throw new FileAlreadyExistsException(to.toString());
         }
         if (Files.isRegularFile(from, LinkOption.NOFOLLOW_LINKS)) {
+            boolean linked = false;
             try {
                 Files.createLink(to, from);
-                Files.delete(from);
-                return;
+                linked = true;
             } catch (FileAlreadyExistsException ex) {
                 throw ex;
             } catch (UnsupportedOperationException | IOException ignored) {
                 if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) {
                     throw new FileAlreadyExistsException(to.toString());
                 }
+            }
+            if (linked) {
+                try {
+                    Files.deleteIfExists(from);
+                } catch (IOException deleteEx) {
+                    if (disposableSource) {
+                        LOGGER.log(System.Logger.Level.WARNING, "Could not remove temporary file " + from + " after writing " + to, deleteEx);
+                        return;
+                    }
+                    try {
+                        Files.deleteIfExists(to);
+                    } catch (IOException rollbackEx) {
+                        deleteEx.addSuppressed(rollbackEx);
+                    }
+                    throw deleteEx;
+                }
+                return;
             }
         }
         // POSIX rename(2) with ATOMIC_MOVE silently replaces an existing file or empty directory.
@@ -62,7 +91,7 @@ public final class AtomicFiles {
                 while (buf.hasRemaining()) channel.write(buf);
                 if (fsync) channel.force(true);
             }
-            atomicMove(tmp, path, replace);
+            move(tmp, path, replace, true);
             moved = true;
         } catch (Throwable ex) {
             primary = ex;
