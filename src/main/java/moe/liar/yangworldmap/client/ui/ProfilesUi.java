@@ -674,7 +674,7 @@ final class ProfilesUi {
                             throw new IllegalStateException(text("backfill_active_instance", "Choose the current active instance for backfill"));
                         }
                         c.terrain().startBackfill().whenComplete((ignored, error) -> Minecraft.getInstance().execute(() -> {
-                            if (error != null) s.status = String.valueOf(error.getMessage());
+                            if (error != null) s.status = moe.liar.yangworldmap.core.Failures.message(error);
                         }));
                     } catch (Exception e) {
                         s.error(e);

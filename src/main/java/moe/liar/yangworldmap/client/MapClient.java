@@ -634,6 +634,7 @@ public final class MapClient implements ClientBridge {
     }
     @Override public void disconnected() {
         dimensionModes.clear();
+        MapChat.clearPreviews();
         persistJourney(); terrain.flush(); track.disconnect();
         collaboration.clearAll(settings); identity.reset(); MapUi.disconnect(); resetInstance(); profile = null; dataError = null;
         lastLevel = null;

@@ -177,6 +177,12 @@ public final class MapViewStateVerification {
                 && Double.valueOf(64.0).equals(WorldMapCanvasWidget.resolveY(64, null, new double[]{10, 20}, false))
                 && Double.valueOf(80.5).equals(WorldMapCanvasWidget.resolveY(64, null, new double[]{10, 20, 80.5}, true)),
                 "resolveY handles null, fallback, flat recorded, and isometric picked heights without unboxing NPE");
+        check("Region has unsaved changes".equals(moe.liar.yangworldmap.core.Failures.message(
+                new java.util.concurrent.CompletionException(new java.util.concurrent.ExecutionException(new java.io.IOException("Region has unsaved changes"))))),
+                "Failures.message unwraps nested future wrappers without prefixing exception class names");
+        check("".equals(moe.liar.yangworldmap.core.Failures.message(new java.util.concurrent.CompletionException(null)))
+                && "".equals(moe.liar.yangworldmap.core.Failures.message(null)),
+                "Failures.message tolerates missing causes and messages");
         check(IsometricCache.shouldReadDisk(false, false, true, true)
                 && !IsometricCache.shouldReadDisk(false, false, false, true)
                 && IsometricCache.shouldReadDisk(false, false, false, false),

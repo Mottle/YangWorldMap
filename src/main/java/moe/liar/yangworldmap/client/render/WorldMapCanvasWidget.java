@@ -714,7 +714,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                 }
                 m.terrain().clearChunks(target.dimension(), actLayer, target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ())
                         .whenComplete((cleared, error) -> Minecraft.getInstance().execute(() -> {
-                            if (error != null) m.notify("yangworldmap.ui.chunk_clear_failed", Objects.toString(error.getMessage(), ""), "error");
+                            if (error != null) m.notify("yangworldmap.ui.chunk_clear_failed", moe.liar.yangworldmap.core.Failures.message(error), "error");
                             else m.notify("yangworldmap.ui.chunk_cleared", Integer.toString(cleared == null ? 0 : cleared), "success");
                         }));
             }
@@ -728,7 +728,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                 c.putState("map.confirmRebuild", false);
                 m.terrain().rebuildRegion(target.dimension(), actLayer, Math.floorDiv(MapWidgets.floor(target.x()), 512), Math.floorDiv(MapWidgets.floor(target.z()), 512))
                         .whenComplete((unused, error) -> Minecraft.getInstance().execute(() -> {
-                            if (error != null) m.notify("yangworldmap.ui.region_rebuild_failed", Objects.toString(error.getMessage(), ""), "error");
+                            if (error != null) m.notify("yangworldmap.ui.region_rebuild_failed", moe.liar.yangworldmap.core.Failures.message(error), "error");
                             else m.notify("yangworldmap.ui.region_rebuild_queued", "", "success");
                         }));
             }
