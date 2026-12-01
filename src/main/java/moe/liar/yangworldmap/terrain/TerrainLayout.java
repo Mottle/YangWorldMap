@@ -14,6 +14,7 @@ public final class TerrainLayout {
     private static final Pattern LAYER_DIR = Pattern.compile("layer_([0-9]+)_h([0-9]+)");
     private static final Pattern BOUNDS_FILE = Pattern.compile("bounds\\.h([0-9]+)\\.summary");
     private static final Pattern REGION_FILE = Pattern.compile("(-?[0-9]+)_(-?[0-9]+)(?:\\.ywm|\\.h([0-9]+)\\.summary)");
+    private static final Pattern REGION_BACKUP_FILE = Pattern.compile("(-?[0-9]+)_(-?[0-9]+)\\.ywm\\.backup-[0-9a-fA-F-]+");
     private static final Map<String, String> HASH_CACHE = new ConcurrentHashMap<>();
 
     private TerrainLayout() {}
@@ -65,18 +66,29 @@ public final class TerrainLayout {
         }
     }
 
+    private static boolean isValidLayerDir(String dir) {
+        if ("surface".equals(dir)) return true;
+        Matcher m = LAYER_DIR.matcher(dir);
+        if (!m.matches() || !canonicalInt(m.group(1), true) || !canonicalInt(m.group(2), true)) return false;
+        int height = Integer.parseInt(m.group(2));
+        return height >= 1 && height <= 256;
+    }
+
+    public static boolean isTerrainBackupEntry(String name) {
+        String[] p = name.split("/", -1);
+        if (p.length != 5 || !p[0].equals("terrain") || !HASH.matcher(p[1]).matches() || !HASH.matcher(p[2]).matches()) return false;
+        if (!isValidLayerDir(p[3])) return false;
+        Matcher m = REGION_BACKUP_FILE.matcher(p[4]);
+        return m.matches() && canonicalInt(m.group(1), false) && canonicalInt(m.group(2), false);
+    }
+
     public static boolean isValidTerrainArchiveEntry(String name) {
         String[] p = name.split("/", -1);
         if (p.length == 4 && p[0].equals("terrain") && HASH.matcher(p[1]).matches() && HASH.matcher(p[2]).matches()) {
             return p[3].equals("dimension.meta");
         }
         if (p.length != 5 || !p[0].equals("terrain") || !HASH.matcher(p[1]).matches() || !HASH.matcher(p[2]).matches()) return false;
-        if (!p[3].equals("surface")) {
-            Matcher m = LAYER_DIR.matcher(p[3]);
-            if (!m.matches() || !canonicalInt(m.group(1), true) || !canonicalInt(m.group(2), true)) return false;
-            int height = Integer.parseInt(m.group(2));
-            if (height < 1 || height > 256) return false;
-        }
+        if (!isValidLayerDir(p[3])) return false;
         Matcher bounds = BOUNDS_FILE.matcher(p[4]);
         if (bounds.matches()) {
             if (!canonicalInt(bounds.group(1), true)) return false;

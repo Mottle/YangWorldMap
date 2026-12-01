@@ -128,5 +128,38 @@ final class StorageTransactionVerification {
         catch (UncheckedIOException expected) { }
         check(Arrays.equals(previous, Files.readAllBytes(settingsFile)), "failed backup replacement leaves settings intact");
         check(Files.readString(backup.resolve("keep")).equals("old backup"), "failed backup replacement preserves existing backup");
+
+        // Quarantined rebuild backups must not break profile export or delete.
+        Path rebuildBackupRoot = root.resolve("rebuild-backup-export");
+        WorldDataStore rebuildStore = new WorldDataStore(rebuildBackupRoot);
+        WorldProfile rebuildProfile = rebuildStore.createProfile("rebuilt", null);
+        MapInstance rebuildInstance = rebuildStore.createInstance(rebuildProfile, "rebuilt-instance");
+        rebuildStore.saveProfiles();
+        Path surfaceDir = moe.liar.yangworldmap.terrain.TerrainLayout.layerDir(
+                moe.liar.yangworldmap.terrain.TerrainLayout.dimensionDir(rebuildBackupRoot, rebuildInstance.id, "minecraft:overworld"),
+                -1, 16);
+        Files.createDirectories(surfaceDir);
+        Path regionFile = surfaceDir.resolve("0_0.ywm");
+        Path quarantinedBackup = surfaceDir.resolve("0_0.ywm.backup-12345678-1234-1234-1234-1234567890ab");
+        Files.writeString(regionFile, "region");
+        Files.writeString(quarantinedBackup, "old-region");
+        String ownerHash = moe.liar.yangworldmap.terrain.TerrainLayout.ownerHash(rebuildInstance.id);
+        String dimHash = moe.liar.yangworldmap.terrain.TerrainLayout.ownerHash("minecraft:overworld");
+        check(moe.liar.yangworldmap.terrain.TerrainLayout.isTerrainBackupEntry("terrain/" + ownerHash + "/" + dimHash + "/surface/0_0.ywm.backup-12345678-1234-1234-1234-1234567890ab"),
+                "recognizes quarantined terrain backup path");
+        check(!moe.liar.yangworldmap.terrain.TerrainLayout.isTerrainBackupEntry("terrain/" + ownerHash + "/" + dimHash + "/surface/evil.txt"),
+                "rejects non-backup terrain entry");
+        check(!moe.liar.yangworldmap.terrain.TerrainLayout.isTerrainBackupEntry("terrain/" + ownerHash + "/0_0.ywm.backup-1234"),
+                "rejects malformed backup depth");
+        Path rebuildExport = root.resolve("rebuild-export.zip");
+        rebuildStore.exportProfile(rebuildProfile, rebuildExport);
+        try (ZipFile zip = new ZipFile(rebuildExport.toFile())) {
+            check(zip.getEntry("terrain/" + ownerHash + "/" + dimHash + "/surface/0_0.ywm") != null, "export includes active region file");
+            check(zip.getEntry("terrain/" + ownerHash + "/" + dimHash + "/surface/0_0.ywm.backup-12345678-1234-1234-1234-1234567890ab") == null,
+                    "export skips quarantined rebuild backup");
+        }
+        rebuildStore.deleteProfile(rebuildProfile, root.resolve("rebuild-delete.zip"));
+        check(!Files.exists(moe.liar.yangworldmap.terrain.TerrainLayout.terrainOwnerDir(rebuildBackupRoot, rebuildInstance.id)),
+                "deleteProfile succeeds and deletes terrain directory containing rebuild backups");
     }
 }

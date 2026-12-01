@@ -310,6 +310,7 @@ public class WorldDataStore {
                 if (!Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unsafe archive file: " + f);
                 if (ignorableFile(f)) continue;
                 String entry = prefix + dir.relativize(f).toString().replace(File.separatorChar, '/');
+                if (terrain && TerrainLayout.isTerrainBackupEntry(entry)) continue;
                 if (terrain && !TerrainLayout.isValidTerrainArchiveEntry(entry)) throw new IOException("Invalid terrain path: " + entry);
                 long size = Files.size(f); if (size > MAX_FILE || (limits[0] += size) > MAX_ARCHIVE || ++limits[1] > 10000) throw new IOException("Archive too large");
                 zip.putNextEntry(new ZipEntry(entry)); Files.copy(f, zip); zip.closeEntry();
