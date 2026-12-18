@@ -27,9 +27,9 @@ final class ClientSmoke {
         if (!Boolean.getBoolean("yangworldmap.smoke") || finished) return;
         Minecraft mc = Minecraft.getInstance();
         if (!started) {
-            if (mc.getOverlay() != null) return;
-            if (mc.screen instanceof net.minecraft.client.gui.screens.AccessibilityOnboardingScreen) { mc.setScreen(new TitleScreen()); return; }
-            if (!(mc.screen instanceof TitleScreen)) return;
+            if (mc.gui.overlay() != null) return;
+            if (mc.gui.screen() instanceof net.minecraft.client.gui.screens.AccessibilityOnboardingScreen) { mc.gui.setScreen(new TitleScreen()); return; }
+            if (!(mc.gui.screen() instanceof TitleScreen)) return;
             started = true;
             try {
                 for (var failure : UiDocuments.failures().entrySet()) if (failure.getKey().startsWith("yangworldmap:")) throw new IllegalStateException(failure.toString());
@@ -49,13 +49,13 @@ final class ClientSmoke {
             if (index > 0) {
                 String id = windows.get(index - 1);
                 if(List.of("yangworldmap:settings","yangworldmap:profiles","yangworldmap:waypoint_editor","yangworldmap:exploration").contains(id)) {
-                    if(!(mc.screen instanceof WindowHostScreen titleHost) || titleHost.activeWindow()==null
+                    if(!(mc.gui.screen() instanceof WindowHostScreen titleHost) || titleHost.activeWindow()==null
                             || !dev.fallacy.lib.ui.render.UiText.component(titleHost.activeWindow().document().titleText()).getString().startsWith(" "))
                         throw new IllegalStateException("Window title inset missing: "+id);
                 }
                 if (id.equals("yangworldmap:world_map")) checkMapPreview(mc);
                 Path output = Path.of(System.getProperty("yangworldmap.smoke.output"));
-                Screenshot.grab(output.getParent().toFile(),"ui-" + id.substring(id.indexOf(':')+1) + ".png",mc.getMainRenderTarget(),1,c -> {});
+                Screenshot.grab(output.getParent().toFile(),"ui-" + id.substring(id.indexOf(':')+1) + ".png",mc.gameRenderer.mainRenderTarget(),1,c -> {});
                 results.add("rendered " + id);
             }
             if (index == windows.size()) { finish(null); return; }
@@ -91,7 +91,7 @@ final class ClientSmoke {
         }
     }
     private static void checkMapPreview(Minecraft mc) {
-        if (!(mc.screen instanceof WindowHostScreen host) || host.activeWindow() == null
+        if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.activeWindow() == null
                 || !host.activeWindow().document().id().equals("yangworldmap:world_map"))
             throw new IllegalStateException("World map preview is not the active window");
         UiView view = host.activeWindow().view();

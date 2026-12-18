@@ -1,5 +1,6 @@
 package moe.liar.yangworldmap.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.fallacy.lib.ui.client.WindowHostScreen;
 import java.io.IOException;
 import java.nio.file.*;
@@ -14,10 +15,14 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Blocks;
+import org.lwjgl.sdl.SDLVideo;
+import org.lwjgl.system.MemoryStack;
 
 /** Opt-in client-thread integration exercise. Only the dedicated smoke save is opened. */
 public final class WorldSmoke {
@@ -47,20 +52,23 @@ public final class WorldSmoke {
         Minecraft mc = Minecraft.getInstance();
         try {
             if (System.nanoTime() - since > 120_000_000_000L) {
-                String diagnostic = mc.screen instanceof WindowHostScreen host && host.window("yangworldmap:world_map") != null
+                String diagnostic = mc.gui.screen() instanceof WindowHostScreen host && host.window("yangworldmap:world_map") != null
                         ? moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricDiagnostics(host.window("yangworldmap:world_map").view()) : "map window absent";
-                throw new IllegalStateException("Timeout in " + stage + "; screen=" + (mc.screen == null ? "none" : mc.screen.getClass().getName()) + "; " + diagnostic);
+                throw new IllegalStateException("Timeout in " + stage + "; screen=" + (mc.gui.screen() == null ? "none" : mc.gui.screen().getClass().getName()) + "; " + diagnostic);
             }
             switch (stage) {
                 case "title" -> {
-                    if (mc.getOverlay() != null) return;
-                    if (mc.screen instanceof AccessibilityOnboardingScreen) { mc.setScreen(new TitleScreen()); return; }
-                    if (!(mc.screen instanceof TitleScreen)) return;
+                    if (mc.gui.overlay() != null) return;
+                    if (mc.gui.screen() instanceof AccessibilityOnboardingScreen) { mc.gui.setScreen(new TitleScreen()); return; }
+                    if (!(mc.gui.screen() instanceof TitleScreen)) return;
                     originalGuiScale = mc.options.guiScale().get();
-                    int[] windowWidth={0},windowHeight={0};org.lwjgl.glfw.GLFW.glfwGetWindowSize(mc.getWindow().handle(),windowWidth,windowHeight);
-                    originalWindowWidth=windowWidth[0];originalWindowHeight=windowHeight[0];
+                    try (var stack = MemoryStack.stackPush()) {
+                        var w = stack.mallocInt(1); var h = stack.mallocInt(1);
+                        SDLVideo.SDL_GetWindowSize(mc.getWindow().handle(), w, h);
+                        originalWindowWidth = w.get(0); originalWindowHeight = h.get(0);
+                    }
                     mc.options.guiScale().set(2);
-                    mc.resizeDisplay();
+                    mc.resizeGui();
                     prepareWorld(mc.gameDirectory.toPath());
                     next("join");
                     mc.createWorldOpenFlows().openWorld(WORLD, () -> fail(new IllegalStateException("World open was cancelled")));
@@ -80,7 +88,7 @@ public final class WorldSmoke {
                 case "identity" -> {
                     MapClient map = MapClient.get();
                     if (!requestedIdentity && !map.active()) {
-                        if (mc.screen != null && !(mc.screen instanceof net.minecraft.client.gui.screens.ChatScreen) && mc.screen.getClass().getName().contains("WindowHost"))
+                        if (mc.gui.screen() != null && !(mc.gui.screen() instanceof net.minecraft.client.gui.screens.ChatScreen) && mc.gui.screen().getClass().getName().contains("WindowHost"))
                             throw new IllegalStateException("Profile window opened instead of identifying the world automatically");
                         return;
                     }
@@ -96,7 +104,7 @@ public final class WorldSmoke {
                     }
                     results.add("selected isolated map instance " + map.instanceId());
                     map.settings().setWorld(map.instanceId(),"terrain.recordingRadius",1);
-                    mc.setScreen(null);
+                    mc.gui.setScreen(null);
                     next("terrain");
                 }
                 case "terrain" -> {
@@ -215,13 +223,13 @@ public final class WorldSmoke {
                 }
                 case "map-open" -> {
                     MapUi.openMap(); moe.liar.yangworldmap.client.ui.MapUiSmoke.view(false, 0);
-                    if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:world_map") == null) throw new IllegalStateException("Map window did not open");
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:world_map") == null) throw new IllegalStateException("Map window did not open");
                     next("map-flat");
                 }
                 case "map-flat" -> {
                     if (++frames < 40) return;
                     if(Boolean.getBoolean("yangworldmap.fullscreenSmoke"))assertFullscreen(mc);
-                    if (!(mc.screen instanceof WindowHostScreen host)) throw new IllegalStateException("Map host missing");
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host)) throw new IllegalStateException("Map host missing");
                     moe.liar.yangworldmap.client.render.BackgroundZoomSmoke.run();
                     results.add("production background kept both grid axes visible across continuous flat and isometric zoom");
                     moe.liar.yangworldmap.client.ui.MapUiSmoke.interactions(host);
@@ -242,7 +250,7 @@ public final class WorldSmoke {
                     if (++frames < 60) return;
                     reopenBefore = MapClient.get().terrain().tileStats();
                     results.add("flat map settled: " + reopenBefore);
-                    mc.setScreen(null); next("map-reopen");
+                    mc.gui.setScreen(null); next("map-reopen");
                 }
                 case "map-reopen" -> {
                     if (++frames < 40) return;
@@ -265,7 +273,7 @@ public final class WorldSmoke {
                     next(Boolean.getBoolean("yangworldmap.fullscreenSmoke") ? "fullscreen-resize" : "iso-open");
                 }
                 case "fullscreen-resize" -> {
-                    org.lwjgl.glfw.GLFW.glfwSetWindowSize(mc.getWindow().handle(),1024,700);
+                    SDLVideo.SDL_SetWindowSize(mc.getWindow().handle(),1024,700);
                     next("fullscreen-resized");
                 }
                 case "fullscreen-resized" -> {
@@ -275,14 +283,14 @@ public final class WorldSmoke {
                 case "fullscreen-sidebar" -> { clickMap(mc,"sidebar");next("fullscreen-sidebar-visible"); }
                 case "fullscreen-sidebar-visible" -> {
                     if(++frames<10)return;assertFullscreen(mc);
-                    var host=(WindowHostScreen)mc.screen;
+                    var host=(WindowHostScreen)mc.gui.screen();
                     if(!host.window("yangworldmap:world_map").bindings().read("sidebar",Boolean.class))throw new IllegalStateException("Sidebar click did not open overlay");
                     results.add("sidebar opens over fullscreen canvas without shrinking map");
                     capture(mc,"fullscreen-sidebar.png","fullscreen-close");
                 }
                 case "fullscreen-close" -> { clickMap(mc,"close_map");next("fullscreen-closed"); }
                 case "fullscreen-closed" -> {
-                    if(mc.screen instanceof WindowHostScreen host&&host.window("yangworldmap:world_map")!=null)throw new IllegalStateException("Back button did not close map");
+                    if(mc.gui.screen() instanceof WindowHostScreen host&&host.window("yangworldmap:world_map")!=null)throw new IllegalStateException("Back button did not close map");
                     results.add("Back button closes fullscreen map");next("preview-open");
                 }
                 case "iso-open" -> {
@@ -298,7 +306,7 @@ public final class WorldSmoke {
                     next("iso-render");
                 }
                 case "iso-render" -> {
-                    if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Map disappeared during isometric test");
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Map disappeared during isometric test");
                     if (!moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricReady(host.window("yangworldmap:world_map").view())) { frames=0;return; }
                     if (++frames < 10) return;
                     results.add("isometric orientation "+orientation+" visible tiles ready after "+((System.nanoTime()-since)/1_000_000)+" ms");
@@ -320,20 +328,20 @@ public final class WorldSmoke {
                     frames=0; next("iso-far-render");
                 }
                 case "iso-far-render" -> {
-                    if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Map disappeared during zoomed-out isometric test");
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Map disappeared during zoomed-out isometric test");
                     if (!moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricReady(host.window("yangworldmap:world_map").view())) return;
                     results.add("zoomed-out isometric ready: "+moe.liar.yangworldmap.client.render.RenderSmokeProbe.isometricDiagnostics(host.window("yangworldmap:world_map").view()));
                     capture(mc, "world-map-iso-far.png", "iso-far-done");
                 }
                 case "iso-far-done" -> { orientation=0; next("iso-follow-start"); }
                 case "iso-follow-start" -> {
-                    if(!(mc.screen instanceof WindowHostScreen host))throw new IllegalStateException("Map missing before follow test");
+                    if(!(mc.gui.screen() instanceof WindowHostScreen host))throw new IllegalStateException("Map missing before follow test");
                     moe.liar.yangworldmap.client.render.IsoFollowSmoke.start(host,orientation);
                     frames=0;next("iso-follow-check");
                 }
                 case "iso-follow-check" -> {
                     if(++frames<3)return;
-                    if(!(mc.screen instanceof WindowHostScreen host))throw new IllegalStateException("Map missing during follow test");
+                    if(!(mc.gui.screen() instanceof WindowHostScreen host))throw new IllegalStateException("Map missing during follow test");
                     moe.liar.yangworldmap.client.render.IsoFollowSmoke.check(host);
                     if(++orientation<moe.liar.yangworldmap.client.render.IsoFollowSmoke.COUNT)next("iso-follow-start");
                     else {
@@ -350,7 +358,7 @@ public final class WorldSmoke {
                     }
                 }
                 case "map-terrain-zoom" -> {
-                    if(!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)
+                    if(!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:world_map")==null)
                         throw new IllegalStateException("Map missing during terrain zoom");
                     Object frame=moe.liar.yangworldmap.client.render.RenderSmokeProbe.flatTerrainFrame(host.window("yangworldmap:world_map").view());
                     if(frame==null || frame==terrainLastFrame)return;
@@ -373,10 +381,10 @@ public final class WorldSmoke {
                     capture(mc,"world-map-surface.png","map-surface-done");
                 }
                 case "map-surface-done" -> {
-                    var host=(WindowHostScreen)mc.screen;
+                    var host=(WindowHostScreen)mc.gui.screen();
                     host.window("yangworldmap:world_map").bindings().write("mode",modeBeforeSurfacePreview);
                     moe.liar.yangworldmap.client.ui.MapUiSmoke.zoom(2);
-                    mc.setScreen(null);next("hud-editor-open");
+                    mc.gui.setScreen(null);next("hud-editor-open");
                 }
                 case "hud-editor-open" -> {
                     moe.liar.yangworldmap.client.ui.SettingsScopeSmoke.run();
@@ -393,12 +401,12 @@ public final class WorldSmoke {
                     moe.liar.yangworldmap.client.ui.MapUi.openHudEditor(); frames=0; next("hud-editor-render");
                 }
                 case "hud-editor-render" -> {
-                    if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:hud_editor")==null) return;
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:hud_editor")==null) return;
                     if (++frames < 60) return;
                     results.add("minimap layout editor shows the live minimap");
                     capture(mc, "hud-editor.png", "hud-editor-done");
                 }
-                case "hud-editor-done" -> { mc.setScreen(null); next("preview-open"); }
+                case "hud-editor-done" -> { mc.gui.setScreen(null); next("preview-open"); }
                 case "preview-open" -> {
                     // Pass a local received message through the registered chat handler and dispatch its actual click event.
                     var event = new net.neoforged.neoforge.client.event.ClientChatReceivedEvent.System(
@@ -412,7 +420,7 @@ public final class WorldSmoke {
                     next("preview-wait");
                 }
                 case "preview-wait" -> {
-                    if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:shared_preview") == null) return;
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:shared_preview") == null) return;
                     String details=host.window("yangworldmap:shared_preview").bindings().read("details",String.class);
                     if(!details.contains("Smoke")||!details.contains("X 120")||!details.contains("Y 64")||!details.contains("Z -350"))throw new IllegalStateException("Preview command opened incorrect content: "+details);
                     if (++frames < 20) return;
@@ -428,15 +436,15 @@ public final class WorldSmoke {
                 }
                 case "profiles-open" -> {
                     // An 854x480 window scaled to about 427x240 is smaller than the 576x570 profile window.
-                    mc.setScreen(null);
-                    org.lwjgl.glfw.GLFW.glfwSetWindowSize(mc.getWindow().handle(), 854, 480);
+                    mc.gui.setScreen(null);
+                    SDLVideo.SDL_SetWindowSize(mc.getWindow().handle(), 854, 480);
                     next("profiles-scale");
                 }
                 case "profiles-scale" -> {
                     if (++frames < 5) return;
                     // Retina framebuffers double the pixels; pick the scale that yields a screen about 427 wide.
                     mc.options.guiScale().set(Math.max(2, (int) Math.ceil(mc.getWindow().getWidth() / 430.0)));
-                    mc.resizeDisplay();
+                    mc.resizeGui();
                     next("profiles-resized");
                 }
                 case "profiles-resized" -> {
@@ -445,7 +453,7 @@ public final class WorldSmoke {
                     moe.liar.yangworldmap.client.ui.MapUi.openProfiles(); next("profiles-visible");
                 }
                 case "profiles-visible" -> {
-                    if (!(mc.screen instanceof WindowHostScreen host) || host.window("yangworldmap:profiles") == null) return;
+                    if (!(mc.gui.screen() instanceof WindowHostScreen host) || host.window("yangworldmap:profiles") == null) return;
                     if (++frames < 20) return;
                     var view = host.window("yangworldmap:profiles").view();
                     var viewport = view.viewport();
@@ -498,16 +506,16 @@ public final class WorldSmoke {
         return files;
     }
     private static void assertFullscreen(Minecraft mc) {
-        if(!(mc.screen instanceof WindowHostScreen host)||host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Fullscreen map absent");
+        if(!(mc.gui.screen() instanceof WindowHostScreen host)||host.window("yangworldmap:world_map")==null)throw new IllegalStateException("Fullscreen map absent");
         var window=host.window("yangworldmap:world_map");var bounds=window.view().screenBounds("canvas");
         if(bounds==null||bounds.x()!=0||bounds.y()!=0||bounds.width()!=mc.getWindow().getGuiScaledWidth()||bounds.height()!=mc.getWindow().getGuiScaledHeight())throw new IllegalStateException("Map canvas is not fullscreen: "+bounds+" "+MapUi.hostBoundsDiagnostic());
         if(window.options().draggable()||window.options().resizable()||host.isPauseScreen())throw new IllegalStateException("Fullscreen map retains floating-window or pause behavior");
         results.add("fullscreen canvas "+bounds+" "+MapUi.hostBoundsDiagnostic());
     }
     private static void clickMap(Minecraft mc,String node) {
-        var host=(WindowHostScreen)mc.screen;var bounds=host.window("yangworldmap:world_map").view().screenBounds(node);
+        var host=(WindowHostScreen)mc.gui.screen();var bounds=host.window("yangworldmap:world_map").view().screenBounds(node);
         if(bounds==null)throw new IllegalStateException("Missing map control "+node);
-        var click=new net.minecraft.client.input.MouseButtonEvent(bounds.x()+bounds.width()/2.0,bounds.y()+bounds.height()/2.0,new net.minecraft.client.input.MouseButtonInfo(0,0));
+        var click=new MouseButtonEvent(bounds.x()+bounds.width()/2.0,bounds.y()+bounds.height()/2.0,new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
         if(!host.mouseClicked(click,false))throw new IllegalStateException("Map control did not accept click: "+node);
         host.mouseReleased(click);
     }
@@ -517,7 +525,7 @@ public final class WorldSmoke {
         Files.deleteIfExists(dir.resolve("screenshots").resolve(name));
         screenshotDone = false; screenshotName = name; afterScreenshot = next;
         next("screenshot");
-        Screenshot.grab(dir.toFile(), name, mc.getMainRenderTarget(), 1, message -> screenshotDone = true);
+        Screenshot.grab(dir.toFile(), name, mc.gameRenderer.mainRenderTarget(), 1, message -> screenshotDone = true);
     }
     private static moe.liar.yangworldmap.terrain.TerrainEngine.TileStats reopenBefore;
     private static moe.liar.yangworldmap.terrain.TerrainEngine.TileQuery reopenFirst;
@@ -569,8 +577,8 @@ public final class WorldSmoke {
         try { Path file = output(); Files.createDirectories(file.getParent()); Files.write(file, results); }
         catch (Exception ex) { YangWorldMap.LOGGER.error("Cannot write world smoke result", ex); }
         Minecraft mc = Minecraft.getInstance();
-        if(Boolean.getBoolean("yangworldmap.fullscreenSmoke")&&originalWindowWidth>0)org.lwjgl.glfw.GLFW.glfwSetWindowSize(mc.getWindow().handle(),originalWindowWidth,originalWindowHeight);
-        if (originalGuiScale != null) { mc.options.guiScale().set(originalGuiScale); mc.resizeDisplay(); }
+        if(Boolean.getBoolean("yangworldmap.fullscreenSmoke")&&originalWindowWidth>0)SDLVideo.SDL_SetWindowSize(mc.getWindow().handle(),originalWindowWidth,originalWindowHeight);
+        if (originalGuiScale != null) { mc.options.guiScale().set(originalGuiScale); mc.resizeGui(); }
         mc.stop();
     }
     private static final class ClickScreen extends Screen {

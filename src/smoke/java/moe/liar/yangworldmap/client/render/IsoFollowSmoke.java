@@ -5,7 +5,7 @@ import dev.fallacy.lib.ui.client.WindowHostScreen;
 import java.util.Objects;
 import moe.liar.yangworldmap.client.MapClient;
 import net.minecraft.client.input.KeyEvent;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 /** Opt-in world smoke: exercise the mounted canvas after a free-browse zoom and follow. */
 public final class IsoFollowSmoke {
@@ -36,7 +36,7 @@ public final class IsoFollowSmoke {
             window.bindings().invoke("follow", new ActionContext("follow", "click", null));
         } else {
             window.view().requestFocus("canvas");
-            if (!host.keyPressed(new KeyEvent(GLFW.GLFW_KEY_F, 0, 0)))
+            if (!host.keyPressed(new KeyEvent(InputConstants.KEY_F, 0, 0)))
                 throw new IllegalStateException("Canvas did not accept follow key");
         }
         if (!state.following || Math.abs(state.zoom - beforeFollow) > 1e-9)

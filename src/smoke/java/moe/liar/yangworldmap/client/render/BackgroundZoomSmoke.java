@@ -4,8 +4,8 @@ import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
 import java.lang.reflect.Proxy;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.render.state.GuiRenderState;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.state.gui.GuiRenderState;
 
 /** Records the production renderer's clipped line geometry without waiting for terrain. */
 public final class BackgroundZoomSmoke {
@@ -13,7 +13,7 @@ public final class BackgroundZoomSmoke {
 
     public static void run() {
         var bounds = new PixelRect(17, 23, 480, 320);
-        var graphics = new GuiGraphics(Minecraft.getInstance(), new GuiRenderState(), 0, 0);
+        var graphics = new GuiGraphicsExtractor(Minecraft.getInstance(), new GuiRenderState(), 0, 0);
         var view = new MapViewState();
         // Both first tiles end 0.375 GUI pixels inside the canvas, where truncation used to leave a gap.
         var regressionBounds = new PixelRect(0, 0, 854, 480);
@@ -46,11 +46,11 @@ public final class BackgroundZoomSmoke {
 
     private static final class Lines {
         final PixelRect bounds;
-        final GuiGraphics graphics;
+        final GuiGraphicsExtractor graphics;
         long paperArea;
         boolean first, second;
 
-        Lines(PixelRect bounds, GuiGraphics graphics) { this.bounds = bounds; this.graphics = graphics; }
+        Lines(PixelRect bounds, GuiGraphicsExtractor graphics) { this.bounds = bounds; this.graphics = graphics; }
 
         void checkPaperCoverage() {
             if (paperArea != (long) bounds.width() * bounds.height())

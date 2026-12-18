@@ -13,7 +13,7 @@ import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.gui.screens.Screen;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 /** Client-thread smoke entry point for integration into the opt-in world smoke driver. */
 public final class WaypointKeysSmoke {
@@ -36,8 +36,8 @@ public final class WaypointKeysSmoke {
 
     private static WindowHostScreen open(AtomicInteger saves) {
         WaypointEditor.open(new Waypoint(), point -> { saves.incrementAndGet(); return true; }, () -> null);
-        require(Minecraft.getInstance().screen instanceof WindowHostScreen, "Waypoint editor did not open");
-        var host = (WindowHostScreen) Minecraft.getInstance().screen;
+        require(Minecraft.getInstance().gui.screen() instanceof WindowHostScreen, "Waypoint editor did not open");
+        var host = (WindowHostScreen) Minecraft.getInstance().gui.screen();
         require(host.window(WaypointEditor.ID) != null, "Waypoint editor window missing");
         return host;
     }
@@ -53,7 +53,7 @@ public final class WaypointKeysSmoke {
         double x = bounds.x() + bounds.width() / 2.0, y = bounds.y() + bounds.height() / 2.0;
         String hit = view.nodeAt(x, y);
         require("icon_field".equals(hit), "Icon dropdown center hit " + hit + " at " + x + "," + y + " in " + bounds + ", viewport " + view.viewport());
-        var click = new MouseButtonEvent(x, y, new MouseButtonInfo(0, 0));
+        var click = new MouseButtonEvent(x, y, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
         require(host.mouseClicked(click, false), "Icon dropdown did not accept click");
         require(view.popups().blocksInput(), "Icon dropdown popup did not open on press; bounds " + bounds
                 + ", focus " + view.focusedNodeId() + ", options property "
@@ -70,13 +70,13 @@ public final class WaypointKeysSmoke {
         require(mc.isSameThread(), "Waypoint key smoke must run on the client thread");
         require(MapClient.get().active() && !MapClient.get().readOnly(), "Waypoint key smoke requires an active writable world");
         require(pending == null, "Waypoint key smoke already started");
-        var previous = mc.screen;
+        var previous = mc.gui.screen();
         var saves = new AtomicInteger();
         try {
             var host = open(saves);
             pending = new Pending(previous, host, saves);
         } catch (RuntimeException | Error failure) {
-            if (mc.screen != previous) mc.setScreen(previous);
+            if (mc.gui.screen() != previous) mc.gui.setScreen(previous);
             throw failure;
         }
     }
@@ -91,60 +91,60 @@ public final class WaypointKeysSmoke {
         var saves = state.saves();
         try {
             var host = state.host();
-            require(mc.screen == host, "Waypoint editor was replaced before key smoke");
+            require(mc.gui.screen() == host, "Waypoint editor was replaced before key smoke");
             var view = Objects.requireNonNull(host.window(WaypointEditor.ID)).view();
             host.window(WaypointEditor.ID).bindings().write("name", "Keyboard smoke draft");
 
             popup(host);
-            require(!key(host, GLFW.GLFW_KEY_ESCAPE, 0), "Popup Escape was intercepted");
-            require(!view.popups().blocksInput() && mc.screen == host && saves.get() == 0,
+            require(!key(host, InputConstants.KEY_ESCAPE, 0), "Popup Escape was intercepted");
+            require(!view.popups().blocksInput() && mc.gui.screen() == host && saves.get() == 0,
                     "Popup Escape must close only the popup");
 
             popup(host);
-            require(!key(host, GLFW.GLFW_KEY_ENTER, 0), "Popup Enter was intercepted");
-            require(mc.screen == host && saves.get() == 0, "Popup Enter saved or closed the editor");
-            if (view.popups().blocksInput()) key(host, GLFW.GLFW_KEY_ESCAPE, 0);
+            require(!key(host, InputConstants.KEY_RETURN, 0), "Popup Enter was intercepted");
+            require(mc.gui.screen() == host && saves.get() == 0, "Popup Enter saved or closed the editor");
+            if (view.popups().blocksInput()) key(host, InputConstants.KEY_ESCAPE, 0);
 
             popup(host);
-            require(!key(host, GLFW.GLFW_KEY_KP_ENTER, GLFW.GLFW_MOD_CONTROL), "Popup shortcut was intercepted");
-            require(mc.screen == host && saves.get() == 0, "Popup shortcut saved or closed the editor");
-            if (view.popups().blocksInput()) key(host, GLFW.GLFW_KEY_ESCAPE, 0);
+            require(!key(host, InputConstants.KEY_NUMPADENTER, InputConstants.MOD_CONTROL), "Popup shortcut was intercepted");
+            require(mc.gui.screen() == host && saves.get() == 0, "Popup shortcut saved or closed the editor");
+            if (view.popups().blocksInput()) key(host, InputConstants.KEY_ESCAPE, 0);
 
             view.requestFocus("cancel_button");
             if ("cancel_button".equals(view.focusedNodeId())) {
-                require(!key(host, GLFW.GLFW_KEY_ENTER, 0), "Cancel Enter was intercepted");
+                require(!key(host, InputConstants.KEY_RETURN, 0), "Cancel Enter was intercepted");
                 require(saves.get() == 0, "Cancel Enter saved the draft");
-                require(mc.screen instanceof WindowHostScreen && mc.screen != host, "Cancel Enter did not open unsaved confirmation");
+                require(mc.gui.screen() instanceof WindowHostScreen && mc.gui.screen() != host, "Cancel Enter did not open unsaved confirmation");
             } else {
-                require(key(host, GLFW.GLFW_KEY_ESCAPE, 0), "Dirty Escape did not open confirmation");
-                require(mc.screen instanceof WindowHostScreen && mc.screen != host && saves.get() == 0,
+                require(key(host, InputConstants.KEY_ESCAPE, 0), "Dirty Escape did not open confirmation");
+                require(mc.gui.screen() instanceof WindowHostScreen && mc.gui.screen() != host && saves.get() == 0,
                         "Dirty Escape did not preserve the draft");
             }
-            var confirmation = (WindowHostScreen) mc.screen;
+            var confirmation = (WindowHostScreen) mc.gui.screen();
             var confirmWindow = Objects.requireNonNull(confirmation.window("yangworldmap:waypoint_unsaved"), "Unsaved confirmation missing");
             confirmWindow.bindings().invoke("cancel", new ActionContext("cancel", "click", null));
-            require(mc.screen == host, "Confirmation cancel did not return to editor");
-            require(key(host, GLFW.GLFW_KEY_ESCAPE, 0), "Dirty Escape did not open confirmation");
-            require(mc.screen instanceof WindowHostScreen && mc.screen != host && saves.get() == 0,
+            require(mc.gui.screen() == host, "Confirmation cancel did not return to editor");
+            require(key(host, InputConstants.KEY_ESCAPE, 0), "Dirty Escape did not open confirmation");
+            require(mc.gui.screen() instanceof WindowHostScreen && mc.gui.screen() != host && saves.get() == 0,
                     "Dirty Escape did not preserve the draft");
-            confirmation = (WindowHostScreen) mc.screen;
+            confirmation = (WindowHostScreen) mc.gui.screen();
             confirmWindow = Objects.requireNonNull(confirmation.window("yangworldmap:waypoint_unsaved"), "Unsaved confirmation missing");
             confirmWindow.bindings().invoke("cancel", new ActionContext("cancel", "click", null));
-            require(mc.screen == host, "Confirmation cancel did not return to editor");
+            require(mc.gui.screen() == host, "Confirmation cancel did not return to editor");
             view.requestFocus("name_field");
             require("name_field".equals(view.focusedNodeId()), "Name field did not receive focus");
-            require(key(host, GLFW.GLFW_KEY_ENTER, 0), "Text field Enter was not intercepted");
-            require(saves.get() == 1 && mc.screen != host, "Text field Enter did not save and close");
+            require(key(host, InputConstants.KEY_RETURN, 0), "Text field Enter was not intercepted");
+            require(saves.get() == 1 && mc.gui.screen() != host, "Text field Enter did not save and close");
 
             host = open(saves);
-            require(key(host, GLFW.GLFW_KEY_ENTER, GLFW.GLFW_MOD_CONTROL), "Ctrl+Enter was not intercepted");
-            require(saves.get() == 2 && mc.screen != host, "Ctrl+Enter did not save and close");
+            require(key(host, InputConstants.KEY_RETURN, InputConstants.MOD_CONTROL), "Ctrl+Enter was not intercepted");
+            require(saves.get() == 2 && mc.gui.screen() != host, "Ctrl+Enter did not save and close");
 
             host = open(saves);
-            require(key(host, GLFW.GLFW_KEY_KP_ENTER, GLFW.GLFW_MOD_SUPER), "Cmd+keypad Enter was not intercepted");
-            require(saves.get() == 3 && mc.screen != host, "Cmd+keypad Enter did not save and close");
+            require(key(host, InputConstants.KEY_NUMPADENTER, InputConstants.MOD_SUPER), "Cmd+keypad Enter was not intercepted");
+            require(saves.get() == 3 && mc.gui.screen() != host, "Cmd+keypad Enter did not save and close");
         } finally {
-            if (mc.screen != previous) mc.setScreen(previous);
+            if (mc.gui.screen() != previous) mc.gui.setScreen(previous);
         }
     }
 }
