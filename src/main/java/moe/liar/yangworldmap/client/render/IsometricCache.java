@@ -735,17 +735,55 @@ final class IsometricCache implements AutoCloseable {
         // Both visible neighbours are one step farther in rotated depth.
         List<MapColumn> cols=v.terrain.renderColumns(v.dimension,-1,x0,z0,x1,z1,v.request,workspace,fixedBytes,v.orientation,first,last+1);
         Map<Long,MapColumn> lookup=new HashMap<>(); for(MapColumn c:cols) lookup.put(coord(c.x(),c.z()),c);
-        cols.sort(Comparator.comparingDouble((MapColumn c)->{double[] p=rotate(c.x(),c.z(),v.orientation);return p[0]+p[1];}).thenComparingInt(MapColumn::x).thenComparingInt(MapColumn::z));
-        double[] n1=rotate(1,0,-v.orientation),n2=rotate(0,1,-v.orientation);
+        rasterizeColumns(pixels,cols,lookup,tx,ty,v.orientation,v.heightScale,last,cancelled);
+    }
+    static void rasterizeColumns(int[] pixels,List<MapColumn> cols,Map<Long,MapColumn> lookup,
+                                 int tx,int ty,int orientation,double heightScale,long lastDepth,
+                                 java.util.function.BooleanSupplier cancelled) {
+        cols.sort(Comparator.comparingDouble((MapColumn c)->{double[] p=rotate(c.x(),c.z(),orientation);return p[0]+p[1];}).thenComparingInt(MapColumn::x).thenComparingInt(MapColumn::z));
+        double[] n1=rotate(1,0,-orientation),n2=rotate(0,1,-orientation);
         for(MapColumn c:cols) {
             if(cancelled.getAsBoolean()) throw new CancellationException();
-            if(depth(c.x(),c.z(),v.orientation)>last) continue;
-            double[] p=project(c.x(),c.z(),c.height(),v.orientation,v.heightScale); double x=p[0]-tx*(double)SIZE,y=p[1]-ty*(double)SIZE;
+            if(depth(c.x(),c.z(),orientation)>lastDepth) continue;
             MapColumn a=lookup.get(coord(c.x()+(int)n1[0],c.z()+(int)n1[1])), b=lookup.get(coord(c.x()+(int)n2[0],c.z()+(int)n2[1]));
-            face(pixels,x,y,c,a,v.heightScale,true); face(pixels,x,y,c,b,v.heightScale,false);
-            fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,c.color());
-            if(c.waterDepth()>0) fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,(0x80<<24)|(c.waterColor()&0xffffff));
+            if(!c.hasSpans() && (a==null || !a.hasSpans()) && (b==null || !b.hasSpans())) {
+                double[] p=project(c.x(),c.z(),c.height(),orientation,heightScale); double x=p[0]-tx*(double)SIZE,y=p[1]-ty*(double)SIZE;
+                face(pixels,x,y,c,a,heightScale,true); face(pixels,x,y,c,b,heightScale,false);
+                fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,c.color());
+                if(c.waterDepth()>0) fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,(0x80<<24)|(c.waterColor()&0xffffff));
+                continue;
+            }
+            List<MapColumn.Span> spans=c.spans();
+            int count=spans.isEmpty() ? 1 : spans.size();
+            for(int i=count-1;i>=0;i--) {
+                int sTop,sBot,sColor,sWaterDepth,sWaterColor;
+                boolean sGrounded;
+                if(spans.isEmpty()) {
+                    sTop=c.height(); sBot=c.height(); sGrounded=true;
+                    sColor=c.color(); sWaterDepth=c.waterDepth(); sWaterColor=c.waterColor();
+                } else {
+                    MapColumn.Span sp=spans.get(i);
+                    sTop=sp.topY(); sBot=sp.bottomY(); sGrounded=sp.grounded();
+                    sColor=sp.color(); sWaterDepth=sp.waterDepth(); sWaterColor=sp.waterColor();
+                }
+                double[] p=project(c.x(),c.z(),sTop,orientation,heightScale);
+                double x=p[0]-tx*(double)SIZE, y=p[1]-ty*(double)SIZE;
+                faceSpan(pixels,x,y,sTop,sBot,sGrounded,sColor,a,heightScale,true);
+                faceSpan(pixels,x,y,sTop,sBot,sGrounded,sColor,b,heightScale,false);
+                boolean topExposed=i==0 || spans.get(i-1).bottomY()>sTop+1;
+                if(topExposed) {
+                    fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,sColor);
+                    if(sWaterDepth>0) fillQuad(pixels,x,y-1,x+2,y,x,y+1,x-2,y,(0x80<<24)|(sWaterColor&0xffffff));
+                }
+            }
         }
+    }
+    private static void faceSpan(int[] pixels,double x,double y,int sTop,int sBot,boolean sGrounded,int sColor,MapColumn neighbor,double scale,boolean right) {
+        int color=shade(sColor,right?.8:.6);
+        MapColumn.visibleSideFaces(sTop,sBot,sGrounded,neighbor,(eBot,eTop,fadeStep)->{
+            int drawColor=fadeStep==0 ? color : (color&0xffffff)|((int)(255*(1-(fadeStep-.5)/4.0))<<24);
+            side(pixels,x,y,(sTop-eTop)*2*scale,(sTop-eBot+1)*2*scale,right,drawColor);
+        });
     }
     private static long coord(int x,int z) { return ((long)x<<32)|(z&0xffffffffL); }
     private static void face(int[] pixels,double x,double y,MapColumn c,MapColumn neighbor,double scale,boolean right) {

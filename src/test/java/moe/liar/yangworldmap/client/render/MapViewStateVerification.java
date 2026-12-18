@@ -243,6 +243,265 @@ public final class MapViewStateVerification {
                     && !retained.containsKey(keyCtor.newInstance(duskView, 1, 1, 1L)),
                     "pruneSupersededViews drops intermediate superseded lighting views while preserving active and fallback");
         }
+        verifyMultiSpanIsometricRasterization();
+        verifyMultiSpanPickingAndGuards();
         System.out.println("Map view regression checks passed.");
+    }
+
+    private static void verifyMultiSpanPickingAndGuards() {
+        // 1. exposedSideIntervals must not underflow when drawBot == Integer.MIN_VALUE against a grounded neighbor.
+        java.util.List<int[]> emitted = new java.util.ArrayList<>();
+        moe.liar.yangworldmap.terrain.MapColumn groundedNeighbor = makeCol(0, 0, 64, 0xff448844, java.util.List.of());
+        moe.liar.yangworldmap.terrain.MapColumn.exposedSideIntervals(Integer.MIN_VALUE, 70, groundedNeighbor,
+                (bot, top) -> emitted.add(new int[]{bot, top}));
+        check(emitted.size() == 1 && emitted.getFirst()[0] == 65 && emitted.getFirst()[1] == 70,
+                "exposedSideIntervals handles drawBot=Integer.MIN_VALUE without underflow: " + emitted.size());
+
+        // 2. Picking through the air gap beneath a floating tree canopy must miss the canopy (no phantom pillar).
+        MapViewState s = new MapViewState();
+        s.isometric = true;
+        s.orientation = 0;
+        s.zoom = 1.0;
+        s.heightScale = 1.0;
+        s.centerX = 100;
+        s.centerZ = 100;
+        dev.fallacy.lib.ui.layout.PixelRect b = new dev.fallacy.lib.ui.layout.PixelRect(0, 0, 512, 512);
+
+        var canopy = makeCol(100, 100, 72, 0xff22aa22, java.util.List.of(
+                makeSpan(72, 70, "minecraft:oak_leaves", 0xff22aa22, false),
+                makeSpan(64, 64, "minecraft:grass_block", 0xff309030, true)));
+        var grassNeighbor = makeCol(101, 100, 64, 0xff309030, java.util.List.of());
+        var trunk = makeCol(100, 99, 72, 0xff22aa22, java.util.List.of(
+                makeSpan(72, 70, "minecraft:oak_leaves", 0xff22aa22, false),
+                makeSpan(69, 65, "minecraft:oak_log", 0xff885020, true)));
+        java.util.function.BiFunction<Integer, Integer, moe.liar.yangworldmap.terrain.MapColumn> lookup = (x, z) -> {
+            if (x == 100 && z == 100) return canopy;
+            if (x == 100 && z == 99) return trunk;
+            return grassNeighbor;
+        };
+
+        // Top of canopy at Y=72 hits 72.
+        double[] canopyTop = MapWidgets.project(b, s, 100, 100, 72);
+        double hitTop = MapOverlayRenderer.pickColumnSpan(b, s, canopyTop[0], canopyTop[1], 100, 100, canopy, lookup);
+        check(hitTop == 72.0, "Canopy top hit returns Y=72, got=" + hitTop);
+
+        // Right side of canopy at Y=71 hits 71.
+        double[] canopySide = MapWidgets.project(b, s, 100, 100, 71);
+        double hitLeafSide = MapOverlayRenderer.pickColumnSpan(b, s, canopySide[0] + 1.0, canopySide[1] + 1.0, 100, 100, canopy, lookup);
+        check(hitLeafSide == 71.0, "Canopy side hit returns Y=71, got=" + hitLeafSide);
+
+        // Air gap directly under canopy at Y=67 must MISS the canopy column (no phantom pillar).
+        double[] airGap = MapWidgets.project(b, s, 100, 100, 67);
+        double hitGap = MapOverlayRenderer.pickColumnSpan(b, s, airGap[0] + 1.0, airGap[1] + 1.0, 100, 100, canopy, lookup);
+        check(hitGap == Double.NEGATIVE_INFINITY, "Picking through air gap under canopy misses phantom pillar, got=" + hitGap);
+
+        // Trunk side behind the canopy gap at Y=67 hits 67.
+        double[] trunkSide = MapWidgets.project(b, s, 100, 99, 67);
+        double hitTrunk = MapOverlayRenderer.pickColumnSpan(b, s, trunkSide[0] + 1.0, trunkSide[1] + 1.0, 100, 99, trunk, lookup);
+        check(hitTrunk == 67.0, "Picking trunk side behind canopy hits Y=67, got=" + hitTrunk);
+
+        // Grass top under the canopy at Y=64 hits 64.
+        double[] grassTop = MapWidgets.project(b, s, 100, 100, 64);
+        double hitGrass = MapOverlayRenderer.pickColumnSpan(b, s, grassTop[0], grassTop[1], 100, 100, canopy, lookup);
+        check(hitGrass == 64.0, "Picking grass under canopy hits Y=64, got=" + hitGrass);
+    }
+
+    private static int pixelAt(int[] pixels, double sx, double sy) {
+        int x = (int) Math.floor(sx);
+        int y = (int) Math.floor(sy);
+        if (x < 0 || x >= 512 || y < 0 || y >= 512) return 0;
+        return pixels[y * 512 + x];
+    }
+
+    private static boolean isGreenish(int argb) {
+        if ((argb >>> 24) == 0) return false;
+        int r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
+        return g > r + 20 && g > b + 20;
+    }
+
+    private static boolean isBrownish(int argb) {
+        if ((argb >>> 24) == 0) return false;
+        int r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
+        return r > b + 20 && r > g + 5 && b < 80;
+    }
+
+    private static moe.liar.yangworldmap.terrain.MapColumn makeCol(int x, int z, int topY, int color,
+                                                                   java.util.List<moe.liar.yangworldmap.terrain.MapColumn.Span> spans) {
+        return new moe.liar.yangworldmap.terrain.MapColumn(x, z, topY, "test:block", "minecraft:plains",
+                0, 15, 1L, color, "test:block", color & 0xffffff, 0, color & 0xffffff, "test:block", 0xffffff, 0, spans);
+    }
+
+    private static moe.liar.yangworldmap.terrain.MapColumn.Span makeSpan(int topY, int botY, String block, int color, boolean grounded) {
+        return new moe.liar.yangworldmap.terrain.MapColumn.Span(topY, botY, block, block,
+                color & 0xffffff, color & 0xffffff, 0xffffff, 0, 0, grounded, color);
+    }
+
+    private static void verifyMultiSpanIsometricRasterization() {
+        final int LEAF = 0xff22aa22;
+        final int LOG = 0xff885020;
+        final int GRASS = 0xff309030;
+        final int DIRT = 0xff9a6230;
+        final int STONE = 0xff808080;
+        final int PLANKS = 0xffb88642;
+        final int WATER = 0xff2060dd;
+        final int HILL = 0xffd0c040;
+
+        // 1. Tree canopy + thin trunk + surrounding grass across all 4 orientations.
+        for (int o = 0; o < 4; o++) {
+            double[] cw = moe.liar.yangworldmap.core.MapProjection.unrotate(192, 64, o);
+            int cx = (int) Math.round(cw[0]), cz = (int) Math.round(cw[1]);
+            java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>();
+            java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
+            for (int z = cz - 10; z <= cz + 10; z++) {
+                for (int x = cx - 10; x <= cx + 10; x++) {
+                    moe.liar.yangworldmap.terrain.MapColumn c;
+                    if (x == cx && z == cz) {
+                        c = makeCol(x, z, 73, LEAF, java.util.List.of(
+                                makeSpan(73, 70, "minecraft:oak_leaves", LEAF, false),
+                                makeSpan(69, 65, "minecraft:oak_log", LOG, true)));
+                    } else if (x >= cx - 2 && x <= cx + 2 && z >= cz - 2 && z <= cz + 2) {
+                        c = makeCol(x, z, 72, LEAF, java.util.List.of(
+                                makeSpan(72, 70, "minecraft:oak_leaves", LEAF, false),
+                                makeSpan(64, 64, "minecraft:grass_block", GRASS, true)));
+                    } else {
+                        c = makeCol(x, z, 64, GRASS, java.util.List.of());
+                    }
+                    cols.add(c);
+                    lookup.put(((long) x << 32) | (z & 0xffffffffL), c);
+                }
+            }
+            int[] pixels = new int[512 * 512];
+            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+
+            // Canopy top at (cx, cz, 73) must be green.
+            double[] topProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 73);
+            int topPx = pixelAt(pixels, topProj[0], topProj[1]);
+            check(topPx == LEAF, "Tree canopy top is green in orientation " + o + " got=" + Integer.toHexString(topPx));
+        }
+
+        // 1b. Exposed trunk test: canopy edge directly in front of trunk with air gap underneath.
+        for (int o = 0; o < 4; o++) {
+            double[] cw = moe.liar.yangworldmap.core.MapProjection.unrotate(192, 64, o);
+            int cx = (int) Math.round(cw[0]), cz = (int) Math.round(cw[1]);
+            java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>();
+            java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
+            double[] n1 = moe.liar.yangworldmap.core.MapProjection.rotate(1, 0, -o);
+            int fx = cx + (int) n1[0], fz = cz + (int) n1[1];
+            int bx = cx - (int) n1[0], bz = cz - (int) n1[1];
+            for (int z = cz - 4; z <= cz + 4; z++) {
+                for (int x = cx - 4; x <= cx + 4; x++) {
+                    moe.liar.yangworldmap.terrain.MapColumn c;
+                    if (x == cx && z == cz) {
+                        c = makeCol(x, z, 72, LEAF, java.util.List.of(
+                                makeSpan(72, 70, "minecraft:oak_leaves", LEAF, false),
+                                makeSpan(69, 65, "minecraft:oak_log", LOG, true)));
+                    } else if (x == fx && z == fz) {
+                        c = makeCol(x, z, 72, LEAF, java.util.List.of(
+                                makeSpan(72, 70, "minecraft:oak_leaves", LEAF, false),
+                                makeSpan(64, 64, "minecraft:grass_block", GRASS, true)));
+                    } else if (x == bx && z == bz) {
+                        c = makeCol(x, z, 68, HILL, java.util.List.of());
+                    } else {
+                        c = makeCol(x, z, 64, GRASS, java.util.List.of());
+                    }
+                    cols.add(c);
+                    lookup.put(((long) x << 32) | (z & 0xffffffffL), c);
+                }
+            }
+            int[] pixels = new int[512 * 512];
+            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+
+            // Trunk side at (cx, cz, 67) facing +n2 (left side, visible through the air gap under the canopy!) must be brown wood.
+            double[] trunkProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 67);
+            int trunkPx = pixelAt(pixels, trunkProj[0] - 1.0, trunkProj[1] + 1.0);
+            check(isBrownish(trunkPx), "Trunk under canopy renders brown wood in orientation " + o + " got=" + Integer.toHexString(trunkPx));
+
+            // Space directly under canopy edge column (fx, fz) at Y=67 must NOT be green leaf (it must show the ground/trunk behind it!).
+            double[] gapProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, fx, fz, 67);
+            int gapPx = pixelAt(pixels, gapProj[0] + 1.0, gapProj[1] + 1.0);
+            check(!isGreenish(gapPx) || gapPx == GRASS, "Canopy edge does not extrude into a green pillar in orientation " + o + " got=" + Integer.toHexString(gapPx));
+        }
+
+        // 2. Hill behind floating tree canopy: hillside cliff from Y=68 down to Y=65 must be drawn with no transparent hole.
+        {
+            int o = 0;
+            int cx = 192, cz = 64;
+            java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>();
+            java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
+            // Hill at (cx, cz) with height 68, canopy directly in front at (cx+1, cz) [leaves 72..70 + grass 64].
+            moe.liar.yangworldmap.terrain.MapColumn hill = makeCol(cx, cz, 68, HILL, java.util.List.of());
+            moe.liar.yangworldmap.terrain.MapColumn canopy = makeCol(cx + 1, cz, 72, LEAF, java.util.List.of(
+                    makeSpan(72, 70, "minecraft:oak_leaves", LEAF, false),
+                    makeSpan(64, 64, "minecraft:grass_block", GRASS, true)));
+            moe.liar.yangworldmap.terrain.MapColumn grassSide = makeCol(cx, cz + 1, 64, GRASS, java.util.List.of());
+            for (var c : java.util.List.of(hill, canopy, grassSide)) {
+                cols.add(c);
+                lookup.put(((long) c.x() << 32) | (c.z() & 0xffffffffL), c);
+            }
+            int[] pixels = new int[512 * 512];
+            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+
+            // Right face of hill at Y=66 faces canopy (cx+1, cz). Because canopy groundTopY is 64, hill side must be opaque yellow-ish (shaded HILL), not transparent!
+            double[] hillFaceProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 66);
+            int hillFacePx = pixelAt(pixels, hillFaceProj[0] + 1.0, hillFaceProj[1] + 1.0);
+            check((hillFacePx >>> 24) == 255 && ((hillFacePx >> 16) & 255) > ((hillFacePx) & 255) + 40,
+                    "Hillside behind floating canopy draws solid cliff face with no hole, got=" + Integer.toHexString(hillFacePx));
+        }
+
+        // 3. Floating bridge over water: water pixels underneath must be visible (not overwritten by bridge wall).
+        {
+            int o = 0;
+            int cx = 192, cz = 64;
+            java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>();
+            java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
+            var bridge = makeCol(cx, cz, 75, PLANKS, java.util.List.of(
+                    makeSpan(75, 75, "minecraft:oak_planks", PLANKS, false),
+                    new moe.liar.yangworldmap.terrain.MapColumn.Span(62, 62, "minecraft:water", "minecraft:water",
+                            WATER & 0xffffff, WATER & 0xffffff, 0xffffff, 4, WATER & 0xffffff, true, WATER)));
+            cols.add(bridge);
+            lookup.put(((long) cx << 32) | (cz & 0xffffffffL), bridge);
+            int[] pixels = new int[512 * 512];
+            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+
+            double[] waterProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 62);
+            int waterPx = pixelAt(pixels, waterProj[0], waterProj[1]);
+            check((waterPx & 255) > ((waterPx >> 16) & 255) + 40, "Water beneath floating bridge stays visible, got=" + Integer.toHexString(waterPx));
+
+            double[] airGapProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 68);
+            int gapPx = pixelAt(pixels, airGapProj[0], airGapProj[1]);
+            check((gapPx >>> 24) == 0, "Air gap beneath floating bridge stays transparent (no wall), got=" + Integer.toHexString(gapPx));
+        }
+
+        // 4. Multi-material cliff: grass [72], dirt [71..69], stone [68..65] next to grass [64].
+        {
+            int o = 0;
+            int cx = 192, cz = 64;
+            java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>();
+            java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
+            var cliff = makeCol(cx, cz, 72, GRASS, java.util.List.of(
+                    makeSpan(72, 72, "minecraft:grass_block", GRASS, false),
+                    makeSpan(71, 69, "minecraft:dirt", DIRT, false),
+                    makeSpan(68, 65, "minecraft:stone", STONE, true)));
+            var flatR = makeCol(cx + 1, cz, 64, GRASS, java.util.List.of());
+            var flatL = makeCol(cx, cz + 1, 64, GRASS, java.util.List.of());
+            for (var c : java.util.List.of(cliff, flatR, flatL)) {
+                cols.add(c);
+                lookup.put(((long) c.x() << 32) | (c.z() & 0xffffffffL), c);
+            }
+            int[] pixels = new int[512 * 512];
+            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+
+            double[] grassTop = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 72);
+            double[] dirtSide = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 70);
+            double[] stoneSide = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 66);
+            int gPx = pixelAt(pixels, grassTop[0], grassTop[1]);
+            int dPx = pixelAt(pixels, dirtSide[0] + 1.0, dirtSide[1] + 1.0);
+            int sPx = pixelAt(pixels, stoneSide[0] + 1.0, stoneSide[1] + 1.0);
+            check(gPx == GRASS, "Multi-material cliff top is grass, got=" + Integer.toHexString(gPx));
+            check(isBrownish(dPx), "Multi-material cliff middle face is dirt, got=" + Integer.toHexString(dPx));
+            int sr = (sPx >> 16) & 255, sg = (sPx >> 8) & 255, sb = sPx & 255;
+            check((sPx >>> 24) == 255 && Math.abs(sr - sg) <= 2 && Math.abs(sg - sb) <= 2,
+                    "Multi-material cliff lower face is grey stone, got=" + Integer.toHexString(sPx));
+        }
     }
 }

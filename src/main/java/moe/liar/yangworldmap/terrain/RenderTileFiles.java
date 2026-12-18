@@ -15,7 +15,7 @@ import moe.liar.yangworldmap.core.AtomicFiles;
 /** Disposable render output. The terrain region files remain the source of truth. */
 final class RenderTileFiles {
     private static final int MAGIC = 0x59575058;
-    static final String FORMAT = "v3";
+    static final String FORMAT = "v4";
     private static final int PIXELS = 512 * 512;
 
     record Tile(long sourceStamp, long paletteStamp, int[] pixels) {}

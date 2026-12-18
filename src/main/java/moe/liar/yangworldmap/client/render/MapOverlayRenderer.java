@@ -695,6 +695,7 @@ final class MapOverlayRenderer {
         int[] bounds = m.terrain().recordedHeightBounds(dim, -1);
         if (bounds == null) return null;
         double bestDepth = Double.NEGATIVE_INFINITY;
+        double bestY = Double.NEGATIVE_INFINITY;
         double[] best = null;
         for (int h = bounds[0] - 4; h <= bounds[1]; h++) {
             double sum = dy + (h - 64) * 2 * s.heightScale;
@@ -705,36 +706,74 @@ final class MapOverlayRenderer {
                 for (int oz = -1; oz <= 1; oz++) {
                     int wx = baseX + ox;
                     int wz = baseZ + oz;
-                    Integer colHeight = m.terrain().cachedHeight(dim, -1, wx, wz);
-                    if (colHeight == null) continue;
-                    int height = colHeight;
-                    double[] top = MapWidgets.project(b, s, wx, wz, height);
-                    double vertical = y - top[1];
-                    double horizontal = x - top[0];
-                    double half = 2 * s.zoom;
-                    boolean hitTop = Math.abs(horizontal) / half + Math.abs(vertical) / s.zoom <= 1;
-                    double[] side = MapProjection.rotate(horizontal >= 0 ? 1 : 0, horizontal >= 0 ? 0 : 1, -s.orientation);
-                    Integer neighbor = m.terrain().cachedHeight(dim, -1, wx + (int) side[0], wz + (int) side[1]);
-                    int depth = neighbor == null ? 4 : Math.max(0, height - neighbor);
-                    double faceTop = (1 - Math.abs(horizontal) / half) * s.zoom;
-                    boolean hitSide = depth > 0
-                            && Math.abs(horizontal) <= half
-                            && vertical >= faceTop
-                            && vertical <= faceTop + depth * 2 * s.heightScale * s.zoom;
-                    if (hitTop || hitSide) {
-                        double[] rotated = MapProjection.rotate(wx - s.centerX, wz - s.centerZ, s.orientation);
-                        double order = rotated[0] + rotated[1];
-                        if (order > bestDepth) {
-                            bestDepth = order;
-                            double offset = !hitTop && hitSide
-                                    ? Math.max(0, Math.min(depth, Math.floor((vertical - faceTop) / (2 * s.heightScale * s.zoom))))
-                                    : 0;
-                            best = new double[]{wx, wz, height - offset};
-                        }
+                    MapColumn col = m.terrain().cachedColumn(dim, -1, wx, wz);
+                    if (col == null) continue;
+                    double[] rotated = MapProjection.rotate(wx - s.centerX, wz - s.centerZ, s.orientation);
+                    double order = rotated[0] + rotated[1];
+                    if (order < bestDepth) continue;
+                    double hitY = pickColumnSpan(b, s, x, y, wx, wz, col,
+                            (nx, nz) -> m.terrain().cachedColumn(dim, -1, nx, nz));
+                    if (hitY != Double.NEGATIVE_INFINITY && (order > bestDepth || hitY > bestY)) {
+                        bestDepth = order;
+                        bestY = hitY;
+                        best = new double[]{wx, wz, hitY};
                     }
                 }
             }
         }
         return best;
+    }
+
+    /** Pure per-column isometric span hit test. Returns highest hit Y or {@link Double#NEGATIVE_INFINITY}. */
+    static double pickColumnSpan(PixelRect b, MapViewState s, double x, double y, int wx, int wz,
+                                 MapColumn col, java.util.function.BiFunction<Integer, Integer, MapColumn> neighborLookup) {
+        double half = 2 * s.zoom;
+        double verticalScale = 2 * s.heightScale * s.zoom;
+        double bestY = Double.NEGATIVE_INFINITY;
+        java.util.List<MapColumn.Span> spans = col.spans();
+        int count = spans.isEmpty() ? 1 : spans.size();
+        for (int i = 0; i < count; i++) {
+            int sTop, sBot;
+            boolean sGrounded;
+            if (spans.isEmpty()) {
+                sTop = col.height();
+                sBot = col.height();
+                sGrounded = true;
+            } else {
+                MapColumn.Span sp = spans.get(i);
+                sTop = sp.topY();
+                sBot = sp.bottomY();
+                sGrounded = sp.grounded();
+            }
+            double[] top = MapWidgets.project(b, s, wx, wz, sTop);
+            double vertical = y - top[1];
+            double horizontal = x - top[0];
+            boolean topExposed = i == 0 || spans.get(i - 1).bottomY() > sTop + 1;
+            boolean hitTop = topExposed && Math.abs(horizontal) / half + Math.abs(vertical) / s.zoom <= 1;
+            double hitY = Double.NEGATIVE_INFINITY;
+            if (hitTop) {
+                hitY = sTop;
+            } else if (Math.abs(horizontal) <= half) {
+                double faceTop = (1 - Math.abs(horizontal) / half) * s.zoom;
+                if (vertical >= faceTop) {
+                    double[] side = MapProjection.rotate(horizontal >= 0 ? 1 : 0, horizontal >= 0 ? 0 : 1, -s.orientation);
+                    MapColumn neighbor = neighborLookup.apply(wx + (int) side[0], wz + (int) side[1]);
+                    double[] sideHit = new double[]{Double.NEGATIVE_INFINITY};
+                    MapColumn.visibleSideFaces(sTop, sBot, sGrounded, neighbor, (eBot, eTop, fadeStep) -> {
+                        double iTop = faceTop + (sTop - eTop) * verticalScale;
+                        double iBot = faceTop + (sTop - eBot + 1) * verticalScale;
+                        if (vertical >= iTop && vertical <= iBot) {
+                            double candidate = Math.max(eBot, Math.min(eTop, sTop - Math.floor((vertical - faceTop) / verticalScale)));
+                            if (candidate > sideHit[0]) sideHit[0] = candidate;
+                        }
+                    });
+                    hitY = sideHit[0];
+                }
+            }
+            if (hitY > bestY) {
+                bestY = hitY;
+            }
+        }
+        return bestY;
     }
 }
