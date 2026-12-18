@@ -1,6 +1,6 @@
 plugins {
     `java-library`
-    id("net.neoforged.moddev") version "2.0.148"
+    id("net.neoforged.moddev") version "2.0.150"
     idea
 }
 
@@ -23,8 +23,10 @@ base {
     archivesName.set(mod_id)
 }
 
+val javaLanguageVersion = JavaLanguageVersion.of(25)
+
 java {
-    toolchain.languageVersion.set(JavaLanguageVersion.of(21))
+    toolchain.languageVersion.set(javaLanguageVersion)
     withSourcesJar()
 }
 
@@ -39,7 +41,7 @@ repositories {
 
 dependencies {
     implementation("dev.fallacy.lib:fallacylib-$minecraft_version:$fallacylib_version")
-    testRuntimeOnly("com.google.code.gson:gson:2.13.2")
+    testRuntimeOnly("com.google.code.gson:gson:2.14.0")
 }
 
 // Opt-in graphical smoke drivers. Loaded into dev runs as part of the mod, never packaged into the release jar.
@@ -116,7 +118,7 @@ val verifyCore by tasks.registering(JavaExec::class) {
     dependsOn(tasks.testClasses)
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("moe.liar.yangworldmap.CoreVerification")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(javaLanguageVersion) })
 }
 tasks.check { dependsOn(verifyCore) }
 tasks.test { failOnNoDiscoveredTests.set(false) }
@@ -126,14 +128,14 @@ val verifyWaypointValidation by tasks.registering(JavaExec::class) {
     dependsOn(tasks.testClasses)
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("moe.liar.yangworldmap.storage.WaypointValidationVerification")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(javaLanguageVersion) })
 }
 val verifyTrackRetry by tasks.registering(JavaExec::class) {
     group = "verification"
     dependsOn(tasks.testClasses)
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("moe.liar.yangworldmap.TrackRetryVerification")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(javaLanguageVersion) })
 }
 tasks.check { dependsOn(verifyWaypointValidation, verifyTrackRetry) }
 
@@ -141,24 +143,22 @@ val verifyUi by tasks.registering(JavaExec::class) {
     group = "verification"
     description = "Validates FallacyLib themes, styles, layout resources and binding schemas without a display."
     dependsOn(tasks.testClasses)
-    classpath = sourceSets.test.get().runtimeClasspath + sourceSets.main.get().compileClasspath +
-        fileTree(layout.buildDirectory.dir("moddev/artifacts")) { include("*-client-extra-aka-minecraft-resources.jar") }
+    classpath = sourceSets.test.get().runtimeClasspath + sourceSets.main.get().compileClasspath
     mainClass.set("moe.liar.yangworldmap.UiResourceVerification")
     workingDir = projectDir
     jvmArgs("-Djava.awt.headless=true")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(javaLanguageVersion) })
 }
 tasks.check { dependsOn(verifyUi) }
 val verifyClientContracts by tasks.registering(JavaExec::class) {
     group = "verification"
     description = "Checks client configuration, protocol and rendering logic without a display."
     dependsOn(tasks.testClasses)
-    classpath = sourceSets.test.get().runtimeClasspath + sourceSets.main.get().compileClasspath +
-        fileTree(layout.buildDirectory.dir("moddev/artifacts")) { include("*-client-extra-aka-minecraft-resources.jar") }
+    classpath = sourceSets.test.get().runtimeClasspath + sourceSets.main.get().compileClasspath
     mainClass.set("moe.liar.yangworldmap.ClientContractVerification")
     workingDir = projectDir
     jvmArgs("-Djava.awt.headless=true")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(javaLanguageVersion) })
 }
 tasks.check { dependsOn(verifyClientContracts) }
 // The checks are main-class verifiers, not JUnit tests; make `test` run them instead of passing vacuously.
