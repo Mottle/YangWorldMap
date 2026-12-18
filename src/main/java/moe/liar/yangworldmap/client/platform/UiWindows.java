@@ -9,11 +9,11 @@ public final class UiWindows {
     private UiWindows() {}
 
     public static void closeActive() {
-        closeScreen(Minecraft.getInstance().screen);
+        closeScreen(Minecraft.getInstance().gui.screen());
     }
 
     public static void closeWindow(String documentId) {
-        if (Minecraft.getInstance().screen instanceof WindowHostScreen host) {
+        if (Minecraft.getInstance().gui.screen() instanceof WindowHostScreen host) {
             var window = host.window(documentId);
             if (window != null) host.closeWindow(window);
         }

@@ -1,5 +1,6 @@
 package moe.liar.yangworldmap.client.ui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.fallacy.lib.ui.Ui;
 import dev.fallacy.lib.ui.api.UiDocument;
 import dev.fallacy.lib.ui.binding.BindingContext;
@@ -27,6 +28,8 @@ public final class WaypointEditor {
     private static final String CONFIRM = "yangworldmap:waypoint_unsaved";
     private static final BindingSchema CONFIRM_SCHEMA = BindingSchema.builder().action("save").action("discard").action("cancel").build();
     private static final com.google.gson.Gson GSON = new com.google.gson.Gson();
+    private static final int KEY_MODIFIERS = InputConstants.MOD_SHIFT | InputConstants.MOD_CONTROL
+            | InputConstants.MOD_ALT | InputConstants.MOD_SUPER;
     private static Session active;
 
     private static final class Session {
@@ -91,9 +94,9 @@ public final class WaypointEditor {
         if (session == null || event.getScreen() != session.screen) return;
         var window = session.screen.activeWindow();
         if (window != null && window.view().popups().blocksInput()) return;
-        if (event.getKeyEvent().input() == 257 || event.getKeyEvent().input() == 335) {
-            int mods = event.getKeyEvent().modifiers();
-            boolean ctrlEnter = (mods & (org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL | org.lwjgl.glfw.GLFW.GLFW_MOD_SUPER)) != 0;
+        if (event.getKeyEvent().isConfirmation()) {
+            int mods = event.getKeyEvent().modifiers() & KEY_MODIFIERS;
+            boolean ctrlEnter = (mods & (InputConstants.MOD_CONTROL | InputConstants.MOD_SUPER)) != 0;
             String focused = window != null ? window.view().focusedNodeId() : null;
             var def = window != null && focused != null ? window.view().layoutDefinition(focused) : null;
             boolean textFieldEnter = mods == 0 && def != null && "fallacy:text_field".equals(def.type());

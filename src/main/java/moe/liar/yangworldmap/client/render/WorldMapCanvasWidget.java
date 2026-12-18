@@ -1,5 +1,6 @@
 package moe.liar.yangworldmap.client.render;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.fallacy.lib.ui.layout.LayoutKind;
 import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
@@ -358,11 +359,11 @@ final class WorldMapCanvasWidget implements WidgetType {
             public boolean mousePressed(MouseButtonEvent e, PixelRect bounds) {
                 MapClient m = MapClient.get();
                 if (!validMenu(c, s, m, session)) return true;
-                if (e.button() == 0) {
+                if (e.button() == InputConstants.MOUSE_BUTTON_LEFT) {
                     if (!menuClick(c, m, s, bounds, e.x(), e.y(), scrollY) && s.ownsContextMenu(session)) {
                         s.closeContextMenu();
                     }
-                } else if (e.button() == 1 && !bounds.contains(e.x(), e.y())) {
+                } else if (e.button() == InputConstants.MOUSE_BUTTON_RIGHT && !bounds.contains(e.x(), e.y())) {
                     s.closeContextMenu();
                     WorldMapCanvasWidget.this.mousePressed(c, e, false);
                 }
@@ -750,8 +751,8 @@ final class WorldMapCanvasWidget implements WidgetType {
         }
         c.requestFocus();
         String d = MapWidgets.dim(s, m);
-        if (e.button() == 0) {
-            if (MapWidgets.shiftDown() && !s.isometric) {
+        if (e.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            if (e.hasShiftDown() && !s.isometric) {
                 double[] p = MapOverlayRenderer.pick(c, m, s, e.x(), e.y());
                 if (p != null) {
                     int cx = Math.floorDiv(MapWidgets.floor(p[0]), 16);
@@ -764,8 +765,8 @@ final class WorldMapCanvasWidget implements WidgetType {
             c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), doubleClick, false, false, 0, 0));
             return true;
         }
-        if (e.button() == 1) {
-            Waypoint selected = MapWidgets.shiftDown() ? null : MapOverlayRenderer.waypointAt(c, m, s, e.x(), e.y());
+        if (e.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+            Waypoint selected = e.hasShiftDown() ? null : MapOverlayRenderer.waypointAt(c, m, s, e.x(), e.y());
             s.selectOnCanvas(selected, c.view());
             double[] p = MapOverlayRenderer.pick(c, m, s, e.x(), e.y());
             if (p == null) {
@@ -812,7 +813,7 @@ final class WorldMapCanvasWidget implements WidgetType {
 
     @Override
     public boolean mouseReleased(WidgetContext c, MouseButtonEvent e) {
-        if (e.button() != 0 || !(c.state("map.press") instanceof Press press)) return false;
+        if (e.button() != InputConstants.MOUSE_BUTTON_LEFT || !(c.state("map.press") instanceof Press press)) return false;
         c.putState("map.press", null);
         if (press.selecting()) return true;
         MapClient m = MapClient.get();
@@ -841,7 +842,7 @@ final class WorldMapCanvasWidget implements WidgetType {
 
     @Override
     public boolean mouseDragged(WidgetContext c, MouseButtonEvent e, double dx, double dy) {
-        if (e.button() != 0) return false;
+        if (e.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
         MapViewState s = MapWidgets.state(c);
         MapClient m = MapClient.get();
         if (m == null || !MapWidgets.bool(m, "worldmap.enabled", MapWidgets.dim(s, m))) return false;

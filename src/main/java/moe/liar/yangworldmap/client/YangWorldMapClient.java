@@ -39,7 +39,7 @@ public final class YangWorldMapClient {
         bus.addListener((GameShuttingDownEvent e) -> MapClient.shutdownIfPresent());
         bus.addListener((ChunkEvent.Load e) -> {
             var client = MapClient.getIfInitialized();
-            if (client != null && e.getLevel().isClientSide()) { var pos = e.getChunk().getPos(); client.terrain().onChunkLoaded(pos.x,pos.z); }
+            if (client != null && e.getLevel().isClientSide()) { var pos = e.getChunk().getPos(); client.terrain().onChunkLoaded(pos.x(), pos.z()); }
         });
         bus.addListener((ChunkEvent.Unload e) -> {
             var client = MapClient.getIfInitialized();

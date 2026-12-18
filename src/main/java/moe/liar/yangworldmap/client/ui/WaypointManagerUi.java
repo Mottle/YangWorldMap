@@ -11,7 +11,7 @@ import moe.liar.yangworldmap.core.Waypoint;
 import moe.liar.yangworldmap.core.WaypointManager;
 import moe.liar.yangworldmap.storage.WaypointExchange;
 import java.util.*;
-import net.minecraft.client.Minecraft;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.network.chat.Component;
 
 final class WaypointManagerUi {
@@ -60,11 +60,10 @@ final class WaypointManagerUi {
         return items;
     }
     static boolean controlDown() {
-        var window = Minecraft.getInstance().getWindow();
-        return com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_CONTROL)
-                || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_CONTROL)
-                || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SUPER)
-                || com.mojang.blaze3d.platform.InputConstants.isKeyDown(window, org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SUPER);
+        return InputConstants.isKeyDown(InputConstants.KEY_LCONTROL)
+                || InputConstants.isKeyDown(InputConstants.KEY_RCONTROL)
+                || InputConstants.isKeyDown(InputConstants.KEY_LGUI)
+                || InputConstants.isKeyDown(InputConstants.KEY_RGUI);
     }
     private static String distance(double metres) {
         return metres < 1000 ? Math.round(metres)+" m" : String.format(Locale.ROOT,"%.1f km",metres/1000);

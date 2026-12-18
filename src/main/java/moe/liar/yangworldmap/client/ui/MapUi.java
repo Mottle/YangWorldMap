@@ -112,7 +112,7 @@ public final class MapUi {
         @SuppressWarnings("unchecked") ItemSource<Waypoint> results=(ItemSource<Waypoint>)manager.source("waypoint_rows");
         @SuppressWarnings("unchecked") TreeSource<String> managerGroups=(TreeSource<String>)manager.treeSource("waypoint_groups");
         if(live) STATE.canvasSelection=(point,ui) -> {
-            var current=net.minecraft.client.Minecraft.getInstance().screen;
+            var current=net.minecraft.client.Minecraft.getInstance().gui.screen();
             if(!(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host) || host.window(MAP)==null || host.window(MAP).view()!=ui) return;
             selectionView[0]=ui;
             var client=MapClient.get();
@@ -277,7 +277,7 @@ public final class MapUi {
     private static double hudOpacity(boolean live) {
         if (!live) return 1.0;
         MapClient c=MapClient.get();
-        return net.minecraft.client.Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.ChatScreen && "fade".equals(c.settings().text("minimap.chatVisibility",c.instanceId(),c.dimension())) ? 0.35 : 1.0;
+        return net.minecraft.client.Minecraft.getInstance().gui.screen() instanceof net.minecraft.client.gui.screens.ChatScreen && "fade".equals(c.settings().text("minimap.chatVisibility",c.instanceId(),c.dimension())) ? 0.35 : 1.0;
     }
     public static String convertedCoordinates(MapClient c, Coordinates.Position p) {
         String target="minecraft:the_nether".equals(p.dimension()) ? "minecraft:overworld" : "minecraft:overworld".equals(p.dimension()) ? "minecraft:the_nether" : null;
@@ -308,7 +308,7 @@ public final class MapUi {
         var mc=net.minecraft.client.Minecraft.getInstance();
         if(c.enabled("minimap.showDirection") && c.enabled("player.showDirection") && !c.enabled("privacy.hideCoordinates") && mc.player!=null) info+=(info.isEmpty()?"":" · ")+UiLabels.direction(mc.player.getDirection().getName());
         if(c.enabled("minimap.showDimension")) info+=(info.isEmpty()?"":" · ")+UiLabels.dimension(c.dimension());
-        if(c.enabled("minimap.showTime") && mc.level!=null) info+=(info.isEmpty()?"":" · ")+String.format(java.util.Locale.ROOT,"%02d:%02d",(mc.level.getDayTime()/1000+6)%24,(mc.level.getDayTime()%1000)*60/1000);
+        if(c.enabled("minimap.showTime") && mc.level!=null) { long t=mc.level.getOverworldClockTime(); info+=(info.isEmpty()?"":" · ")+String.format(java.util.Locale.ROOT,"%02d:%02d",(t/1000+6)%24,(t%1000)*60/1000); }
         if(c.enabled("minimap.showLight") && mc.level!=null && mc.player!=null) info+=(info.isEmpty()?"":" · ")+text("light").getString()+": "+mc.level.getMaxLocalRawBrightness(mc.player.blockPosition());
         if(c.enabled("minimap.showConvertedCoordinates") && c.enabled("player.showCoordinates") && !c.enabled("privacy.hideCoordinates")){String converted=convertedCoordinates(c,p);if(!converted.isEmpty())info+=(info.isEmpty()?"":" · ")+converted;}
         if(c.enabled("minimap.showBiome") && mc.level!=null && mc.player!=null) {
@@ -402,7 +402,7 @@ public final class MapUi {
     /** Reports the actual mounted viewport and grid dimensions for live resize diagnostics. */
     public static String hostBoundsDiagnostic() {
         var mc = net.minecraft.client.Minecraft.getInstance();
-        if (!(mc.screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host)) return "map host absent";
+        if (!(mc.gui.screen() instanceof dev.fallacy.lib.ui.client.WindowHostScreen host)) return "map host absent";
         var window = host.window(MAP);
         if (window == null) return "map window absent";
         var bounds = window.view().viewport();
@@ -427,7 +427,7 @@ public final class MapUi {
         return node.withChildren(node.children().stream().map(child->configureMapNodes(child,client)).toList());
     }
     private static void closeMap() {
-        var current=net.minecraft.client.Minecraft.getInstance().screen;
+        var current=net.minecraft.client.Minecraft.getInstance().gui.screen();
         if(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host && host.activeWindow()!=null && MAP.equals(host.activeWindow().document().id()))
             moe.liar.yangworldmap.client.platform.UiWindows.closeActive();
     }
@@ -437,7 +437,7 @@ public final class MapUi {
     public static void openWaypoints() {
         setSidebarOpen(true);
         WaypointManagerUi.purgeExpired();
-        var current=net.minecraft.client.Minecraft.getInstance().screen;
+        var current=net.minecraft.client.Minecraft.getInstance().gui.screen();
         if (!(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host) || host.window(MAP)==null) openMap();
     }
     public static void openSettings() { SettingsUi.open(); }
@@ -446,7 +446,7 @@ public final class MapUi {
     public static void preview(Waypoint point) { SharedPreviewUi.open(point); }
     static void viewLocation(Waypoint point) { STATE.setDimension(point.dimension); STATE.center(point.x, point.z); openMap(); }
     public static void tick() {
-        if(net.minecraft.client.Minecraft.getInstance().screen instanceof dev.fallacy.lib.ui.client.WindowHostScreen host)
+        if(net.minecraft.client.Minecraft.getInstance().gui.screen() instanceof dev.fallacy.lib.ui.client.WindowHostScreen host)
             FallacyContextMenuBinder.refresh(host);
         MapClient c = MapClient.get();
         if (c.dimension() == null) { refreshHud(); return; }

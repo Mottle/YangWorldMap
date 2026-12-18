@@ -522,7 +522,7 @@ public final class MapClient implements ClientBridge {
         if (!"minecraft:overworld".equals(dim)) return null;
         var server = minecraft.getSingleplayerServer();
         if (server == null) return null;
-        return server.getWorldData().worldGenOptions().seed();
+        return server.getWorldGenSettings().options().seed();
     }
     public static boolean isSlimeChunk(long seed, int chunkX, int chunkZ) {
         Random rnd = new Random(seed
@@ -552,7 +552,7 @@ public final class MapClient implements ClientBridge {
     private void checkDeath() {
         var player = minecraft.player;
         if (player == null) return;
-        DeathTracker.Transition transition = deathTracker.update(player.getHealth() > 0, minecraft.screen instanceof DeathScreen, enabled(SettingKeys.DEATH_AUTO_CREATE));
+        DeathTracker.Transition transition = deathTracker.update(player.getHealth() > 0, minecraft.gui.screen() instanceof DeathScreen, enabled(SettingKeys.DEATH_AUTO_CREATE));
         if (transition.createdEventId() != null) {
             String name = Component.translatable("yangworldmap.client.death_name", LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), moe.liar.yangworldmap.client.ui.UiLabels.dimension(dimension)).getString();
             pendingDeath = new WaypointManager(points).recordDeath(transition.createdEventId(), name, dimension, player.getX(), player.getY(), player.getZ(), System.currentTimeMillis(), settings.get(SettingKeys.DEATH_KEEP_COUNT, instance.id, dimension));
@@ -576,7 +576,7 @@ public final class MapClient implements ClientBridge {
     public void share(Waypoint point) {
         if (!enabled(SettingKeys.WAYPOINT_SHARING)) return;
         String text = "[YWM] " + point.name.replaceAll("[\\r\\n]", " ") + " x:" + (int)Math.floor(point.x) + (point.y == null ? "" : " y:" + (int)Math.floor(point.y)) + " z:" + (int)Math.floor(point.z) + " dim:" + point.dimension;
-        minecraft.setScreen(new ChatScreen(text, false));
+        minecraft.gui.setScreen(new ChatScreen(text, false));
     }
     public void notify(String title, String message, String kind) {
         ClientUi.toast(switch (kind.toLowerCase(Locale.ROOT)) { case "error" -> ToastKind.ERROR; case "warning" -> ToastKind.WARNING; case "success" -> ToastKind.SUCCESS; default -> ToastKind.INFO; }, Component.translatable(title), Component.literal(Objects.toString(message,"")));

@@ -1,5 +1,6 @@
 package moe.liar.yangworldmap.client.render;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.cursor.CursorType;
 import com.mojang.blaze3d.platform.cursor.CursorTypes;
 import dev.fallacy.lib.ui.layout.LayoutKind;
@@ -114,7 +115,7 @@ final class MinimapWidgets {
                     ? MapWidgets.text(m, shapeKey, d)
                     : view.hudPreviewSetting.apply(shapeKey));
             UiRenderContext r = c.render();
-            double chatOpacity = Minecraft.getInstance().screen instanceof ChatScreen
+            double chatOpacity = Minecraft.getInstance().gui.screen() instanceof ChatScreen
                     && "fade".equals(MapWidgets.text(m, "minimap.chatVisibility", d)) ? 0.35 : 1.0;
             double rawOpacity = opacity != null ? opacity : m.settings().decimal("minimap.opacity", MapWidgets.instance(m), d);
             int tint = ((int) Math.round(rawOpacity * chatOpacity * 255) << 24) | 0xffffff;
@@ -366,7 +367,7 @@ final class MinimapWidgets {
             if (!c.isBound("opacity")) {
                 MapClient mcClient = MapClient.get();
                 if (mcClient != null && mcClient.active() && mcClient.dimension() != null
-                        && Minecraft.getInstance().screen instanceof ChatScreen
+                        && Minecraft.getInstance().gui.screen() instanceof ChatScreen
                         && "fade".equals(MapWidgets.text(mcClient, "minimap.chatVisibility", mcClient.dimension()))) {
                     op = 0.35;
                 }
@@ -490,7 +491,7 @@ final class MinimapWidgets {
 
         @Override
         public boolean mousePressed(WidgetContext c, MouseButtonEvent e, boolean doubleClick) {
-            if (e.button() != 0) return false;
+            if (e.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
             PixelRect f = frame(c);
             if (!f.contains(e.x(), e.y())) return false;
             MapViewState s = MapWidgets.state(c);
@@ -515,7 +516,7 @@ final class MinimapWidgets {
 
         @Override
         public boolean mouseDragged(WidgetContext c, MouseButtonEvent e, double dx, double dy) {
-            if (e.button() != 0 || !(c.state("hud.grab") instanceof double[] grab)) return false;
+            if (e.button() != InputConstants.MOUSE_BUTTON_LEFT || !(c.state("hud.grab") instanceof double[] grab)) return false;
             MapViewState s = MapWidgets.state(c);
             double scale = scale(c);
             int side = MapWidgets.ir(s.hudPreviewSize);

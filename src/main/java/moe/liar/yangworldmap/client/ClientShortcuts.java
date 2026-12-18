@@ -15,7 +15,7 @@ final class ClientShortcuts {
     private ClientShortcuts() {}
 
     static void handleKeys(MapClient client) {
-        if (Minecraft.getInstance().screen != null) return;
+        if (Minecraft.getInstance().gui.screen() != null) return;
         if (MapKeys.MAP.consumeClick()) {
             while (MapKeys.MAP.consumeClick()) {}
             MapUi.openMap();

@@ -12,7 +12,6 @@ import moe.liar.yangworldmap.core.Waypoint;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.input.KeyEvent;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.Objects;
 
@@ -140,12 +139,4 @@ public final class MapWidgets {
     static int floor(double n) { return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, Math.floor(n))); }
     static int color(int c) { return (c & 0xff000000) == 0 ? c | 0xff000000 : c; }
     static int withAlpha(int c, int alpha) { return (Math.max(0, Math.min(255, alpha)) << 24) | (c & 0xffffff); }
-
-    static boolean shiftDown() {
-        var mc = Minecraft.getInstance();
-        if (mc == null || mc.getWindow() == null) return false;
-        long win = mc.getWindow().handle();
-        return GLFW.glfwGetKey(win, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
-                || GLFW.glfwGetKey(win, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
-    }
 }
