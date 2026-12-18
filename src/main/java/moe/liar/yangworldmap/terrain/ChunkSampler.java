@@ -25,6 +25,7 @@ final class ChunkSampler {
     private int[] discoveryOrder = new int[0];
     private int discoveryOrderRadius = -1;
     private boolean discoveryPending;
+    private final long[] discoveredBatch = new long[128];
     private SnapshotBuilder snapshotBuilder;
 
     ChunkSampler(TerrainEngine engine) {
@@ -91,13 +92,19 @@ final class ChunkSampler {
         int diameter = 2 * discoveryRadius + 1;
         int total = diameter * diameter;
         int[] order = discoveryOrder(discoveryRadius);
+        int found = 0;
         for (int n = 0; n < 128 && discoveryIndex < total; n++, discoveryIndex++) {
             int cell = order[discoveryIndex];
             int cx = discoveryCenterX - discoveryRadius + cell % diameter;
             int cz = discoveryCenterZ - discoveryRadius + cell / diameter;
             if (level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false) != null) {
-                synchronized (engine.lock) {
-                    long pos = TerrainEngine.pack(cx, cz);
+                discoveredBatch[found++] = TerrainEngine.pack(cx, cz);
+            }
+        }
+        if (found > 0) {
+            synchronized (engine.lock) {
+                for (int i = 0; i < found; i++) {
+                    long pos = discoveredBatch[i];
                     if (engine.loadedChunks.size() < TerrainEngine.MAX_CHUNKS
                             && engine.loadedChunks.add(pos)
                             && engine.canRecord()) {

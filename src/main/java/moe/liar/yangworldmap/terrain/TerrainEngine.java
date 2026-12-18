@@ -39,6 +39,8 @@ public final class TerrainEngine implements AutoCloseable {
     final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "yangworldmap-terrain"); t.setDaemon(true); return t; });
     final ExecutorService ioWorker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "yangworldmap-io"); t.setDaemon(true); return t; });
     final Object lock = new Object();
+    /** Serializes disk commits independently of {@link #lock}. Always acquire before {@link #lock} if both are needed. */
+    final Object diskIoLock = new Object();
     final LinkedHashMap<Key, RegionData> regions = new LinkedHashMap<>(32, .75f, true);
     private final Map<Key, Long> regionRevisions = new LinkedHashMap<>(256, .75f, true) { @Override protected boolean removeEldestEntry(Map.Entry<Key, Long> entry) { return size() > 8192; } };
     private enum Availability { DATA, EMPTY, FAILED, BUDGET, LOADING, READONLY }
@@ -193,7 +195,10 @@ public final class TerrainEngine implements AutoCloseable {
             this::scheduleSave,
             msg -> message = msg,
             TerrainEngine::translate);
-    private long lastSave = System.currentTimeMillis(), revision;
+    private long lastSave = System.currentTimeMillis();
+    private volatile long revision;
+    private String lastTickBoundsDim;
+    private DimensionMetadata lastTickBounds;
     private long lastMemoryCheck = System.nanoTime() - 5_000_000_000L;
 
     static String translate(String key, Object... args) { return Component.translatable("yangworldmap.terrain." + key, args).getString(); }
@@ -218,6 +223,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (instance.equals(this.instance) && dimension.equals(this.dimension)) return new SaveResult(true, 0, "");
         cancelBackfill(); cancelExport(); SaveResult saved = flushResult();
         clearFlatPixelCache(); clearPendingTileWrites();
+        lastTickBoundsDim = null; lastTickBounds = null;
         synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); memoryPaused = !saved.success(); saveFailed = !saved.success(); metadataDimension = ""; availability.clear(); regionRevisions.clear(); summaries.clear(); summaryBounds.clear(); summaryBoundsDirty = false; summaryLoading.clear(); summaryMissing.clear(); dimensionBounds.clear(); dimensionLoading.clear(); dimensionMissing.clear(); recordedBounds.clear(); boundsLoading.clear(); boundsKnown.clear(); unloadedChunks.clear(); this.instance = instance; this.dimension = dimension; regions.entrySet().removeIf(e -> !e.getValue().dirty || e.getValue().sessionOnly); loading.clear(); failed.clear(); readOnly.clear(); dirtyChunks.clear(); loadedChunks.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; revision++; publishTerrain(); }
         releaseTextures(); readyTiles.clear();
         sampler.clearSnapshotBuilder(); synchronized (lock) { deferredChunks.clear(); chunkFailures.clear(); samplingChunks.clear(); tileRetryAt.clear(); } sampler.resetDiscovery(!instance.isEmpty());
@@ -306,6 +312,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (height == layerHeight) return new SaveResult(true, 0, "");
         cancelBackfill(); cancelExport(); SaveResult saved = flushResult(); if (!saved.success()) return saved;
         clearFlatPixelCache(); clearPendingTileWrites();
+        lastTickBoundsDim = null; lastTickBounds = null;
         synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); layerHeight = height; regions.clear(); availability.clear(); summaries.clear(); summaryBounds.clear(); summaryBoundsDirty = false; summaryLoading.clear(); summaryMissing.clear(); regionRevisions.clear(); loading.clear(); failed.clear(); readOnly.clear(); pendingTiles.clear(); emptyTiles.clear(); tileStamps.clear(); colorStamp = ++contentStamp; enqueueLoaded(); revision++; publishTerrain(); }
         releaseTextures(); readyTiles.clear(); cancelSnapshot();
         return saved;
@@ -327,16 +334,18 @@ public final class TerrainEngine implements AutoCloseable {
         if (enabled == diskWrites) return;
         if (!enabled) { flushResult(); clearPendingTileWrites(); }
         clearFlatPixelCache();
-        synchronized (lock) {
-            cancelSnapshot(); nextGeneration(); pendingTiles.clear(); tileRetryAt.clear(); loading.clear(); summaryLoading.clear(); boundsLoading.clear(); dimensionLoading.clear(); readyTiles.clear(); enqueueLoaded();
-            diskWrites = enabled;
-            if (enabled) {
-                regions.entrySet().removeIf(e -> e.getValue().sessionOnly);
-                publishTerrain();
-                availability.clear(); summaries.clear(); summaryBounds.clear(); summaryBoundsDirty = false; summaryMissing.clear(); regionRevisions.clear();
-                emptyTiles.clear(); colorStamp = ++contentStamp;
-                if (!saveFailed) memoryPaused = false; enqueueLoaded(); revision++;
-                message = translate("session_discarded");
+        synchronized (diskIoLock) {
+            synchronized (lock) {
+                cancelSnapshot(); nextGeneration(); pendingTiles.clear(); tileRetryAt.clear(); loading.clear(); summaryLoading.clear(); boundsLoading.clear(); dimensionLoading.clear(); readyTiles.clear(); enqueueLoaded();
+                diskWrites = enabled;
+                if (enabled) {
+                    regions.entrySet().removeIf(e -> e.getValue().sessionOnly);
+                    publishTerrain();
+                    availability.clear(); summaries.clear(); summaryBounds.clear(); summaryBoundsDirty = false; summaryMissing.clear(); regionRevisions.clear();
+                    emptyTiles.clear(); colorStamp = ++contentStamp;
+                    if (!saveFailed) memoryPaused = false; enqueueLoaded(); revision++;
+                    message = translate("session_discarded");
+                }
             }
         }
     }
@@ -376,13 +385,28 @@ public final class TerrainEngine implements AutoCloseable {
 
     public void tick(ClientLevel level, LocalPlayer player) {
         if (closed || level == null || player == null || instance.isEmpty()) return;
-        synchronized (lock) { dimensionBounds.put(dimension, new DimensionMetadata(level.getMinY(), level.getMinY() + level.getHeight() - 1, level.dimensionType().coordinateScale(), level.dimensionType().hasCeiling()?"cave":"surface")); }
+        int minY = level.getMinY(), maxY = minY + level.getHeight() - 1;
+        double scale = level.dimensionType().coordinateScale();
+        String defaultMode = level.dimensionType().hasCeiling() ? "cave" : "surface";
+        if (!dimension.equals(lastTickBoundsDim) || lastTickBounds == null
+                || lastTickBounds.minY() != minY || lastTickBounds.maxY() != maxY
+                || Double.compare(lastTickBounds.coordinateScale(), scale) != 0
+                || !defaultMode.equals(lastTickBounds.defaultMode())) {
+            DimensionMetadata meta = new DimensionMetadata(minY, maxY, scale, defaultMode);
+            lastTickBoundsDim = dimension;
+            lastTickBounds = meta;
+            synchronized (lock) { dimensionBounds.put(dimension, meta); }
+        }
         if (!metadataDimension.equals(dimension) && diskWrites) {
+            String inst = instance, dim = dimension;
+            DimensionMetadata meta = lastTickBounds;
+            metadataDimension = dim;
             try {
-                setDimensionMetadata(dimension, new DimensionMetadata(level.getMinY(), level.getMinY() + level.getHeight() - 1,
-                        level.dimensionType().coordinateScale(), level.dimensionType().hasCeiling() ? "cave" : "surface"));
-                metadataDimension = dimension;
-            } catch (IOException | RuntimeException ex) { metadataDimension = dimension; message = translate("dimension_save_failed", ex.getMessage()); }
+                ioWorker.execute(() -> {
+                    try { writeDimensionMetadataFile(inst, dim, meta); }
+                    catch (IOException | RuntimeException ex) { message = translate("dimension_save_failed", ex.getMessage()); }
+                });
+            } catch (RejectedExecutionException ex) { message = translate("dimension_save_failed", ex.getMessage()); }
         }
         focusX = player.getX(); focusZ = player.getZ();
         if (!blockColors.initialized()) refreshColors();
@@ -523,8 +547,10 @@ public final class TerrainEngine implements AutoCloseable {
     private void writeSummaryIfValid(Key k, Summary s, java.util.function.BooleanSupplier canCommit) throws IOException {
         boolean[] committed = new boolean[1];
         TerrainFiles.writeSummary(summaryPath(k), k.height, s, move -> {
-            synchronized (lock) {
-                if (canCommit.getAsBoolean()) { committed[0] = true; move.run(); }
+            synchronized (diskIoLock) {
+                boolean allowed;
+                synchronized (lock) { allowed = canCommit.getAsBoolean(); }
+                if (allowed) { move.run(); committed[0] = true; }
             }
         });
         if (committed[0] && s.count() > 0) updateRecordedBounds(k, s.min(), s.max());
@@ -583,19 +609,23 @@ public final class TerrainEngine implements AutoCloseable {
         return CompletableFuture.runAsync(() -> {
             try {
                 Path file = path(key);
-                synchronized (lock) {
-                    if (!active(key, gen) || !diskWrites) throw new CancellationException();
-                    if (readOnly.contains(key)) throw new IOException(translate("unsupported_rebuild"));
-                    RegionData current = regions.get(key);
-                    if (current != null && current.dirty) throw new IOException(translate("region_unsaved"));
+                synchronized (diskIoLock) {
+                    synchronized (lock) {
+                        if (!active(key, gen) || !diskWrites) throw new CancellationException();
+                        if (readOnly.contains(key)) throw new IOException(translate("unsupported_rebuild"));
+                        RegionData current = regions.get(key);
+                        if (current != null && current.dirty) throw new IOException(translate("region_unsaved"));
+                    }
                     if (Files.exists(file) && !TerrainFiles.hasCurrentHeader(file)) throw new IOException(translate("unsupported_rebuild"));
                     if (Files.exists(file)) atomicMove(file, file.resolveSibling(file.getFileName() + ".backup-" + UUID.randomUUID()), false);
-                    renderEpoch++;
                     Files.deleteIfExists(summaryPath(key));
-                    regions.remove(key); publishTerrain(); failed.remove(key); loadFaults.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); pendingLoadRetries.remove(key); availability.remove(key); summaries.remove(key); summaryBoundsDirty = true; summaryMissing.remove(key); regionRevisions.merge(key, 1L, Long::sum); revision++; touchTiles(key);
-                    if (key.dimension.equals(dimension)) {
-                        Set<Long> candidates = new HashSet<>(loadedChunks); candidates.addAll(unloadedChunks.keySet());
-                        for (long p : candidates) if (Math.floorDiv((int)(p >> 32), 32) == key.rx && Math.floorDiv((int)p, 32) == key.rz) { chunkFaults.remove(p); enqueueChunk(p); }
+                    synchronized (lock) {
+                        renderEpoch++;
+                        regions.remove(key); publishTerrain(); failed.remove(key); loadFaults.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); pendingLoadRetries.remove(key); availability.remove(key); summaries.remove(key); summaryBoundsDirty = true; summaryMissing.remove(key); regionRevisions.merge(key, 1L, Long::sum); revision++; touchTiles(key);
+                        if (key.dimension.equals(dimension)) {
+                            Set<Long> candidates = new HashSet<>(loadedChunks); candidates.addAll(unloadedChunks.keySet());
+                            for (long p : candidates) if (Math.floorDiv((int)(p >> 32), 32) == key.rx && Math.floorDiv((int)p, 32) == key.rz) { chunkFaults.remove(p); enqueueChunk(p); }
+                        }
                     }
                 }
             } catch (IOException ex) { throw new CompletionException(ex); }
@@ -701,7 +731,16 @@ public final class TerrainEngine implements AutoCloseable {
         Objects.requireNonNull(dim); Objects.requireNonNull(metadata);
         synchronized (lock) { dimensionBounds.put(dim, metadata); dimensionMissing.remove(dim); }
         if (!diskWrites || instance.isEmpty()) return;
-        TerrainFiles.writeDimension(dimensionPath(instance, dim), metadata, move -> { synchronized (lock) { if (diskWrites) move.run(); } });
+        writeDimensionMetadataFile(instance, dim, metadata);
+    }
+    private void writeDimensionMetadataFile(String inst, String dim, DimensionMetadata metadata) throws IOException {
+        TerrainFiles.writeDimension(dimensionPath(inst, dim), metadata, move -> {
+            synchronized (diskIoLock) {
+                boolean allowed;
+                synchronized (lock) { allowed = diskWrites && !closed; }
+                if (allowed) move.run();
+            }
+        });
     }
     public DimensionMetadata dimensionMetadata(String dim) throws IOException {
         if (instance.isEmpty()) return null;
@@ -709,6 +748,9 @@ public final class TerrainEngine implements AutoCloseable {
         requestDimensionBounds(dim);return null;
     }
     public long dataRevision() { synchronized (lock) { return revision; } }
+    public long dataRevisionFast() { return revision; }
+    public boolean hasReadyTiles() { return !readyTiles.isEmpty(); }
+    public boolean lastQueryIncomplete() { return lastQueryHadWanted; }
 
     public record TileSource(String instance, String dimension, int layer, int height,
                              int minX, int minZ, int maxX, int maxZ, Path file, long epoch, boolean usesPalette) {}
@@ -1157,26 +1199,35 @@ public final class TerrainEngine implements AutoCloseable {
         List<Map.Entry<Key, RegionData>> entries;
         synchronized (lock) { entries = new ArrayList<>(regions.entrySet()); }
         for (Map.Entry<Key, RegionData> e : entries) {
-            RegionData r = e.getValue(); List<MapColumn> copy; long savedRevision; Summary summary;
+            RegionData r = e.getValue(); MapColumn[][] chunkSnapshot; long savedRevision; Summary summary;
             synchronized (lock) {
                 if (!r.dirty || r.sessionOnly || failed.contains(e.getKey()) || readOnly.contains(e.getKey())) continue;
-                copy = new ArrayList<>(r.columns.values());
+                chunkSnapshot = r.columns.copyChunkArrays();
                 savedRevision = r.revision;
                 summary = summarize(r, savedRevision);
+            }
+            List<MapColumn> copy = new ArrayList<>(summary.count());
+            for (MapColumn[] chunk : chunkSnapshot) {
+                if (chunk == null) continue;
+                for (MapColumn col : chunk) if (col != null) copy.add(col);
             }
             Path file = path(e.getKey());
             try {
                 long[] savedEpoch = new long[1];
                 TerrainFiles.replace(file, "region-", out -> TerrainFiles.writeRegion(out, copy), move -> {
-                    synchronized (lock) {
-                        if (!diskWrites) { r.sessionOnly = true; throw new IOException(translate("disk_writes_disabled")); }
+                    synchronized (diskIoLock) {
+                        synchronized (lock) {
+                            if (!diskWrites) { r.sessionOnly = true; throw new IOException(translate("disk_writes_disabled")); }
+                        }
                         move.run();
-                        boolean sameRevision = r.revision == savedRevision;
-                        if (sameRevision) r.dirty = false;
-                        summaries.put(e.getKey(), sameRevision ? summary : summarize(r, r.revision));
-                        summaryBoundsDirty = true;
-                        savedEpoch[0] = renderEpoch;
-                        setAvailability(e.getKey(), r.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
+                        synchronized (lock) {
+                            boolean sameRevision = r.revision == savedRevision;
+                            if (sameRevision) r.dirty = false;
+                            summaries.put(e.getKey(), sameRevision ? summary : summarize(r, r.revision));
+                            summaryBoundsDirty = true;
+                            savedEpoch[0] = renderEpoch;
+                            setAvailability(e.getKey(), r.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
+                        }
                     }
                 });
                 boolean writeSum;
@@ -1256,6 +1307,7 @@ public final class TerrainEngine implements AutoCloseable {
         wanted.sort(Comparator.comparing((TileRequest t) -> !t.missing).thenComparingDouble(t -> Math.hypot((t.key.x + .5) * size - cx, (t.key.z + .5) * size - cz)));
         for (TileRequest t : wanted) requestTile(t.key, request, t.revision);
         lastTileQuery = new TileQuery(lod, (x1 - x0 + 1) * (z1 - z0 + 1), result.size(), fallback.size());
+        lastQueryHadWanted = !wanted.isEmpty();
         fallback.addAll(result); return List.copyOf(fallback);
     }
 
@@ -1315,6 +1367,7 @@ public final class TerrainEngine implements AutoCloseable {
     /** Cumulative tile work since startup; diagnostics only. */
     public record TileStats(long requested, long built, long createdTextures, long updatedTextures, long released, int textures, int pins, long regionTouches, long colorInvalidations, TileQuery last) { }
     private volatile TileQuery lastTileQuery = new TileQuery(0, 0, 0, 0);
+    private volatile boolean lastQueryHadWanted;
     private final java.util.concurrent.atomic.AtomicLong tilesRequested = new java.util.concurrent.atomic.AtomicLong(), tilesBuilt = new java.util.concurrent.atomic.AtomicLong();
     private long texturesCreated, texturesUpdated, texturesReleased;
     public TileStats tileStats() {
@@ -1468,6 +1521,84 @@ public final class TerrainEngine implements AutoCloseable {
         queueRenderTileWrite(key, buildRevision, source, any ? pixels : EMPTY_PIXELS, canonicalLighting && current && (!any || !draftColors));
         return true;
     }
+    private static final class ChunkBatchSnapshot {
+        final int baseX, baseZ, width, height;
+        final MapColumn[][] body;
+        final MapColumn[][] northStrip;
+        final MapColumn[][] westStrip;
+        final BlockColors.Neighbors neighbors;
+
+        private ChunkBatchSnapshot(int baseX, int baseZ, int width, int height,
+                                   MapColumn[][] body, MapColumn[][] northStrip, MapColumn[][] westStrip) {
+            this.baseX = baseX;
+            this.baseZ = baseZ;
+            this.width = width;
+            this.height = height;
+            this.body = body;
+            this.northStrip = northStrip;
+            this.westStrip = westStrip;
+            this.neighbors = this::at;
+        }
+
+        static ChunkBatchSnapshot capture(Key k, RegionData region, RegionData north, RegionData west,
+                                          int cx0, int cx1, int cz0, int cz1, boolean needsNeighbours) {
+            int w = cx1 - cx0 + 1, h = cz1 - cz0 + 1;
+            MapColumn[][] body = new MapColumn[w * h][];
+            boolean anyBody = false;
+            for (int dz = 0; dz < h; dz++) {
+                int row = (cz0 + dz) * 32;
+                for (int dx = 0; dx < w; dx++) {
+                    MapColumn[] chunk = region.columns.copyChunk(row + cx0 + dx);
+                    if (chunk != null) { body[dz * w + dx] = chunk; anyBody = true; }
+                }
+            }
+            if (!anyBody) return null;
+            MapColumn[][] northStrip = null;
+            MapColumn[][] westStrip = null;
+            if (needsNeighbours) {
+                northStrip = new MapColumn[w][];
+                for (int dx = 0; dx < w; dx++) {
+                    int cx = cx0 + dx;
+                    northStrip[dx] = cz0 > 0 ? region.columns.copyChunk((cz0 - 1) * 32 + cx)
+                            : north != null ? north.columns.copyChunk(31 * 32 + cx) : null;
+                }
+                westStrip = new MapColumn[h][];
+                for (int dz = 0; dz < h; dz++) {
+                    int cz = cz0 + dz;
+                    westStrip[dz] = cx0 > 0 ? region.columns.copyChunk(cz * 32 + cx0 - 1)
+                            : west != null ? west.columns.copyChunk(cz * 32 + 31) : null;
+                }
+            }
+            return new ChunkBatchSnapshot(k.rx * REGION + cx0 * 16, k.rz * REGION + cz0 * 16, w, h, body, northStrip, westStrip);
+        }
+
+        MapColumn at(int x, int z) {
+            int lx = x - baseX, lz = z - baseZ;
+            if (lx >= 0 && lz >= 0) {
+                int cx = lx >> 4, cz = lz >> 4;
+                if (cx < width && cz < height) {
+                    MapColumn[] chunk = body[cz * width + cx];
+                    return chunk == null ? null : chunk[(lz & 15) * 16 + (lx & 15)];
+                }
+                return null;
+            }
+            if (lz == -1 && lx >= 0 && northStrip != null) {
+                int cx = lx >> 4;
+                if (cx < width) {
+                    MapColumn[] chunk = northStrip[cx];
+                    return chunk == null ? null : chunk[15 * 16 + (lx & 15)];
+                }
+            } else if (lx == -1 && lz >= 0 && westStrip != null) {
+                int cz = lz >> 4;
+                if (cz < height) {
+                    MapColumn[] chunk = westStrip[cz];
+                    return chunk == null ? null : chunk[(lz & 15) * 16 + 15];
+                }
+            }
+            return null;
+        }
+    }
+
     private void requestTile(TileKey key, long rev) {
         TileKey slotKey = key.request == null ? key : new TileKey(key.dimension, key.layer, key.lod, key.x, key.z, key.request.cacheKey());
         requestTile(slotKey, key.request, rev);
@@ -1563,18 +1694,22 @@ public final class TerrainEngine implements AutoCloseable {
                                     int baseX = sx * 64, baseZ = sz * 64;
                                     for (int z = baseZ; z < baseZ + 64; z++) Arrays.fill(pixels, z * TILE + baseX, z * TILE + baseX + 64, 0);
                                     final int[] patchPixels = pixels;
+                                    ChunkBatchSnapshot batch;
                                     synchronized (lock) {
                                         RegionData north = needsNeighbours ? regions.get(northKey) : null;
                                         RegionData west = needsNeighbours ? regions.get(westKey) : null;
-                                        BlockColors.Neighbors neighbors = (x, z) -> nearby(k, region, north, west, x, z);
-                                        for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) {
-                                            int ci = (sz * 4 + dz) * 32 + (sx * 4 + dx);
-                                            region.columns.forEachChunk(ci, ci + 1, c -> {
-                                                int px = c.x() - startX, pz = c.z() - startZ;
-                                                if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) return;
-                                                int rgb = blockColors.color(c, k.layer, k.height, renderRequest, neighbors);
-                                                patchPixels[pz * TILE + px] = 0xff000000 | rgb;
-                                            });
+                                        batch = ChunkBatchSnapshot.capture(k, region, north, west,
+                                                sx * 4, sx * 4 + 3, sz * 4, sz * 4 + 3, needsNeighbours);
+                                    }
+                                    if (batch == null) continue;
+                                    for (MapColumn[] chunk : batch.body) {
+                                        if (chunk == null) continue;
+                                        for (MapColumn c : chunk) {
+                                            if (c == null) continue;
+                                            int px = c.x() - startX, pz = c.z() - startZ;
+                                            if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) continue;
+                                            int rgb = blockColors.color(c, k.layer, k.height, renderRequest, batch.neighbors);
+                                            patchPixels[pz * TILE + px] = 0xff000000 | rgb;
                                         }
                                     }
                                 }
@@ -1586,28 +1721,39 @@ public final class TerrainEngine implements AutoCloseable {
                     }
                     for (int chunkStart = 0; chunkStart < 1024; chunkStart += 16) {
                         if (gen != generation.get() || source.epoch() != terrainEpoch()) return;
+                        int cz = chunkStart / 32, cx0 = chunkStart % 32, cx1 = cx0 + 15;
+                        ChunkBatchSnapshot batch;
                         synchronized (lock) {
                             RegionData north = needsNeighbours ? regions.get(northKey) : null;
                             RegionData west = needsNeighbours ? regions.get(westKey) : null;
-                            BlockColors.Neighbors neighbors = (x, z) -> nearby(k, region, north, west, x, z);
-                            if (key.lod == 0) {
-                                final int[] fullPixels = pixels;
-                                region.columns.forEachChunk(chunkStart, chunkStart + 16, c -> {
+                            batch = ChunkBatchSnapshot.capture(k, region, north, west, cx0, cx1, cz, cz, needsNeighbours);
+                            if (chunkStart + 16 >= 1024) evictRegions();
+                        }
+                        if (batch == null) continue;
+                        if (key.lod == 0) {
+                            final int[] fullPixels = pixels;
+                            for (MapColumn[] chunk : batch.body) {
+                                if (chunk == null) continue;
+                                for (MapColumn c : chunk) {
+                                    if (c == null) continue;
                                     int px = c.x() - startX, pz = c.z() - startZ;
-                                    if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) return;
-                                    int rgb = blockColors.color(c, k.layer, k.height, renderRequest, neighbors);
+                                    if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) continue;
+                                    int rgb = blockColors.color(c, k.layer, k.height, renderRequest, batch.neighbors);
                                     fullPixels[pz * TILE + px] = 0xff000000 | rgb;
                                     anyHolder[0] = true;
-                                });
-                            } else {
-                                region.columns.forEachChunk(chunkStart, chunkStart + 16, c -> {
-                                    int px = (c.x() - startX) / step, pz = (c.z() - startZ) / step;
-                                    if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) return;
-                                    int i = pz * TILE + px, rgb = blockColors.color(c, k.layer, k.height, renderRequest, neighbors);
-                                    counts[i]++; red[i] += rgb >> 16 & 255; green[i] += rgb >> 8 & 255; blue[i] += rgb & 255;
-                                });
+                                }
                             }
-                            if (chunkStart + 16 >= 1024) evictRegions();
+                        } else {
+                            for (MapColumn[] chunk : batch.body) {
+                                if (chunk == null) continue;
+                                for (MapColumn c : chunk) {
+                                    if (c == null) continue;
+                                    int px = (c.x() - startX) / step, pz = (c.z() - startZ) / step;
+                                    if (px < 0 || pz < 0 || px >= TILE || pz >= TILE) continue;
+                                    int i = pz * TILE + px, rgb = blockColors.color(c, k.layer, k.height, renderRequest, batch.neighbors);
+                                    counts[i]++; red[i] += rgb >> 16 & 255; green[i] += rgb >> 8 & 255; blue[i] += rgb & 255;
+                                }
+                            }
                         }
                     }
                 }

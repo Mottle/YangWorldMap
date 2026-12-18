@@ -109,6 +109,20 @@ final class RegionColumns {
         }
         return new TerrainFiles.Summary(minHeight, maxHeight, lastRecordedAt, revision, size);
     }
+    /** Returns a shallow snapshot of one 16x16 chunk array (immutable columns), or null if empty. */
+    MapColumn[] copyChunk(int ci) {
+        MapColumn[] a = chunks[ci];
+        return a == null ? null : a.clone();
+    }
+    /** Returns a shallow snapshot of all populated 16x16 chunk arrays (immutable columns). */
+    MapColumn[][] copyChunkArrays() {
+        MapColumn[][] copy = new MapColumn[chunks.length][];
+        for (int ci = 0; ci < chunks.length; ci++) {
+            MapColumn[] a = chunks[ci];
+            if (a != null) copy[ci] = a.clone();
+        }
+        return copy;
+    }
     /** Visits non-null columns in chunks {@code [chunkStart, chunkEnd)}. */
     void forEachChunk(int chunkStart, int chunkEnd, Consumer<MapColumn> sink) {
         int end = Math.min(chunks.length, chunkEnd);

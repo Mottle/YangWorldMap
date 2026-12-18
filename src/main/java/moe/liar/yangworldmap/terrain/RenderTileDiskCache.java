@@ -90,8 +90,12 @@ final class RenderTileDiskCache {
         }
         try {
             RenderTileFiles.write(engine.renderCacheRoot(), source.file(), stamp.revision(), stamp.palette(), pixels, move -> {
-                synchronized (engine.lock) {
-                    if (engine.diskWrites && !engine.closed && source.epoch() == engine.renderEpoch) move.run();
+                synchronized (engine.diskIoLock) {
+                    boolean allowed;
+                    synchronized (engine.lock) {
+                        allowed = engine.diskWrites && !engine.closed && source.epoch() == engine.renderEpoch;
+                    }
+                    if (allowed) move.run();
                 }
             });
         } catch (IOException ex) {
