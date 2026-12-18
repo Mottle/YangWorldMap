@@ -362,7 +362,7 @@ public final class TerrainEngine implements AutoCloseable {
     }
     public void onChunkUnloaded(int chunkX, int chunkZ) { synchronized (lock) { long p = pack(chunkX, chunkZ); loadedChunks.remove(p); dirtyChunks.remove(p); unloadedChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); chunkFaults.remove(p); } }
     public void onChunkUnloaded(LevelChunk chunk) {
-        long p = pack(chunk.getPos().x, chunk.getPos().z);
+        long p = pack(chunk.getPos().x(), chunk.getPos().z());
         synchronized (lock) {
             loadedChunks.remove(p);
             if (canRecord() && (dirtyChunks.contains(p) || deferredChunks.containsKey(p) || samplingChunks.contains(p))) {

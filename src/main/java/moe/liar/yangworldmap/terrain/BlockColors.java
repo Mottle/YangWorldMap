@@ -1,15 +1,15 @@
 package moe.liar.yangworldmap.terrain;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.block.model.BlockModelPart;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.EmptyBlockAndTintGetter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -48,8 +48,10 @@ final class BlockColors {
         complete = false;
         var mc = Minecraft.getInstance();
         if (mc != null && mc.getBlockColors() != null) {
-            spruceLeafTint = mc.getBlockColors().getColor(Blocks.SPRUCE_LEAVES.defaultBlockState(), null, null, 0) & 0xffffff;
-            birchLeafTint = mc.getBlockColors().getColor(Blocks.BIRCH_LEAVES.defaultBlockState(), null, null, 0) & 0xffffff;
+            var spruceTint = mc.getBlockColors().getTintSource(Blocks.SPRUCE_LEAVES.defaultBlockState(), 0);
+            var birchTint = mc.getBlockColors().getTintSource(Blocks.BIRCH_LEAVES.defaultBlockState(), 0);
+            if (spruceTint != null) spruceLeafTint = spruceTint.color(Blocks.SPRUCE_LEAVES.defaultBlockState()) & 0xffffff;
+            if (birchTint != null) birchLeafTint = birchTint.color(Blocks.BIRCH_LEAVES.defaultBlockState()) & 0xffffff;
         }
         beginFingerprint(sources);
         textures.clear(); queue.clear();
@@ -96,18 +98,20 @@ final class BlockColors {
 
     private static TextureColor sample(BlockState state) {
         try {
-            var model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
-            List<BlockModelPart> parts = model.collectParts(EmptyBlockAndTintGetter.INSTANCE, BlockPos.ZERO, state, RandomSource.create(0));
+            var model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+            List<BlockStateModelPart> parts = new ArrayList<>();
+            model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, RandomSource.create(0), parts);
             long[] red = new long[2], green = new long[2], blue = new long[2], alpha = new long[2];
-            for (BlockModelPart part : parts) {
+            for (BlockStateModelPart part : parts) {
                 List<BakedQuad> quads = new ArrayList<>(part.getQuads(Direction.UP));
                 for (BakedQuad quad : part.getQuads(null)) if (quad.direction() == Direction.UP) quads.add(quad);
                 for (BakedQuad quad : quads) {
-                    TextureAtlasSprite sprite = quad.sprite();
+                    BakedQuad.MaterialInfo material = quad.materialInfo();
+                    TextureAtlasSprite sprite = material.sprite();
                     if (sprite.contents().name().equals(MissingTextureAtlasSprite.getLocation())) continue;
-                    int width = sprite.contents().width(), height = sprite.contents().height(), t = quad.isTinted() ? 1 : 0;
+                    int width = sprite.contents().width(), height = sprite.contents().height(), t = material.isTinted() ? 1 : 0;
                     for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-                        int pixel = sprite.getPixelRGBA(0, x, y), a = pixel >>> 24;
+                        int pixel = sprite.getPixelARGB(0, x, y), a = pixel >>> 24;
                         alpha[t] += a; red[t] += (long) (pixel >> 16 & 255) * a; green[t] += (long) (pixel >> 8 & 255) * a; blue[t] += (long) (pixel & 255) * a;
                     }
                 }

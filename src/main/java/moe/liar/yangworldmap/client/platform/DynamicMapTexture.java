@@ -2,7 +2,8 @@ package moe.liar.yangworldmap.client.platform;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import java.nio.ByteBuffer;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -27,6 +28,7 @@ public final class DynamicMapTexture implements AutoCloseable {
 
     private final Identifier id;
     private final DynamicTexture texture;
+    private ByteBuffer uploadScratch;
 
     private DynamicMapTexture(Identifier id, DynamicTexture texture) {
         this.id = id;
@@ -92,10 +94,26 @@ public final class DynamicMapTexture implements AutoCloseable {
 
     public void uploadSubRect(int x, int y, int width, int height) {
         NativeImage pixels = texture.getPixels();
-        if (pixels != null && width > 0 && height > 0) {
-            RenderSystem.getDevice().createCommandEncoder()
-                    .writeToTexture(texture.getTexture(), pixels, 0, 0, x, y, width, height, x, y);
+        if (pixels == null || width <= 0 || height <= 0) return;
+        int bpp = pixels.format().components();
+        int srcStride = pixels.getWidth() * bpp;
+        int dstStride = width * bpp;
+        ByteBuffer src = pixels.getPixelBytes();
+        ByteBuffer upload;
+        if (x == 0 && width == pixels.getWidth()) {
+            upload = src.slice(y * srcStride, height * dstStride);
+        } else {
+            int bytes = height * dstStride;
+            if (uploadScratch == null || uploadScratch.capacity() < bytes) {
+                uploadScratch = ByteBuffer.allocateDirect(bytes);
+            }
+            for (int row = 0; row < height; row++) {
+                uploadScratch.put(row * dstStride, src, (y + row) * srcStride + x * bpp, dstStride);
+            }
+            upload = uploadScratch.slice(0, bytes);
         }
+        RenderSystem.getDevice().createCommandEncoder()
+                .writeToTexture(texture.getTexture(), upload, 0, 0, x, y, width, height);
     }
 
     /** Updates changed pixels in place and uploads the dirty bounding box; returns null when unchanged. */
@@ -121,6 +139,7 @@ public final class DynamicMapTexture implements AutoCloseable {
 
     @Override
     public void close() {
+        uploadScratch = null;
         release(id);
     }
 }

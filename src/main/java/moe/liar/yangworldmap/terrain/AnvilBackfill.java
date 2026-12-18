@@ -1,6 +1,7 @@
 package moe.liar.yangworldmap.terrain;
 
 import com.mojang.logging.LogUtils;
+import net.minecraft.SharedConstants;
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -156,7 +157,8 @@ public final class AnvilBackfill {
                             CompoundTag upgraded;
                             try {
                                 upgraded = await(server.submit(() -> level.getChunkSource().chunkMap.upgradeChunkTag(
-                                        tag.get().copy(), -1, ChunkMap.getChunkDataFixContextTag(level.dimension(), Optional.empty()))));
+                                        tag.get().copy(), -1, ChunkMap.getChunkDataFixContextTag(level.dimension(), Optional.empty()),
+                                        SharedConstants.getCurrentVersion().dataVersion().version())));
                             } catch (InterruptedException ex) {
                                 Thread.currentThread().interrupt();
                                 throw new CancellationException();
@@ -184,7 +186,7 @@ public final class AnvilBackfill {
                                     lights[i] = section.blockLight();
                                 }
                             }
-                            ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(pos.x, pos.z, level.getMinY(), sections, lights,
+                            ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(pos.x(), pos.z(), level.getMinY(), sections, lights,
                                     -1, -1, height, level.getMinY(), System.currentTimeMillis(),
                                     level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight());
                             TerrainEngine.SampleResult sampled = sampler.sample(snapshot, inst, dim, gen, result);

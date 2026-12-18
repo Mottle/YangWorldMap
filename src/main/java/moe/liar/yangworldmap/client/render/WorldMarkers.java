@@ -11,24 +11,26 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.neoforged.bus.api.IEventBus;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
 
 /** World-space waypoint labels. Register once on the NeoForge game event bus. */
 public final class WorldMarkers {
     /** Labels submitted in the last world-render event; these do not guarantee visible pixels. */
+    private static final Identifier BEAM_TEXTURE = Identifier.withDefaultNamespace("textures/entity/beacon_beam.png");
     public static volatile int lastRenderedCount;
     public static volatile List<String> lastLabels = List.of();
     private WorldMarkers() {}
     public static void register(IEventBus bus) { bus.addListener(WorldMarkers::render); }
-    private static void render(RenderLevelStageEvent.AfterTranslucentBlocks event) {
+    private static void render(SubmitCustomGeometryEvent event) {
         lastRenderedCount=0;
         lastLabels=List.of();
         MapClient map=MapClient.get(); Minecraft mc=Minecraft.getInstance();
-        if(map==null || mc.player==null || mc.options.hideGui || map.instance()==null || map.dimension()==null) return;
+        if(map==null || mc.player==null || mc.gui.hud.isHidden() || map.instance()==null || map.dimension()==null) return;
         String dim=map.dimension(), instance=map.instance().id;
         if(!map.settings().bool("waypoint.enabled",instance,dim) || !map.settings().bool("waypoint.worldMarkers",instance,dim)) return;
         var camera=event.getLevelRenderState().cameraRenderState;
@@ -46,14 +48,14 @@ public final class WorldMarkers {
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         // Draw farthest markers first and the active target last so closer/target markers sit on top.
         points.sort(Comparator.<Waypoint>comparingInt(w->w==target?1:0).thenComparingDouble(w->-Math.hypot(w.x-camera.pos.x,w.z-camera.pos.z)));
-        var pose=event.getPoseStack(); var buffers=mc.renderBuffers().bufferSource();
-        // AfterTranslucentBlocks supplies an identity pose; RenderType.draw applies
-        // the world model-view already installed on RenderSystem's stack.
+        var pose=event.getPoseStack();
+        var collector=event.getSubmitNodeCollector();
         pose.pushPose();
         var labels=new ArrayList<String>();
         var forward=new org.joml.Vector3f(0,0,-1).rotate(camera.orientation);
         double clampDist=Math.min(128.0,Math.max(32.0,mc.options.getEffectiveRenderDistance()*12.0));
         double aimCos=Math.cos(Math.toRadians(map.settings().decimal("waypoint.nameAngleDegrees",instance,dim)));
+        boolean showAllNames = MapKeys.isHeld("names");
         for(Waypoint w:points) {
             Integer terrainHeight=w.y==null?map.terrain().cachedHeight(dim,-1,(int)Math.floor(w.x),(int)Math.floor(w.z)):null;
             double height=w.y!=null?w.y:terrainHeight!=null?terrainHeight:mc.player.getY();
@@ -69,25 +71,26 @@ public final class WorldMarkers {
             if(alpha==0) continue;
             if(w.beam && map.settings().bool("waypoint.beams",instance,dim)) {
                 pose.pushPose(); pose.translate(dx,dy,dz);
-                VertexConsumer beam=buffers.getBuffer(RenderTypes.beaconBeam(Identifier.withDefaultNamespace("textures/entity/beacon_beam.png"),true));
                 int beamColor=(Math.min(alpha,80)<<24)|(w.color&0xffffff);
-                beamQuad(pose.last(),beam,beamColor,-.25f,-.25f,.25f,-.25f);
-                beamQuad(pose.last(),beam,beamColor,.25f,-.25f,.25f,.25f);
-                beamQuad(pose.last(),beam,beamColor,.25f,.25f,-.25f,.25f);
-                beamQuad(pose.last(),beam,beamColor,-.25f,.25f,-.25f,-.25f);
+                collector.submitCustomGeometry(pose, RenderTypes.beaconBeam(BEAM_TEXTURE, true), (poseEntry, beam) -> {
+                    beamQuad(poseEntry,beam,beamColor,-.25f,-.25f,.25f,-.25f);
+                    beamQuad(poseEntry,beam,beamColor,.25f,-.25f,.25f,.25f);
+                    beamQuad(poseEntry,beam,beamColor,.25f,.25f,-.25f,.25f);
+                    beamQuad(poseEntry,beam,beamColor,-.25f,.25f,-.25f,-.25f);
+                });
                 pose.popPose();
             }
             String vertical=w.y==null?" ?":w.y>mc.player.getY()+4?" ↑":w.y<mc.player.getY()-4?" ↓":"";
             boolean aimed=distance>0 && (dx*forward.x+dy*forward.y+dz*forward.z)/distance>=aimCos;
             String symbol=(w.icon==null || w.icon.isBlank())?"◆":w.icon;
-            String label=symbol+vertical+(w==target || aimed || MapKeys.isHeld("names")?" "+w.name+"  "+Math.round(distance)+"m":"");
-            pose.pushPose(); pose.translate(rx,ry,rz); pose.mulPose(camera.orientation); pose.scale(scale,-scale,scale);
+            String label=symbol+vertical+(w==target || aimed || showAllNames?" "+w.name+"  "+Math.round(distance)+"m":"");
+            pose.pushPose(); pose.translate(rx,ry,rz); pose.rotate(camera.orientation); pose.scale(scale,-scale,scale);
             int bg=Math.min(alpha,150)<<24;
-            mc.font.drawInBatch(label,-mc.font.width(label)/2.0f,0,(alpha<<24)|(w.color&0xffffff),true,pose.last().pose(),buffers,Font.DisplayMode.SEE_THROUGH,bg,0xf000f0);
+            collector.submitText(pose,-mc.font.width(label)/2.0f,0,Component.literal(label).getVisualOrderText(),true,Font.DisplayMode.SEE_THROUGH,0xf000f0,(alpha<<24)|(w.color&0xffffff),bg,0);
             labels.add(label);
             pose.popPose();
         }
-        buffers.endBatch(); pose.popPose();
+        pose.popPose();
         lastLabels=List.copyOf(labels);
         lastRenderedCount=labels.size();
     }
