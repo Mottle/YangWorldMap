@@ -4,6 +4,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -39,12 +41,16 @@ public final class DynamicMapTexture implements AutoCloseable {
         return wrap(id, new NativeImage(width, height, zeroFill), filterable);
     }
 
+    private static int argbToAbgr(int argb) {
+        return (argb & 0xff00ff00) | ((argb & 0xff) << 16) | ((argb >>> 16) & 0xff);
+    }
+
     public static DynamicMapTexture createFromPixels(Identifier id, int width, int height, int[] argb, boolean filterable) {
         NativeImage image = new NativeImage(width, height, false);
         try {
-            for (int z = 0; z < height; z++) {
-                for (int x = 0; x < width; x++) image.setPixel(x, z, argb[z * width + x]);
-            }
+            IntBuffer dst = image.getPixelBytes().order(ByteOrder.nativeOrder()).asIntBuffer();
+            int total = width * height;
+            for (int i = 0; i < total; i++) dst.put(i, argbToAbgr(argb[i]));
         } catch (Throwable t) {
             image.close();
             throw t;
@@ -120,16 +126,19 @@ public final class DynamicMapTexture implements AutoCloseable {
     public int[] updatePixelsDiff(int[] argb, int width, int height) {
         NativeImage image = texture.getPixels();
         if (image == null) return null;
+        IntBuffer dst = image.getPixelBytes().order(ByteOrder.nativeOrder()).asIntBuffer();
         int minX = width, minZ = height, maxX = -1, maxZ = -1;
         for (int z = 0; z < height; z++) {
+            int row = z * width;
             for (int x = 0; x < width; x++) {
-                int value = argb[z * width + x];
-                if (image.getPixel(x, z) == value) continue;
-                image.setPixel(x, z, value);
-                minX = Math.min(minX, x);
-                minZ = Math.min(minZ, z);
-                maxX = Math.max(maxX, x);
-                maxZ = Math.max(maxZ, z);
+                int i = row + x;
+                int abgr = argbToAbgr(argb[i]);
+                if (dst.get(i) == abgr) continue;
+                dst.put(i, abgr);
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
             }
         }
         if (maxX < minX) return null;

@@ -32,6 +32,9 @@ final class MinimapCache implements AutoCloseable {
     private final BitSet dirty=new BitSet(SIZE*SIZE);
     private final BitSet clearPending=new BitSet(SIZE*SIZE);
     private final BitSet clearedPendingUpload=new BitSet(SIZE*SIZE);
+    private final BitSet sampledPendingUpload=new BitSet(SIZE*SIZE);
+    private long lastTerrainSyncNanos, lastTerrainRevision=Long.MIN_VALUE;
+    private boolean hasTerrainSync, hadMissingTiles;
     private List<MapTile> previousTiles=List.of();
     private long lastUploadBytes;
     private TerrainEngine leaseTerrain;
@@ -70,6 +73,9 @@ final class MinimapCache implements AutoCloseable {
             lastUploadBytes+=(long)SIZE*SIZE*4;
         } else if(!Objects.equals(request,view)) {
             request=view;
+            hasTerrainSync=false;
+            hadMissingTiles=true;
+            lastTerrainSyncNanos=0;
             if(window) markRect(firstX,firstZ,(long)firstX+span,(long)firstZ+span,true);
         }
         GpuBudget.pin(this); pinned=true;
@@ -78,11 +84,22 @@ final class MinimapCache implements AutoCloseable {
         lastCenterX=centerX; lastCenterZ=centerZ;
         int nextSpan=Math.min(SIZE,Math.max(32,(int)Math.ceil(coverage*1.5/step)+8));
         int nx=centerX-nextSpan/2,nz=centerZ-nextSpan/2;
+        long nowNanos=System.nanoTime();
+        if(!structuralReset && hasTerrainSync && leaseTerrain==terrain && window && nx==firstX && nz==firstZ && nextSpan==span
+                && clearPending.isEmpty() && dirty.isEmpty() && clearedPendingUpload.isEmpty() && sampledPendingUpload.isEmpty()
+                && !hadMissingTiles && !terrain.hasReadyTiles() && terrain.dataRevisionFast()==lastTerrainRevision
+                && nowNanos-lastTerrainSyncNanos<100_000_000L) {
+            return;
+        }
         planWindow(nx,nz,nextSpan);
         if(leaseTerrain!=null && leaseTerrain!=terrain) leaseTerrain.releaseRenderRegions(this);
         leaseTerrain=terrain;
         terrain.touchRenderRegions(this,dim,currentLayer,clamp((double)firstX*step),clamp((double)firstZ*step),clamp(((double)firstX+span)*step),clamp(((double)firstZ+span)*step));
         List<MapTile> tiles=terrain.tiles(dim,(double)firstX*step,(double)firstZ*step,((double)firstX+span)*step,((double)firstZ+span)*step,1.0/step,currentLayer,view);
+        hasTerrainSync=true;
+        lastTerrainSyncNanos=nowNanos;
+        lastTerrainRevision=terrain.dataRevisionFast();
+        hadMissingTiles=terrain.lastQueryIncomplete();
         planTiles(tiles);
         int remaining=clearExposed(output,PIXEL_BUDGET);
         if(!clearPending.isEmpty()) {
@@ -146,9 +163,9 @@ final class MinimapCache implements AutoCloseable {
                 }
                 if(maxDx>=minDx) {
                     int upX=px+minDx, upY=py+minDy, upW=maxDx-minDx+1, upH=maxDy-minDy+1;
-                    upload(upX,upY,upW,upH);
                     for(int dy=minDy;dy<=maxDy;dy++) {
                         int from=(py+dy)*SIZE+upX, to=from+upW;
+                        sampledPendingUpload.set(from,to);
                         dirty.clear(from,to);
                         clearedPendingUpload.clear(from,to);
                     }
@@ -157,7 +174,11 @@ final class MinimapCache implements AutoCloseable {
                     for(int dy=0;dy<CELL;dy++) dirty.clear((py+dy)*SIZE+px,(py+dy)*SIZE+px+CELL);
                 }
             }
-            if(!clearedPendingUpload.isEmpty()) flushCleared();
+            if(!clearedPendingUpload.isEmpty()) {
+                sampledPendingUpload.or(clearedPendingUpload);
+                clearedPendingUpload.clear();
+            }
+            if(!sampledPendingUpload.isEmpty()) flushRects(sampledPendingUpload);
         } finally { terrain.unpinTiles(tiles); }
     }
 
@@ -187,14 +208,15 @@ final class MinimapCache implements AutoCloseable {
             lastUploadBytes+=(long)width*height*4;
         }
     }
-    private void flushCleared() {
-        while(!clearedPendingUpload.isEmpty()) {
-            int bit=clearedPendingUpload.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
-            int width=Math.min(SIZE-x,clearedPendingUpload.nextClearBit(bit)-bit);
+    private void flushCleared() { flushRects(clearedPendingUpload); }
+    private void flushRects(BitSet bits) {
+        while(!bits.isEmpty()) {
+            int bit=bits.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
+            int width=Math.min(SIZE-x,bits.nextClearBit(bit)-bit);
             int height=1, maxHeight=SIZE-y;
-            while(height<maxHeight && clearedPendingUpload.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
+            while(height<maxHeight && bits.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
             upload(x,y,width,height);
-            for(int dy=0;dy<height;dy++) clearedPendingUpload.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
+            for(int dy=0;dy<height;dy++) bits.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
         }
     }
     // Clear newly exposed physical slots before publishing the new window. Clearing
@@ -280,7 +302,7 @@ final class MinimapCache implements AutoCloseable {
         if(nextSpan<1||nextSpan>SIZE)throw new IllegalArgumentException("ring window span");
         if(!window || span!=nextSpan || Math.abs((long)nx-firstX)>=span || Math.abs((long)nz-firstZ)>=span) {
             boolean wasWindow=window;
-            dirty.clear();clearPending.clear();clearedPendingUpload.clear();firstX=nx;firstZ=nz;span=nextSpan;window=true;
+            dirty.clear();clearPending.clear();clearedPendingUpload.clear();sampledPendingUpload.clear();firstX=nx;firstZ=nz;span=nextSpan;window=true;
             markRect(nx,nz,(long)nx+span,(long)nz+span,true);
             if(wasWindow) markBits(clearPending,nx,nz,(long)nx+span,(long)nz+span,true);
         } else if(nx!=firstX || nz!=firstZ) {
@@ -328,6 +350,6 @@ final class MinimapCache implements AutoCloseable {
     public void close() {
         if(leaseTerrain!=null) { leaseTerrain.releaseRenderRegions(this); leaseTerrain=null; }
         DynamicMapTexture.release(id);
-        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();clearedPendingUpload.clear();previousTiles=List.of();GpuBudget.release(this);
+        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();clearedPendingUpload.clear();sampledPendingUpload.clear();hasTerrainSync=false;lastTerrainSyncNanos=0;lastTerrainRevision=Long.MIN_VALUE;hadMissingTiles=false;previousTiles=List.of();GpuBudget.release(this);
     }
 }

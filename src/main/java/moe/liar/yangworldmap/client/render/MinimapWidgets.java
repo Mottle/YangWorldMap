@@ -19,6 +19,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -124,10 +125,7 @@ final class MinimapWidgets {
                 suspend(c, liveHud);
                 int bg = MapWidgets.withAlpha(0x14181e, Math.min(alpha, 180));
                 if (circle) {
-                    for (int y = b.y(); y < b.bottom(); y++) {
-                        int[] chord = ClipShape.ELLIPSE.chord(b, y);
-                        if (chord != null) r.fill(chord[0], y, Math.max(0, chord[1] - chord[0]), 1, bg);
-                    }
+                    fillCircle(r, b, bg);
                 } else {
                     r.fill(b, bg);
                 }
@@ -195,15 +193,10 @@ final class MinimapWidgets {
                 float u1 = (float) (baseU + half / unit);
                 float v1 = (float) (baseV + half / unit);
                 if (circle) {
-                    for (int y = b.y(); y < b.bottom(); y++) {
-                        int[] chord = ClipShape.ELLIPSE.chord(b, y);
-                        if (chord == null) continue;
-                        r.pushClip(new PixelRect(chord[0], y, Math.max(0, chord[1] - chord[0]), 1));
-                        if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
-                        r.textureTinted(cache.texture(), mapRect, u0, v0, u1, v1, tint);
-                        if (rotating) r.popTransform();
-                        r.popClip();
-                    }
+                    Identifier tex = cache.texture();
+                    boolean rot = rotating;
+                    forEachCircleBand(b, (bx, by, bw, bh) ->
+                            drawMinimapBand(r, tex, mapRect, u0, v0, u1, v1, bx, by, bw, bh, rot, angle, cxCenter, cyCenter, tint));
                 } else {
                     r.pushClip(b);
                     if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
@@ -214,10 +207,7 @@ final class MinimapWidgets {
             } else {
                 int bg = MapWidgets.withAlpha(0x161a20, Math.min(alpha, 180));
                 if (circle) {
-                    for (int y = b.y(); y < b.bottom(); y++) {
-                        int[] chord = ClipShape.ELLIPSE.chord(b, y);
-                        if (chord != null) r.fill(chord[0], y, Math.max(0, chord[1] - chord[0]), 1, bg);
-                    }
+                    fillCircle(r, b, bg);
                 } else {
                     r.fill(b, bg);
                 }
@@ -325,6 +315,38 @@ final class MinimapWidgets {
             }
         }
 
+        @FunctionalInterface
+        private interface CircleBand { void accept(int x, int y, int width, int height); }
+
+        private static void forEachCircleBand(PixelRect b, CircleBand consumer) {
+            int runY = -1, runL = 0, runR = 0;
+            for (int y = b.y(); y < b.bottom(); y++) {
+                int[] chord = ClipShape.ELLIPSE.chord(b, y);
+                if (chord == null || chord[1] <= chord[0]) {
+                    if (runY >= 0) { consumer.accept(runL, runY, runR - runL, y - runY); runY = -1; }
+                    continue;
+                }
+                if (runY >= 0 && chord[0] == runL && chord[1] == runR) continue;
+                if (runY >= 0) consumer.accept(runL, runY, runR - runL, y - runY);
+                runY = y; runL = chord[0]; runR = chord[1];
+            }
+            if (runY >= 0) consumer.accept(runL, runY, runR - runL, b.bottom() - runY);
+        }
+
+        private static void drawMinimapBand(UiRenderContext r, Identifier texture, PixelRect mapRect,
+                                            float u0, float v0, float u1, float v1,
+                                            int x, int y, int w, int h, boolean rotating, float angle, double cx, double cy, int tint) {
+            r.pushClip(new PixelRect(x, y, w, h));
+            if (rotating) r.pushRotation(angle, (float) cx, (float) cy);
+            r.textureTinted(texture, mapRect, u0, v0, u1, v1, tint);
+            if (rotating) r.popTransform();
+            r.popClip();
+        }
+
+        private static void fillCircle(UiRenderContext r, PixelRect b, int color) {
+            forEachCircleBand(b, (bx, by, bw, bh) -> r.fill(bx, by, bw, bh, color));
+        }
+
         /** Two-tone rim so the minimap reads against any terrain. */
         private static void frame(UiRenderContext r, PixelRect b, boolean circle, int alpha) {
             int dark = (Math.min(255, alpha + 40) << 24) | 0x0b0d10;
@@ -339,12 +361,15 @@ final class MinimapWidgets {
             double cxCenter = MapWidgets.cx(b);
             double cyCenter = MapWidgets.cy(b);
             int steps = (int) Math.max(64, Math.ceil(Math.PI * (rx + ry) * 1.5));
+            int lastDx = Integer.MIN_VALUE, lastDy = Integer.MIN_VALUE, lastLx = Integer.MIN_VALUE, lastLy = Integer.MIN_VALUE;
             for (int i = 0; i < steps; i++) {
                 double a = i * Math.PI * 2 / steps;
                 double cs = Math.cos(a);
                 double sn = Math.sin(a);
-                r.fill(MapWidgets.ir(cxCenter + cs * (rx - 1) - .5), MapWidgets.ir(cyCenter + sn * (ry - 1) - .5), 1, 1, dark);
-                r.fill(MapWidgets.ir(cxCenter + cs * (rx - 2) - .5), MapWidgets.ir(cyCenter + sn * (ry - 2) - .5), 1, 1, light);
+                int dx = MapWidgets.ir(cxCenter + cs * (rx - 1) - .5), dy = MapWidgets.ir(cyCenter + sn * (ry - 1) - .5);
+                if (dx != lastDx || dy != lastDy) { r.fill(dx, dy, 1, 1, dark); lastDx = dx; lastDy = dy; }
+                int lx = MapWidgets.ir(cxCenter + cs * (rx - 2) - .5), ly = MapWidgets.ir(cyCenter + sn * (ry - 2) - .5);
+                if (lx != lastLx || ly != lastLy) { r.fill(lx, ly, 1, 1, light); lastLx = lx; lastLy = ly; }
             }
         }
     }
