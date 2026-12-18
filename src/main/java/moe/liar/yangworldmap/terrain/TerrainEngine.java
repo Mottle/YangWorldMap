@@ -792,6 +792,15 @@ public final class TerrainEngine implements AutoCloseable {
         requestDimensionBounds(dim);
         return null;
     }
+    /** Lightweight cached column lookup without triggering async loads or color evaluation. */
+    public MapColumn cachedColumn(String dim, int layer, int x, int z) {
+        if (instance.isEmpty() || closed || dim == null) return null;
+        Key k = new Key(instance, dim, layer, layerHeight, Math.floorDiv(x, REGION), Math.floorDiv(z, REGION));
+        synchronized (lock) {
+            RegionData r = regions.get(k);
+            return r == null ? null : r.columns.get(index(x, z));
+        }
+    }
     /** Lightweight cached column height lookup without triggering async loads or color evaluation. */
     public Integer cachedHeight(String dim, int layer, int x, int z) {
         if (instance.isEmpty() || closed || dim == null) return null;
@@ -893,14 +902,33 @@ public final class TerrainEngine implements AutoCloseable {
                 for(int i=from;i<result.size();i++) keys.add(key);
             }
         }
-        long bytes=Math.addExact(fixedBytes,Math.multiplyExact((long)result.size(),256L));
+        long spanBytes=0;
+        for(MapColumn c:result) spanBytes+=RegionColumns.spansBytes(c.spans());
+        long bytes=Math.addExact(Math.addExact(fixedBytes,Math.multiplyExact((long)result.size(),256L)),spanBytes);
         if(!reserveRenderWorkspace(workspace,bytes,dim,layer,minX,minZ,maxX,maxZ)) throw new RenderWorkspaceException("workspace reservation failed: "+bytes+" "+CpuBudget.usage());
         for(int from=0;from<result.size();from+=RENDER_COLOR_BATCH) synchronized (lock) {
             Key lastKey=null; RegionData lastRegion=null;
             for(int i=from, end=Math.min(result.size(),from+RENDER_COLOR_BATCH);i<end;i++) {
                 Key k=keys.get(i);
                 if (!k.equals(lastKey)) { lastKey = k; lastRegion = regions.get(k); }
-                MapColumn c=result.get(i); result.set(i,c.withColor(color(c,k,lastRegion,request)));
+                MapColumn c=result.get(i);
+                int topColor=color(c,k,lastRegion,request);
+                if (!c.hasSpans()) {
+                    result.set(i,c.withColor(topColor));
+                } else {
+                    List<MapColumn.Span> rawSpans=c.spans();
+                    List<MapColumn.Span> coloredSpans=new ArrayList<>(rawSpans.size());
+                    for(int j=0;j<rawSpans.size();j++) {
+                        MapColumn.Span span=rawSpans.get(j);
+                        if(j==0) {
+                            coloredSpans.add(span.withColor(topColor));
+                        } else {
+                            boolean underOverhang=rawSpans.get(j-1).bottomY()>span.topY()+1;
+                            coloredSpans.add(span.withColor(blockColors.colorSpan(c,span,underOverhang,k.layer,k.height,request)));
+                        }
+                    }
+                    result.set(i,c.withColor(topColor,coloredSpans));
+                }
             }
         }
         return result;
@@ -947,7 +975,7 @@ public final class TerrainEngine implements AutoCloseable {
         return a.x() == b.x() && a.z() == b.z() && a.height() == b.height() && a.block().equals(b.block()) && a.biome().equals(b.biome())
                 && a.waterDepth() == b.waterDepth() && a.light() == b.light() && a.color() == b.color() && a.underwaterBlock().equals(b.underwaterBlock())
                 && a.baseColor() == b.baseColor() && a.waterColor() == b.waterColor() && a.mapColor() == b.mapColor() && a.stateKey().equals(b.stateKey())
-                && a.tintColor() == b.tintColor() && a.caveDepth() == b.caveDepth();
+                && a.tintColor() == b.tintColor() && a.caveDepth() == b.caveDepth() && a.spans().equals(b.spans());
     }
     private MapColumn nearby(Key k, RegionData r, int x, int z) {
         int rx = Math.floorDiv(x, REGION), rz = Math.floorDiv(z, REGION);

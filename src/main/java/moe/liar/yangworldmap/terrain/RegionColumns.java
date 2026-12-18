@@ -1,9 +1,11 @@
 package moe.liar.yangworldmap.terrain;
 
 import java.util.AbstractCollection;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.function.Consumer;
@@ -14,7 +16,7 @@ final class RegionColumns {
     private final MapColumn[][] chunks = new MapColumn[1024][];
     private final Map<String, PaletteEntry> palette = new HashMap<>();
     private int size, allocated;
-    private long paletteBytes;
+    private long paletteBytes, spanBytes;
     private int minHeight = Integer.MAX_VALUE, maxHeight = Integer.MIN_VALUE;
     private long lastRecordedAt;
     private boolean summaryDirty;
@@ -27,18 +29,36 @@ final class RegionColumns {
     boolean isEmpty() { return size == 0; }
     static long stringBytes(String s) { return 112L + 2L * s.length(); }
     /** Retained size of one column object; its strings are shared through the palette and counted there once. */
-    static final long COLUMN_BYTES = 96L, PALETTE_ENTRY_BYTES = 64L;
-    static long columnBytes(MapColumn c) { return COLUMN_BYTES; }
-    long bytes() { return 16384L + allocated * 1100L + size * COLUMN_BYTES + paletteBytes; }
+    static final long COLUMN_BYTES = 96L, PALETTE_ENTRY_BYTES = 64L, SPAN_BYTES = 56L, SPAN_LIST_OVERHEAD = 40L;
+    static long columnBytes(MapColumn c) { return COLUMN_BYTES + spansBytes(c.spans()); }
+    static long spansBytes(List<MapColumn.Span> spans) { return spans.isEmpty() ? 0L : SPAN_LIST_OVERHEAD + spans.size() * SPAN_BYTES; }
+    long bytes() { return 16384L + allocated * 1100L + size * COLUMN_BYTES + paletteBytes + spanBytes; }
     private String retain(String s) { PaletteEntry e = palette.get(s); if (e == null) { e = new PaletteEntry(s); palette.put(s, e); paletteBytes += stringBytes(s) + PALETTE_ENTRY_BYTES; } e.refs++; return e.value; }
     private void release(String s) { PaletteEntry e = palette.get(s); if (--e.refs == 0) { palette.remove(s); paletteBytes -= stringBytes(s) + PALETTE_ENTRY_BYTES; } }
     private String replaceString(String prev, String next) { if (prev.equals(next)) return prev; release(prev); return retain(next); }
+    private List<MapColumn.Span> retainSpans(List<MapColumn.Span> spans) {
+        if (spans.isEmpty()) return List.of();
+        List<MapColumn.Span> result = new ArrayList<>(spans.size());
+        for (MapColumn.Span s : spans) {
+            result.add(new MapColumn.Span(s.topY(), s.bottomY(), retain(s.block()), retain(s.stateKey()),
+                    s.baseColor(), s.mapColor(), s.tintColor(), s.waterDepth(), s.waterColor(), s.grounded(), s.color()));
+        }
+        return List.copyOf(result);
+    }
+    private void releaseSpans(List<MapColumn.Span> spans) {
+        for (MapColumn.Span s : spans) {
+            release(s.block());
+            release(s.stateKey());
+        }
+    }
     void remove(int i) {
         int ci = chunk(i), si = slot(i); MapColumn[] a = chunks[ci]; if (a == null || a[si] == null) return;
         MapColumn c = a[si]; a[si] = null; size--;
         release(c.block()); release(c.biome()); release(c.underwaterBlock()); release(c.stateKey());
+        releaseSpans(c.spans());
+        spanBytes -= spansBytes(c.spans());
         if (size == 0) { minHeight = Integer.MAX_VALUE; maxHeight = Integer.MIN_VALUE; lastRecordedAt = 0; summaryDirty = false; }
-        else if (!summaryDirty && (c.height() == minHeight || c.height() == maxHeight || c.recordedAt() == lastRecordedAt)) summaryDirty = true;
+        else if (!summaryDirty && (c.lowestY() == minHeight || c.height() == maxHeight || c.recordedAt() == lastRecordedAt)) summaryDirty = true;
         boolean empty = true; for (MapColumn value : a) if (value != null) { empty = false; break; }
         if (empty) { chunks[ci] = null; allocated--; }
     }
@@ -47,21 +67,27 @@ final class RegionColumns {
         if (a == null) { chunks[ci] = a = new MapColumn[256]; allocated++; }
         MapColumn prev = a[si];
         if (prev == null) {
-            c = new MapColumn(c.x(), c.z(), c.height(), retain(c.block()), retain(c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), retain(c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), retain(c.stateKey()), c.tintColor(), c.caveDepth());
+            List<MapColumn.Span> newSpans = retainSpans(c.spans());
+            spanBytes += spansBytes(newSpans);
+            c = new MapColumn(c.x(), c.z(), c.height(), retain(c.block()), retain(c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), retain(c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), retain(c.stateKey()), c.tintColor(), c.caveDepth(), newSpans);
             a[si] = c; size++;
             if (!summaryDirty) {
-                if (c.height() < minHeight) minHeight = c.height();
+                if (c.lowestY() < minHeight) minHeight = c.lowestY();
                 if (c.height() > maxHeight) maxHeight = c.height();
                 if (c.recordedAt() > lastRecordedAt) lastRecordedAt = c.recordedAt();
             }
             return;
         }
-        c = new MapColumn(c.x(), c.z(), c.height(), replaceString(prev.block(), c.block()), replaceString(prev.biome(), c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), replaceString(prev.underwaterBlock(), c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), replaceString(prev.stateKey(), c.stateKey()), c.tintColor(), c.caveDepth());
+        // Retain new spans before releasing previous spans to avoid transient palette churn on identical updates.
+        List<MapColumn.Span> newSpans = retainSpans(c.spans());
+        releaseSpans(prev.spans());
+        spanBytes += spansBytes(newSpans) - spansBytes(prev.spans());
+        c = new MapColumn(c.x(), c.z(), c.height(), replaceString(prev.block(), c.block()), replaceString(prev.biome(), c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), replaceString(prev.underwaterBlock(), c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), replaceString(prev.stateKey(), c.stateKey()), c.tintColor(), c.caveDepth(), newSpans);
         a[si] = c;
         if (!summaryDirty) {
-            if ((prev.height() == minHeight && c.height() > minHeight) || (prev.height() == maxHeight && c.height() < maxHeight) || (prev.recordedAt() == lastRecordedAt && c.recordedAt() < lastRecordedAt)) summaryDirty = true;
+            if ((prev.lowestY() == minHeight && c.lowestY() > minHeight) || (prev.height() == maxHeight && c.height() < maxHeight) || (prev.recordedAt() == lastRecordedAt && c.recordedAt() < lastRecordedAt)) summaryDirty = true;
             else {
-                if (c.height() < minHeight) minHeight = c.height();
+                if (c.lowestY() < minHeight) minHeight = c.lowestY();
                 if (c.height() > maxHeight) maxHeight = c.height();
                 if (c.recordedAt() > lastRecordedAt) lastRecordedAt = c.recordedAt();
             }
@@ -74,7 +100,7 @@ final class RegionColumns {
                 if (a == null) continue;
                 for (MapColumn c : a) {
                     if (c == null) continue;
-                    if (c.height() < min) min = c.height();
+                    if (c.lowestY() < min) min = c.lowestY();
                     if (c.height() > max) max = c.height();
                     if (c.recordedAt() > last) last = c.recordedAt();
                 }

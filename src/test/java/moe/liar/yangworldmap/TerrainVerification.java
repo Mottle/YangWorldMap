@@ -594,6 +594,7 @@ final class TerrainVerification {
             deletedProfileTiles(root.resolve("profile-deletion"));
             retryChecks(root,region);
             cacheOptimizationChecks(root.resolve("cache-opt"), region);
+            verifyMultiSpanPersistenceAndColoring(root.resolve("multispan"), region);
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
     }
@@ -821,6 +822,283 @@ final class TerrainVerification {
                 "Multi-layer overlay compositing blends weighted RGB channels");
         int blended = (int) blend.invoke(null, 0x000000, 0xffffff, 0.5);
         check((blended & 255) >= 127 && (blended & 255) <= 128, "Linear RGB blend computes midpoint cleanly");
+
+        verifyExtractSpans(csType);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void verifyExtractSpans(Class<?> csType) throws Exception {
+        Class<?> probeType = Class.forName("moe.liar.yangworldmap.terrain.ColumnScanner$ProbeCell");
+        var probeCtor = probeType.getDeclaredConstructor(boolean.class, boolean.class, boolean.class, Object.class, java.util.function.Supplier.class);
+        probeCtor.setAccessible(true);
+        var extract = method(csType, "extractSpans", int.class, int.class, probeType,
+                java.util.function.IntFunction.class, java.util.function.IntPredicate.class);
+
+        int[] templateCalls = new int[1];
+        java.util.function.BiFunction<String, Integer, Object> solidCell = (name, y) -> {
+            try {
+                boolean water = name.equals("minecraft:water");
+                boolean occludes = !water && !name.endsWith("_leaves");
+                int color = switch (name) {
+                    case "minecraft:oak_leaves" -> 0x2d8a2d;
+                    case "minecraft:oak_log" -> 0x6b4c2a;
+                    case "minecraft:grass_block" -> 0x4ca64c;
+                    case "minecraft:dirt" -> 0x8b5a2b;
+                    case "minecraft:stone" -> 0x808080;
+                    case "minecraft:oak_planks" -> 0xa0703a;
+                    case "minecraft:water" -> 0x3366cc;
+                    default -> 0x777777;
+                };
+                java.util.function.Supplier<moe.liar.yangworldmap.terrain.MapColumn.Span> lazy = () -> {
+                    templateCalls[0]++;
+                    return new moe.liar.yangworldmap.terrain.MapColumn.Span(
+                            y, y, name, name, color, color, 0xffffff, water ? 4 : 0, water ? 0x3366cc : 0, water, 0xff000000 | color);
+                };
+                return probeCtor.newInstance(true, occludes, water, name, lazy);
+            } catch (Exception e) { throw new RuntimeException(e); }
+        };
+        Object air = probeCtor.newInstance(false, false, false, null, null);
+
+        // 1. Flat plains: collapses to empty List.of() and never invokes template builder for buried dirt.
+        templateCalls[0] = 0;
+        Map<Integer, Object> flat = Map.of(64, solidCell.apply("minecraft:grass_block", 64), 63, solidCell.apply("minecraft:dirt", 63));
+        var flatSpans = (List<moe.liar.yangworldmap.terrain.MapColumn.Span>) extract.invoke(null, 64, 16, flat.get(64),
+                (java.util.function.IntFunction<Object>) y -> flat.getOrDefault(y, air),
+                (java.util.function.IntPredicate) y -> y >= 64);
+        check(flatSpans.isEmpty(), "Flat plains collapses to empty spans list");
+        check(templateCalls[0] == 1, "Flat plains constructs only top template, skipping buried dirt (calls=" + templateCalls[0] + ")");
+
+        // 2. Tree canopy edge: leaves [72..70], air [69..65], grass [64], buried dirt [63]
+        templateCalls[0] = 0;
+        Map<Integer, Object> edge = new HashMap<>();
+        for (int y = 70; y <= 72; y++) edge.put(y, solidCell.apply("minecraft:oak_leaves", y));
+        edge.put(64, solidCell.apply("minecraft:grass_block", 64));
+        edge.put(63, solidCell.apply("minecraft:dirt", 63));
+        var edgeSpans = (List<moe.liar.yangworldmap.terrain.MapColumn.Span>) extract.invoke(null, 72, 24, edge.get(72),
+                (java.util.function.IntFunction<Object>) y -> edge.getOrDefault(y, air),
+                (java.util.function.IntPredicate) y -> y >= 64);
+        check(templateCalls[0] == 2, "Tree canopy edge constructs templates only for span starts (calls=" + templateCalls[0] + ")");
+        check(edgeSpans.size() == 2
+                        && edgeSpans.get(0).topY() == 72 && edgeSpans.get(0).bottomY() == 70 && !edgeSpans.get(0).grounded()
+                        && edgeSpans.get(0).block().equals("minecraft:oak_leaves")
+                        && edgeSpans.get(1).topY() == 64 && edgeSpans.get(1).bottomY() == 64 && edgeSpans.get(1).grounded()
+                        && edgeSpans.get(1).block().equals("minecraft:grass_block"),
+                "Tree canopy edge extracts floating leaves [72..70] and grounded grass [64]: " + edgeSpans);
+
+        // 3. Tree trunk center: leaves [73..70], exposed oak_log [69..65], buried dirt [64]
+        Map<Integer, Object> trunk = new HashMap<>();
+        for (int y = 70; y <= 73; y++) trunk.put(y, solidCell.apply("minecraft:oak_leaves", y));
+        for (int y = 65; y <= 69; y++) trunk.put(y, solidCell.apply("minecraft:oak_log", y));
+        trunk.put(64, solidCell.apply("minecraft:dirt", 64));
+        var trunkSpans = (List<moe.liar.yangworldmap.terrain.MapColumn.Span>) extract.invoke(null, 73, 25, trunk.get(73),
+                (java.util.function.IntFunction<Object>) y -> trunk.getOrDefault(y, air),
+                (java.util.function.IntPredicate) y -> y >= 65);
+        check(trunkSpans.size() == 2
+                        && trunkSpans.get(0).topY() == 73 && trunkSpans.get(0).bottomY() == 70 && !trunkSpans.get(0).grounded()
+                        && trunkSpans.get(1).topY() == 69 && trunkSpans.get(1).bottomY() == 65 && trunkSpans.get(1).grounded()
+                        && trunkSpans.get(1).block().equals("minecraft:oak_log"),
+                "Tree trunk center extracts floating leaves [73..70] and grounded oak_log [69..65]: " + trunkSpans);
+
+        // 4. Canopy over water: leaves [72..70], air [69..63], water [62]
+        Map<Integer, Object> overWater = new HashMap<>();
+        for (int y = 70; y <= 72; y++) overWater.put(y, solidCell.apply("minecraft:oak_leaves", y));
+        overWater.put(62, solidCell.apply("minecraft:water", 62));
+        var waterSpans = (List<moe.liar.yangworldmap.terrain.MapColumn.Span>) extract.invoke(null, 72, 24, overWater.get(72),
+                (java.util.function.IntFunction<Object>) y -> overWater.getOrDefault(y, air),
+                (java.util.function.IntPredicate) y -> true);
+        check(waterSpans.size() == 2
+                        && waterSpans.get(0).topY() == 72 && waterSpans.get(0).bottomY() == 70 && !waterSpans.get(0).grounded()
+                        && waterSpans.get(1).topY() == 62 && waterSpans.get(1).bottomY() == 62 && waterSpans.get(1).grounded()
+                        && waterSpans.get(1).waterDepth() == 4,
+                "Canopy over water extracts floating leaves and grounded water span: " + waterSpans);
+
+        // 5. Multi-material cliff: grass [72], dirt [71..69], stone [68..65], buried stone [64]
+        Map<Integer, Object> cliff = new HashMap<>();
+        cliff.put(72, solidCell.apply("minecraft:grass_block", 72));
+        for (int y = 69; y <= 71; y++) cliff.put(y, solidCell.apply("minecraft:dirt", y));
+        for (int y = 64; y <= 68; y++) cliff.put(y, solidCell.apply("minecraft:stone", y));
+        var cliffSpans = (List<moe.liar.yangworldmap.terrain.MapColumn.Span>) extract.invoke(null, 72, 24, cliff.get(72),
+                (java.util.function.IntFunction<Object>) y -> cliff.getOrDefault(y, air),
+                (java.util.function.IntPredicate) y -> y >= 65);
+        check(cliffSpans.size() == 3
+                        && cliffSpans.get(0).block().equals("minecraft:grass_block") && cliffSpans.get(0).topY() == 72 && cliffSpans.get(0).bottomY() == 72
+                        && cliffSpans.get(1).block().equals("minecraft:dirt") && cliffSpans.get(1).topY() == 71 && cliffSpans.get(1).bottomY() == 69
+                        && cliffSpans.get(2).block().equals("minecraft:stone") && cliffSpans.get(2).topY() == 68 && cliffSpans.get(2).bottomY() == 65 && cliffSpans.get(2).grounded(),
+                "Multi-material cliff extracts grass, dirt, and grounded stone spans: " + cliffSpans);
+
+        // 6. Skybridge over void: planks [75], air to minScanY
+        Map<Integer, Object> bridge = Map.of(75, solidCell.apply("minecraft:oak_planks", 75));
+        var bridgeSpans = (List<moe.liar.yangworldmap.terrain.MapColumn.Span>) extract.invoke(null, 75, 27, bridge.get(75),
+                (java.util.function.IntFunction<Object>) y -> bridge.getOrDefault(y, air),
+                (java.util.function.IntPredicate) y -> true);
+        check(bridgeSpans.size() == 1
+                        && bridgeSpans.get(0).topY() == 75 && bridgeSpans.get(0).bottomY() == 75
+                        && !bridgeSpans.get(0).grounded(),
+                "Skybridge over void remains a single floating span: " + bridgeSpans);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void verifyMultiSpanPersistenceAndColoring(Path root, Path legacyV2Fixture) throws Exception {
+        Class<?> tfType = Class.forName("moe.liar.yangworldmap.terrain.TerrainFiles");
+        Class<?> colsType = Class.forName("moe.liar.yangworldmap.terrain.RegionColumns");
+        Class<?> gateType = Class.forName("moe.liar.yangworldmap.terrain.TerrainFiles$LoadGate");
+        var colsCtor = colsType.getDeclaredConstructor(); colsCtor.setAccessible(true);
+        var put = method(colsType, "put", int.class, moe.liar.yangworldmap.terrain.MapColumn.class);
+        var get = method(colsType, "get", int.class);
+        var summaryMethod = method(colsType, "summary", long.class);
+        var writeRegion = method(tfType, "writeRegion", DataOutputStream.class, Collection.class);
+        var readRegion = method(tfType, "readRegion", Path.class, int.class, int.class, long.class, gateType, colsType, java.util.function.IntBinaryOperator.class);
+        var hasHeader = method(tfType, "hasCurrentHeader", Path.class);
+        var sameContent = method(TerrainEngine.class, "sameContent", moe.liar.yangworldmap.terrain.MapColumn.class, moe.liar.yangworldmap.terrain.MapColumn.class);
+
+        Object gate = java.lang.reflect.Proxy.newProxyInstance(gateType.getClassLoader(), new Class<?>[]{gateType},
+                (proxy, m, args) -> m.getName().equals("admit") ? Boolean.TRUE : null);
+        java.util.function.IntBinaryOperator idx = (x, z) -> Math.floorMod(z, 512) * 512 + Math.floorMod(x, 512);
+
+        // Legacy v2 file remains readable and header-accepted.
+        check((boolean) hasHeader.invoke(null, legacyV2Fixture), "hasCurrentHeader accepts legacy v2 region files");
+        Object legacyCols = colsCtor.newInstance();
+        Object legacyRes = readRegion.invoke(null, legacyV2Fixture, -1, 0, 10000L, gate, legacyCols, idx);
+        check(legacyRes.toString().equals("OK"), "readRegion reads legacy v2 files cleanly");
+
+        // Unsupported version rejected cleanly.
+        Files.createDirectories(root);
+        Path future = root.resolve("future.ywm");
+        try (var out = new DataOutputStream(Files.newOutputStream(future))) { out.writeInt(0x59574d54); out.writeInt(Integer.MAX_VALUE); }
+        check(!(boolean) hasHeader.invoke(null, future), "hasCurrentHeader rejects unsupported future version");
+        check(readRegion.invoke(null, future, 0, 0, 10000L, gate, colsCtor.newInstance(), idx).toString().equals("UNSUPPORTED_VERSION"),
+                "readRegion returns UNSUPPORTED_VERSION for future format");
+
+        // Multi-span v3 round-trip, RegionColumns palette stability & lowestY summary.
+        var leafSpan = new moe.liar.yangworldmap.terrain.MapColumn.Span(72, 70, "minecraft:oak_leaves", "leaves-state", 0x2d8a2d, 0x2d8a2d, 0x4ca64c, 0, 0, false, 0xff2d8a2d);
+        var grassSpan = new moe.liar.yangworldmap.terrain.MapColumn.Span(64, 64, "minecraft:grass_block", "grass-state", 0x4ca64c, 0x4ca64c, 0x4ca64c, 0, 0, true, 0xff4ca64c);
+        var treeCol = new moe.liar.yangworldmap.terrain.MapColumn(-1, 0, 72, "minecraft:oak_leaves", "minecraft:forest", 0, 15, 500L,
+                0xff2d8a2d, "minecraft:oak_leaves", 0x2d8a2d, 0x3366cc, 0x2d8a2d, "leaves-state", 0x4ca64c, 0, List.of(leafSpan, grassSpan));
+        var legacyCol = new moe.liar.yangworldmap.terrain.MapColumn(-1, 0, 72, "minecraft:oak_leaves", "minecraft:forest", 0, 15, 500L,
+                0xff2d8a2d, "minecraft:oak_leaves", 0x2d8a2d, 0x3366cc, 0x2d8a2d, "leaves-state", 0x4ca64c, 0);
+        check(!(boolean) sameContent.invoke(null, treeCol, legacyCol), "sameContent detects span upgrade from v2 to v3");
+
+        Object srcCols = colsCtor.newInstance();
+        put.invoke(srcCols, idx.applyAsInt(-1, 0), treeCol);
+        int paletteBefore = ((Map<?, ?>) field(srcCols, "palette")).size();
+        long bytesBefore = (long) method(colsType, "bytes").invoke(srcCols);
+        put.invoke(srcCols, idx.applyAsInt(-1, 0), treeCol);
+        check(((Map<?, ?>) field(srcCols, "palette")).size() == paletteBefore, "In-place multi-span update preserves palette size");
+        check((long) method(colsType, "bytes").invoke(srcCols) == bytesBefore, "In-place multi-span update preserves exact byte accounting");
+        Object summary = summaryMethod.invoke(srcCols, 1L);
+        check((int) field(summary, "min") == 64 && (int) field(summary, "max") == 72, "RegionColumns summary tracks lowestY from spans");
+
+        Path v3File = root.resolve("v3_-1_0.ywm");
+        try (var out = new DataOutputStream(Files.newOutputStream(v3File))) {
+            writeRegion.invoke(null, out, method(colsType, "values").invoke(srcCols));
+        }
+        check((boolean) hasHeader.invoke(null, v3File), "hasCurrentHeader accepts v3 region files");
+        Object dstCols = colsCtor.newInstance();
+        check(readRegion.invoke(null, v3File, -1, 0, 10000L, gate, dstCols, idx).toString().equals("OK"), "readRegion reads v3 region files");
+        var restored = (moe.liar.yangworldmap.terrain.MapColumn) get.invoke(dstCols, idx.applyAsInt(-1, 0));
+        check(restored != null && restored.spans().equals(List.of(leafSpan, grassSpan)), "v3 round-trip preserves exact multi-span data");
+
+        // Corrupt spanCount > MAX_SPANS must throw IOException.
+        Path corrupt = root.resolve("corrupt.ywm");
+        try (var out = new DataOutputStream(Files.newOutputStream(corrupt))) {
+            out.writeInt(0x59574d54); out.writeInt(3);
+            try (var data = new DataOutputStream(new GZIPOutputStream(out))) {
+                data.writeInt(3); for (String v : List.of("minecraft:stone", "minecraft:plains", "stone-state")) data.writeUTF(v);
+                data.writeInt(1); data.writeInt(-1); data.writeInt(0); data.writeInt(70); data.writeInt(0); data.writeInt(0);
+                data.writeInt(0); data.writeInt(0); data.writeLong(1L); data.writeInt(0); data.writeInt(0x808080); data.writeInt(0); data.writeInt(0x808080); data.writeInt(2); data.writeInt(0xffffff); data.writeInt(0);
+                data.writeByte(moe.liar.yangworldmap.terrain.MapColumn.MAX_SPANS + 1);
+            }
+        }
+        boolean corruptRejected = false;
+        try { readRegion.invoke(null, corrupt, -1, 0, 10000L, gate, colsCtor.newInstance(), idx); }
+        catch (java.lang.reflect.InvocationTargetException ex) { corruptRejected = ex.getCause() instanceof IOException; }
+        check(corruptRejected, "readRegion rejects spanCount > MAX_SPANS");
+
+        // Unordered/overlapping spans must throw IOException.
+        Path unordered = root.resolve("unordered.ywm");
+        var badBottom = new moe.liar.yangworldmap.terrain.MapColumn.Span(64, 64, "minecraft:grass_block", "grass-state", 0x4ca64c, 0x4ca64c, 0xffffff, 0, 0, false, 0xff4ca64c);
+        var badTop = new moe.liar.yangworldmap.terrain.MapColumn.Span(72, 70, "minecraft:oak_leaves", "leaves-state", 0x2d8a2d, 0x2d8a2d, 0xffffff, 0, 0, true, 0xff2d8a2d);
+        Object badOrderCols = colsCtor.newInstance();
+        put.invoke(badOrderCols, idx.applyAsInt(-1, 0), new moe.liar.yangworldmap.terrain.MapColumn(-1, 0, 72, "minecraft:oak_leaves", "minecraft:forest", 0, 15, 500L,
+                0xff2d8a2d, "minecraft:oak_leaves", 0x2d8a2d, 0, 0x2d8a2d, "leaves-state", 0xffffff, 0, List.of(badBottom, badTop)));
+        try (var out = new DataOutputStream(Files.newOutputStream(unordered))) {
+            writeRegion.invoke(null, out, method(colsType, "values").invoke(badOrderCols));
+        }
+        boolean unorderedRejected = false;
+        try { readRegion.invoke(null, unordered, -1, 0, 10000L, gate, colsCtor.newInstance(), idx); }
+        catch (java.lang.reflect.InvocationTargetException ex) { unorderedRejected = ex.getCause() instanceof IOException; }
+        check(unorderedRejected, "readRegion rejects overlapping or unordered spans");
+
+        // Non-terminal grounded span must throw IOException.
+        Path nonTermGrounded = root.resolve("nonterm.ywm");
+        var badGroundedFirst = new moe.liar.yangworldmap.terrain.MapColumn.Span(72, 70, "minecraft:oak_leaves", "leaves-state", 0x2d8a2d, 0x2d8a2d, 0xffffff, 0, 0, true, 0xff2d8a2d);
+        var secondSpan = new moe.liar.yangworldmap.terrain.MapColumn.Span(64, 64, "minecraft:grass_block", "grass-state", 0x4ca64c, 0x4ca64c, 0xffffff, 0, 0, true, 0xff4ca64c);
+        Object badGroundedCols = colsCtor.newInstance();
+        put.invoke(badGroundedCols, idx.applyAsInt(-1, 0), new moe.liar.yangworldmap.terrain.MapColumn(-1, 0, 72, "minecraft:oak_leaves", "minecraft:forest", 0, 15, 500L,
+                0xff2d8a2d, "minecraft:oak_leaves", 0x2d8a2d, 0, 0x2d8a2d, "leaves-state", 0xffffff, 0, List.of(badGroundedFirst, secondSpan)));
+        try (var out = new DataOutputStream(Files.newOutputStream(nonTermGrounded))) {
+            writeRegion.invoke(null, out, method(colsType, "values").invoke(badGroundedCols));
+        }
+        boolean nonTermRejected = false;
+        try { readRegion.invoke(null, nonTermGrounded, -1, 0, 10000L, gate, colsCtor.newInstance(), idx); }
+        catch (java.lang.reflect.InvocationTargetException ex) { nonTermRejected = ex.getCause() instanceof IOException; }
+        check(nonTermRejected, "readRegion rejects non-terminal grounded span");
+
+        // Span topY exceeding column height must throw IOException.
+        Path exceedsHeight = root.resolve("exceeds.ywm");
+        var tooHigh = new moe.liar.yangworldmap.terrain.MapColumn.Span(73, 70, "minecraft:oak_leaves", "leaves-state", 0x2d8a2d, 0x2d8a2d, 0xffffff, 0, 0, false, 0xff2d8a2d);
+        Object tooHighCols = colsCtor.newInstance();
+        put.invoke(tooHighCols, idx.applyAsInt(-1, 0), new moe.liar.yangworldmap.terrain.MapColumn(-1, 0, 72, "minecraft:oak_leaves", "minecraft:forest", 0, 15, 500L,
+                0xff2d8a2d, "minecraft:oak_leaves", 0x2d8a2d, 0, 0x2d8a2d, "leaves-state", 0xffffff, 0, List.of(tooHigh)));
+        try (var out = new DataOutputStream(Files.newOutputStream(exceedsHeight))) {
+            writeRegion.invoke(null, out, method(colsType, "values").invoke(tooHighCols));
+        }
+        boolean tooHighRejected = false;
+        try { readRegion.invoke(null, exceedsHeight, -1, 0, 10000L, gate, colsCtor.newInstance(), idx); }
+        catch (java.lang.reflect.InvocationTargetException ex) { tooHighRejected = ex.getCause() instanceof IOException; }
+        check(tooHighRejected, "readRegion rejects span topY exceeding column height");
+
+        // Incremental LoadGate.reserve must report decoded span bytes.
+        long[] reservedMax = new long[1];
+        long[] admittedBytes = new long[1];
+        Object trackingGate = java.lang.reflect.Proxy.newProxyInstance(gateType.getClassLoader(), new Class<?>[]{gateType},
+                (proxy, m, args) -> {
+                    long v = (long) args[0];
+                    if (m.getName().equals("admit")) { admittedBytes[0] = v; return Boolean.TRUE; }
+                    if (v > reservedMax[0]) reservedMax[0] = v;
+                    return null;
+                });
+        readRegion.invoke(null, v3File, -1, 0, 10000L, trackingGate, colsCtor.newInstance(), idx);
+        check(reservedMax[0] > admittedBytes[0], "readRegion reports decoded span bytes to LoadGate.reserve (" + reservedMax[0] + " > " + admittedBytes[0] + ")");
+
+        // Coloring via TerrainEngine.renderColumns (shadow under overhang + height mode per-span).
+        String owner = "multispan", dim = "test:multispan";
+        Path regPath = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface/-1_0.ywm");
+        Files.createDirectories(regPath.getParent());
+        Files.copy(v3File, regPath);
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            Object ws = new Object();
+            try {
+                engine.column(dim, -1, -1, 0);
+                engine.flushResult();
+                var colorReq = new TerrainEngine.ViewRequest("map", "color", false, false, false);
+                var rendered = engine.renderColumns(dim, -1, -1, 0, -1, 0, colorReq, ws, 4096, 0, -1, -1);
+                check(rendered.size() == 1 && rendered.getFirst().spans().size() == 2, "renderColumns returns multi-span column");
+                int lowerColor = rendered.getFirst().spans().get(1).color() & 0xffffff;
+                check(((lowerColor >> 8) & 255) < ((0x4ca64c >> 8) & 255), "Lower span under overhang receives ambient shadow");
+
+                var heightReq = new TerrainEngine.ViewRequest("map", "height", false, false, false);
+                var byHeight = engine.renderColumns(dim, -1, -1, 0, -1, 0, heightReq, ws, 4096, 0, -1, -1);
+                int topH = byHeight.getFirst().spans().get(0).color() & 255;
+                int botH = byHeight.getFirst().spans().get(1).color() & 255;
+                check(topH > botH, "Height view colors spans using each span's own topY (" + topH + " vs " + botH + ")");
+                check(engine.cachedColumn(dim, -1, -1, 0) != null && engine.cachedColumn(dim, -1, -1, 0).spans().size() == 2,
+                        "cachedColumn exposes resident multi-span column");
+            } finally {
+                moe.liar.yangworldmap.cache.CpuBudget.release(ws);
+            }
+        }
     }
     @SuppressWarnings("unchecked")
     private static void verifyDynamicLightingCacheReuse(Path root, Path fixture) throws Exception {

@@ -118,23 +118,32 @@ final class BlockColors {
         }
     }
 
-    /** Final ARGB for one column in the requested view. {@code layer < 0} is the surface. */
-    int color(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors) {
-        TextureColor texture = textures.get(c.stateKey());
-        int tint = c.tintColor();
-        String under = c.underwaterBlock();
-        if (under.equals("minecraft:spruce_leaves")) tint = spruceLeafTint;
-        else if (under.equals("minecraft:birch_leaves")) tint = birchLeafTint;
-        else if (under.equals("minecraft:cherry_leaves") || under.equals("minecraft:azalea_leaves") || under.equals("minecraft:flowering_azalea_leaves")) tint = 0xffffff;
-        int rgb = request.style().equalsIgnoreCase("map") || request.style().equalsIgnoreCase("vanilla") ? c.mapColor() : texture == null ? c.baseColor() : texture.color(tint);
-        if (c.waterDepth() > 0) rgb = blend(rgb, c.waterColor(), Math.min(.85, .35 + c.waterDepth() * .035));
-        else if (c.waterDepth() < 0) rgb = blend(rgb, c.waterColor(), Math.min(.95, -c.waterDepth() / 100.0));
+    private int resolveBaseRgb(String block, String stateKey, int rawTint, int baseColor, int mapColor,
+                               int waterDepth, int waterColor, String biome, int light, int heightY,
+                               TerrainEngine.ViewRequest request) {
+        TextureColor texture = textures.get(stateKey);
+        int tint = rawTint;
+        if (block.equals("minecraft:spruce_leaves")) tint = spruceLeafTint;
+        else if (block.equals("minecraft:birch_leaves")) tint = birchLeafTint;
+        else if (block.equals("minecraft:cherry_leaves") || block.equals("minecraft:azalea_leaves") || block.equals("minecraft:flowering_azalea_leaves")) tint = 0xffffff;
+        int rgb = request.style().equalsIgnoreCase("map") || request.style().equalsIgnoreCase("vanilla")
+                ? mapColor
+                : texture == null ? baseColor : texture.color(tint);
+        if (waterDepth > 0) rgb = blend(rgb, waterColor, Math.min(.85, .35 + waterDepth * .035));
+        else if (waterDepth < 0) rgb = blend(rgb, waterColor, Math.min(.95, -waterDepth / 100.0));
         switch (request.mode()) {
-            case "height" -> { int v = Math.max(0, Math.min(255, (c.height() + 64) * 255 / 384)); rgb = v << 16 | v << 8 | v; }
-            case "biome" -> rgb = 0x404040 | (c.biome().hashCode() & 0xbfbfbf);
-            case "light" -> { int v = c.light() < 0 ? 80 : c.light() * 17; rgb = v << 16 | v << 8 | v; }
+            case "height" -> { int v = Math.max(0, Math.min(255, (heightY + 64) * 255 / 384)); rgb = v << 16 | v << 8 | v; }
+            case "biome" -> rgb = 0x404040 | (biome.hashCode() & 0xbfbfbf);
+            case "light" -> { int v = light < 0 ? 80 : light * 17; rgb = v << 16 | v << 8 | v; }
             default -> { }
         }
+        return rgb;
+    }
+
+    /** Final ARGB for one column in the requested view. {@code layer < 0} is the surface. */
+    int color(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors) {
+        int rgb = resolveBaseRgb(c.underwaterBlock(), c.stateKey(), c.tintColor(), c.baseColor(), c.mapColor(),
+                c.waterDepth(), c.waterColor(), c.biome(), c.light(), c.height(), request);
         if (layer >= 0 && request.mode().equals("color")) {
             double ratio = Math.min(1.0, Math.max(0.0, c.caveDepth() / (double) Math.max(1, layerHeight)));
             double depthFactor = Math.max(0.42, 1.0 - 0.58 * Math.pow(ratio, 0.85));
@@ -156,18 +165,36 @@ final class BlockColors {
             }
         }
         if (request.mode().equals("color") && request.lightingLevel() >= 0) {
-            int blockLight = c.light() < 0 ? (layer < 0 ? 0 : 8) : Math.min(15, c.light());
-            int skyLight = layer < 0 ? Math.min(15, request.lightingLevel()) : 0;
-            int effectiveLight = Math.max(skyLight, blockLight);
-            double minFactor = layer < 0 ? 0.38 : 0.62;
-            double lightFactor = minFactor + (1.0 - minFactor) * (effectiveLight / 15.0);
-            rgb = scale(rgb, lightFactor);
-            if (blockLight > skyLight) {
-                double warmth = (blockLight - skyLight) / 15.0;
-                rgb = blend(rgb, 0xffd28a, warmth * 0.14);
-            }
+            rgb = applyLighting(rgb, c.light(), layer, request.lightingLevel());
         }
         return 0xff000000 | rgb;
+    }
+
+    /** Final ARGB for a lower vertical span within a surface column. */
+    int colorSpan(MapColumn c, MapColumn.Span span, boolean underOverhang, int layer, int layerHeight, TerrainEngine.ViewRequest request) {
+        int rgb = resolveBaseRgb(span.block(), span.stateKey(), span.tintColor(), span.baseColor(), span.mapColor(),
+                span.waterDepth(), span.waterColor(), c.biome(), c.light(), span.topY(), request);
+        if (underOverhang && request.mode().equals("color")) {
+            rgb = scale(rgb, 0.85);
+        }
+        if (request.mode().equals("color") && request.lightingLevel() >= 0) {
+            rgb = applyLighting(rgb, c.light(), layer, request.lightingLevel());
+        }
+        return 0xff000000 | (rgb & 0xffffff);
+    }
+
+    private static int applyLighting(int rgb, int rawLight, int layer, int lightingLevel) {
+        int blockLight = rawLight < 0 ? (layer < 0 ? 0 : 8) : Math.min(15, rawLight);
+        int skyLight = layer < 0 ? Math.min(15, lightingLevel) : 0;
+        int effectiveLight = Math.max(skyLight, blockLight);
+        double minFactor = layer < 0 ? 0.38 : 0.62;
+        double lightFactor = minFactor + (1.0 - minFactor) * (effectiveLight / 15.0);
+        rgb = scale(rgb, lightFactor);
+        if (blockLight > skyLight) {
+            double warmth = (blockLight - skyLight) / 15.0;
+            rgb = blend(rgb, 0xffd28a, warmth * 0.14);
+        }
+        return rgb;
     }
 
     private static boolean crosses(MapColumn a, MapColumn b, int interval) { return b != null && Math.floorDiv(a.height(), interval) != Math.floorDiv(b.height(), interval); }

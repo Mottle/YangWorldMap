@@ -3,7 +3,9 @@ package moe.liar.yangworldmap.terrain;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import moe.liar.yangworldmap.core.AtomicFiles;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -12,7 +14,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** On-disk formats of the terrain store. Stateless; callers own locking and memory accounting. */
 final class TerrainFiles {
-    static final int MAGIC = 0x59574d54, VERSION = 2, REGION = 512;
+    static final int MAGIC = 0x59574d54, MIN_VERSION = 2, VERSION = 3, REGION = 512;
     private static final int SIDECAR_VERSION = 1;
     private TerrainFiles() { }
 
@@ -33,9 +35,13 @@ final class TerrainFiles {
     }
     static void replace(Path target, String prefix, Body body) throws IOException { replace(target, prefix, body, IoAction::run); }
 
-    /** True when the file starts with the header this build reads and writes. */
+    /** True when the file starts with a header version this build reads and writes. */
     static boolean hasCurrentHeader(Path file) throws IOException {
-        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) { return in.readInt() == MAGIC && in.readInt() == VERSION; }
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+            if (in.readInt() != MAGIC) return false;
+            int version = in.readInt();
+            return version >= MIN_VERSION && version <= VERSION;
+        }
     }
 
     static void writeRegion(DataOutputStream out, Collection<MapColumn> columns) throws IOException {
@@ -45,6 +51,10 @@ final class TerrainFiles {
             palette.computeIfAbsent(c.biome(), ignored -> palette.size());
             palette.computeIfAbsent(c.underwaterBlock(), ignored -> palette.size());
             palette.computeIfAbsent(c.stateKey(), ignored -> palette.size());
+            for (MapColumn.Span s : c.spans()) {
+                palette.computeIfAbsent(s.block(), ignored -> palette.size());
+                palette.computeIfAbsent(s.stateKey(), ignored -> palette.size());
+            }
         }
         out.writeInt(MAGIC); out.writeInt(VERSION);
         GZIPOutputStream gzip = new GZIPOutputStream(out);
@@ -56,6 +66,20 @@ final class TerrainFiles {
             data.writeInt(c.waterDepth()); data.writeInt(c.light()); data.writeLong(c.recordedAt()); data.writeInt(palette.get(c.underwaterBlock()));
             data.writeInt(c.baseColor()); data.writeInt(c.waterColor()); data.writeInt(c.mapColor()); data.writeInt(palette.get(c.stateKey()));
             data.writeInt(c.tintColor()); data.writeInt(c.caveDepth());
+            List<MapColumn.Span> spans = c.spans();
+            data.writeByte(spans.size());
+            for (MapColumn.Span s : spans) {
+                data.writeInt(s.topY());
+                data.writeInt(s.bottomY());
+                data.writeInt(palette.get(s.block()));
+                data.writeInt(palette.get(s.stateKey()));
+                data.writeInt(s.baseColor());
+                data.writeInt(s.mapColor());
+                data.writeInt(s.tintColor());
+                data.writeInt(s.waterDepth());
+                data.writeInt(s.waterColor());
+                data.writeByte(s.grounded() ? 1 : 0);
+            }
         }
         data.flush(); gzip.finish();
     }
@@ -73,7 +97,8 @@ final class TerrainFiles {
     static ReadResult readRegion(Path file, int rx, int rz, long paletteLimit, LoadGate gate, RegionColumns into, java.util.function.IntBinaryOperator index) throws IOException {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
             if (in.readInt() != MAGIC) throw new IOException("invalid magic");
-            if (in.readInt() != VERSION) return ReadResult.UNSUPPORTED_VERSION;
+            int version = in.readInt();
+            if (version < MIN_VERSION || version > VERSION) return ReadResult.UNSUPPORTED_VERSION;
             try (DataInputStream data = new DataInputStream(new GZIPInputStream(in))) {
                 int paletteSize = data.readInt();
                 if (paletteSize < 0 || paletteSize > paletteLimit) throw new IOException("invalid or oversized palette");
@@ -90,13 +115,53 @@ final class TerrainFiles {
                     palette[i] = utfData.readUTF();
                 }
                 int count = data.readInt(); if (count < 0 || count > REGION * REGION) throw new IOException("invalid count");
-                if (!gate.admit(temporary + 16384L + 1024L * 1100 + count * RegionColumns.COLUMN_BYTES)) return ReadResult.ABANDONED;
+                long decodedBytes = temporary + 16384L + 1024L * 1100 + count * RegionColumns.COLUMN_BYTES;
+                if (!gate.admit(decodedBytes)) return ReadResult.ABANDONED;
+                long lastReserved = decodedBytes;
                 for (int i = 0; i < count; i++) {
                     int x = data.readInt(), z = data.readInt(), h = data.readInt(); String b = paletteValue(palette, data.readInt()), bio = paletteValue(palette, data.readInt());
                     int depth = data.readInt(), light = data.readInt(); long time = data.readLong(); String under = paletteValue(palette, data.readInt());
                     int base = data.readInt(), water = data.readInt(), mapColor = data.readInt(); String stateKey = paletteValue(palette, data.readInt()); int tint = data.readInt(), caveDepth = data.readInt();
                     if (Math.floorDiv(x, REGION) != rx || Math.floorDiv(z, REGION) != rz) throw new IOException("invalid coordinate");
-                    into.put(index.applyAsInt(x, z), new MapColumn(x, z, h, b, bio, depth, light, time, 0xff000000 | base, under, base, water, mapColor, stateKey, tint, caveDepth));
+                    List<MapColumn.Span> spans = List.of();
+                    if (version >= 3) {
+                        int spanCount = data.readUnsignedByte();
+                        if (spanCount > MapColumn.MAX_SPANS) throw new IOException("invalid span count");
+                        if (spanCount > 0) {
+                            List<MapColumn.Span> readSpans = new ArrayList<>(spanCount);
+                            int prevBottomY = 0;
+                            for (int si = 0; si < spanCount; si++) {
+                                int topY = data.readInt();
+                                int bottomY = data.readInt();
+                                if (bottomY > topY) throw new IOException("invalid span bounds");
+                                if (si == 0 && topY > h) throw new IOException("span exceeds column height");
+                                if (si > 0 && topY >= prevBottomY) throw new IOException("overlapping or unordered spans");
+                                String spanBlock = paletteValue(palette, data.readInt());
+                                String spanStateKey = paletteValue(palette, data.readInt());
+                                int spanBase = data.readInt();
+                                int spanMapColor = data.readInt();
+                                int spanTint = data.readInt();
+                                int spanWaterDepth = data.readInt();
+                                int spanWaterColor = data.readInt();
+                                boolean grounded = data.readUnsignedByte() != 0;
+                                if (grounded && si != spanCount - 1) throw new IOException("non-terminal grounded span");
+                                readSpans.add(new MapColumn.Span(topY, bottomY, spanBlock, spanStateKey,
+                                        spanBase, spanMapColor, spanTint, spanWaterDepth, spanWaterColor,
+                                        grounded, 0xff000000 | spanBase));
+                                prevBottomY = bottomY;
+                            }
+                            decodedBytes += RegionColumns.spansBytes(readSpans);
+                            if (decodedBytes - lastReserved >= 65536L) {
+                                gate.reserve(decodedBytes);
+                                lastReserved = decodedBytes;
+                            }
+                            spans = readSpans;
+                        }
+                    }
+                    into.put(index.applyAsInt(x, z), new MapColumn(x, z, h, b, bio, depth, light, time, 0xff000000 | base, under, base, water, mapColor, stateKey, tint, caveDepth, spans));
+                }
+                if (decodedBytes > lastReserved) {
+                    gate.reserve(decodedBytes);
                 }
                 if (data.read() != -1) throw new IOException("unexpected trailing region data");
             }

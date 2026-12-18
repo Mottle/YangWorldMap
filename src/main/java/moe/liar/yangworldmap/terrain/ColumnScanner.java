@@ -18,10 +18,20 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.material.Fluids;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.IntFunction;
+import java.util.function.IntPredicate;
+import java.util.function.Supplier;
 
 /** Turns a copied chunk snapshot into map columns. Pure: safe to call off the client thread. */
 final class ColumnScanner {
+    static final int MAX_OVERHANG_SCAN = 48;
+
+    record ProbeCell(boolean solid, boolean occludesSide, boolean water, Object blockKey, Supplier<MapColumn.Span> template) { }
+
     private ColumnScanner() { }
 
     /** Immutable copy of the chunk sections and light needed to scan one chunk. */
@@ -88,6 +98,157 @@ final class ColumnScanner {
                 | ((int) Math.min(255, Math.round(g)) << 8)
                 | (int) Math.min(255, Math.round(b));
     }
+    private static boolean occludesSide(BlockState b) {
+        return b != null && !b.isAir() && b.canOcclude() && b.getFluidState().isEmpty();
+    }
+
+    private static boolean isWater(BlockState b) {
+        return b != null && (b.getFluidState().is(Fluids.WATER) || b.getFluidState().is(Fluids.FLOWING_WATER));
+    }
+
+    private static boolean isIsoSolid(BlockState b) {
+        if (b == null || b.isAir()) return false;
+        if (!b.getFluidState().isEmpty()) return true;
+        if (isGlassLike(b) || b.is(Blocks.ICE) || b.is(Blocks.FROSTED_ICE)) return true;
+        return translucentOverlay(b) == null && (b.canOcclude() || blocksMotion(b));
+    }
+
+    private static int[] blockColorsFor(BlockState bottom, Holder<Biome> holder, int wx, int wz) {
+        int base = bottom.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col;
+        int mapColor = base;
+        int tint = 0xffffff;
+        var b = bottom.getBlock();
+        if (b == Blocks.GRASS_BLOCK || b == Blocks.SHORT_GRASS || b == Blocks.FERN || b == Blocks.TALL_GRASS || b == Blocks.LARGE_FERN || b == Blocks.BUSH || b == Blocks.SUGAR_CANE)
+            tint = base = holder.value().getGrassColor(wx, wz);
+        else if (b == Blocks.SPRUCE_LEAVES || b == Blocks.BIRCH_LEAVES)
+            tint = base = b == Blocks.SPRUCE_LEAVES ? BlockColors.spruceLeafTint() : BlockColors.birchLeafTint();
+        else if (b == Blocks.OAK_LEAVES || b == Blocks.JUNGLE_LEAVES || b == Blocks.ACACIA_LEAVES || b == Blocks.DARK_OAK_LEAVES || b == Blocks.MANGROVE_LEAVES || b == Blocks.VINE)
+            tint = base = holder.value().getFoliageColor();
+        return new int[]{base, mapColor, tint};
+    }
+
+    private static MapColumn.Span spanWithBounds(MapColumn.Span t, int topY, int bottomY, boolean grounded) {
+        return new MapColumn.Span(topY, bottomY, t.block(), t.stateKey(),
+                t.baseColor(), t.mapColor(), t.tintColor(),
+                t.waterDepth(), t.waterColor(), grounded, 0xff000000 | t.baseColor());
+    }
+
+    /**
+     * Pure vertical span extractor for surface columns. Walks downward from {@code best} to {@code minScanY},
+     * merging contiguous runs of the same block key and stopping at water or fully occluded underground stone.
+     * Collapses trivial single grounded spans starting at {@code best} to {@link List#of()}.
+     */
+    static List<MapColumn.Span> extractSpans(int best, int minScanY, ProbeCell topCell,
+                                             IntFunction<ProbeCell> cellAt, IntPredicate sideExposedAt) {
+        if (topCell == null || topCell.water()) return List.of();
+        List<MapColumn.Span> spans = new ArrayList<>(4);
+        boolean open = true;
+        int curTop = best;
+        int curBot = best;
+        Object curKey = topCell.blockKey();
+        MapColumn.Span curTemplate = topCell.template().get();
+        boolean prevWasAir = false;
+        boolean stoppedEarly = false;
+
+        for (int y = best - 1; y >= minScanY; y--) {
+            ProbeCell cell = cellAt.apply(y);
+            if (cell == null || !cell.solid()) {
+                if (open) {
+                    spans.add(spanWithBounds(curTemplate, curTop, curBot, false));
+                    open = false;
+                }
+                prevWasAir = true;
+                continue;
+            }
+            if (cell.water()) {
+                if (prevWasAir) {
+                    spans.add(spanWithBounds(cell.template().get(), y, y, true));
+                } else {
+                    spans.add(spanWithBounds(curTemplate, curTop, curBot, true));
+                    open = false;
+                }
+                stoppedEarly = true;
+                break;
+            }
+            if (!prevWasAir && cell.occludesSide() && !sideExposedAt.test(y)) {
+                spans.add(spanWithBounds(curTemplate, curTop, curBot, true));
+                open = false;
+                stoppedEarly = true;
+                break;
+            }
+            if (!prevWasAir && open && Objects.equals(cell.blockKey(), curKey)) {
+                curBot = y;
+            } else {
+                if (open) {
+                    spans.add(spanWithBounds(curTemplate, curTop, curBot, false));
+                    open = false;
+                }
+                if (spans.size() + 1 >= MapColumn.MAX_SPANS) {
+                    spans.add(spanWithBounds(cell.template().get(), y, y, cell.occludesSide()));
+                    stoppedEarly = true;
+                    break;
+                }
+                open = true;
+                curTop = y;
+                curBot = y;
+                curKey = cell.blockKey();
+                curTemplate = cell.template().get();
+                prevWasAir = false;
+            }
+        }
+
+        if (!stoppedEarly && open) {
+            ProbeCell below = cellAt.apply(curBot - 1);
+            boolean grounded = below != null && below.occludesSide();
+            spans.add(spanWithBounds(curTemplate, curTop, curBot, grounded));
+        }
+
+        if (spans.size() == 1 && spans.getFirst().grounded() && spans.getFirst().topY() == best) {
+            return List.of();
+        }
+        return List.copyOf(spans);
+    }
+
+    private record WaterSample(int depth, BlockState bottom) { }
+
+    private static WaterSample scanWater(Snapshot s, int x, int startY, int z, BlockState top) {
+        int depth = 0;
+        BlockState bottom = top;
+        if (isWater(top)) {
+            for (int wy = startY; wy >= s.minY && depth < 16; wy--) {
+                BlockState wb = state(s, x, wy, z);
+                if (wb == null) break;
+                if (!isWater(wb)) {
+                    if (wb.canOcclude()) {
+                        bottom = wb;
+                        break;
+                    }
+                } else {
+                    depth++;
+                }
+            }
+        }
+        return new WaterSample(depth, bottom);
+    }
+
+    private static MapColumn.Span buildSpanTemplate(Snapshot s, BlockState top, int y, int wx, int wz, int x, int z,
+                                                      IdentityHashMap<BlockState, String[]> states,
+                                                      boolean water) {
+        WaterSample ws = water ? scanWater(s, x, y, z, top) : new WaterSample(0, top);
+        int depth = ws.depth();
+        BlockState bottom = ws.bottom();
+        int si = Math.max(0, Math.min(s.sections.length - 1, (y - s.minY) / 16));
+        Holder<Biome> holder = s.sections[si].getNoiseBiome(x >> 2, ((y - s.minY) & 15) >> 2, z >> 2);
+        int[] colors = blockColorsFor(bottom, holder, wx, wz);
+        String[] topStrings = states.computeIfAbsent(top, bs -> new String[]{BuiltInRegistries.BLOCK.getKey(bs.getBlock()).toString(), bs.toString()});
+        String[] bottomStrings = water
+                ? states.computeIfAbsent(bottom, bs -> new String[]{BuiltInRegistries.BLOCK.getKey(bs.getBlock()).toString(), bs.toString()})
+                : topStrings;
+        int waterColor = holder.value().getWaterColor();
+        return new MapColumn.Span(y, y, topStrings[0], bottomStrings[1], colors[0], colors[1], colors[2],
+                depth, waterColor, water, 0xff000000 | colors[0]);
+    }
+
     static MapColumn scan(Snapshot s, int layer, int x, int z, IdentityHashMap<BlockState, String[]> states, IdentityHashMap<Holder<Biome>, String> biomes) {
         int wx = s.cx * 16 + x, wz = s.cz * 16 + z;
         int low = layer < 0 ? s.minY : s.minY + layer * s.layerHeight;
@@ -154,19 +315,16 @@ final class ColumnScanner {
             int legend = solid ? 0x303030 : 0x505050;
             return new MapColumn(wx, wz, low, solid ? "yangworldmap:solid" : "yangworldmap:no_floor", "", 0, -1, s.time, 0xff000000 | legend, "", legend, 0, legend, "", 0xffffff, 0);
         }
-        int depth = 0; BlockState bottom = top;
-        if (top.getFluidState().is(Fluids.WATER) || top.getFluidState().is(Fluids.FLOWING_WATER)) {
-            for (int y = best; y >= s.minY && depth < 16; y--) {
-                BlockState b = state(s, x, y, z);
-                if (b == null) break;
-                if (!b.getFluidState().is(Fluids.WATER) && !b.getFluidState().is(Fluids.FLOWING_WATER)) { if (b.canOcclude()) { bottom = b; break; } } else depth++;
-            }
-        }
+        WaterSample ws = scanWater(s, x, best, z, top);
+        int depth = ws.depth();
+        BlockState bottom = ws.bottom();
         int si = Math.max(0, Math.min(s.sections.length - 1, (best - s.minY) / 16));
         Holder<Biome> holder = s.sections[si].getNoiseBiome(x >> 2, ((best - s.minY) & 15) >> 2, z >> 2);
         String biome = biomes.computeIfAbsent(holder, h -> h.unwrapKey().map(k -> k.identifier().toString()).orElse("minecraft:plains"));
-        int base = bottom.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col;
-        int mapColor = base;
+        int[] colors = blockColorsFor(bottom, holder, wx, wz);
+        int base = colors[0];
+        int mapColor = colors[1];
+        int tint = colors[2];
         int waterColor = holder.value().getWaterColor();
         if (overlayAlpha > 0) {
             if (depth > 0) {
@@ -179,14 +337,29 @@ final class ColumnScanner {
         String block = states.computeIfAbsent(top, b -> new String[]{BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString(), b.toString()})[0];
         String[] bottomStrings = states.computeIfAbsent(bottom, b -> new String[]{BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString(), b.toString()});
         String under = bottomStrings[0];
-        int tint = 0xffffff;
-        var b = bottom.getBlock();
-        if (b == net.minecraft.world.level.block.Blocks.GRASS_BLOCK || b == net.minecraft.world.level.block.Blocks.SHORT_GRASS || b == net.minecraft.world.level.block.Blocks.FERN || b == net.minecraft.world.level.block.Blocks.TALL_GRASS || b == net.minecraft.world.level.block.Blocks.LARGE_FERN || b == net.minecraft.world.level.block.Blocks.BUSH || b == net.minecraft.world.level.block.Blocks.SUGAR_CANE) tint = base = holder.value().getGrassColor(wx, wz);
-        else if (b == net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES || b == net.minecraft.world.level.block.Blocks.BIRCH_LEAVES) tint = base = b == net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES ? BlockColors.spruceLeafTint() : BlockColors.birchLeafTint();
-        else if (b == net.minecraft.world.level.block.Blocks.OAK_LEAVES || b == net.minecraft.world.level.block.Blocks.JUNGLE_LEAVES || b == net.minecraft.world.level.block.Blocks.ACACIA_LEAVES || b == net.minecraft.world.level.block.Blocks.DARK_OAK_LEAVES || b == net.minecraft.world.level.block.Blocks.MANGROVE_LEAVES || b == net.minecraft.world.level.block.Blocks.VINE) tint = base = holder.value().getFoliageColor();
         int light = -1, lightY = best + 1, lightSection = Math.floorDiv(lightY - s.minY, 16);
         if (lightSection >= 0 && lightSection < s.lights.length && s.lights[lightSection] != null)
             light = s.lights[lightSection].get(x, Math.floorMod(lightY - s.minY, 16), z);
-        return new MapColumn(wx, wz, best, block, biome, depth, light, s.time, 0xff000000 | base, under, base, waterColor, mapColor, bottomStrings[1], tint, layer < 0 ? 0 : high - best);
+        List<MapColumn.Span> spans = List.of();
+        if (layer < 0 && !isWater(top)) {
+            int minScanY = Math.max(s.minY, best - MAX_OVERHANG_SCAN);
+            MapColumn.Span topSpan = new MapColumn.Span(best, best, block, bottomStrings[1], base, mapColor, tint, depth, waterColor, false, 0xff000000 | base);
+            ProbeCell topCell = new ProbeCell(true, occludesSide(top), false, top.getBlock(), () -> topSpan);
+            spans = extractSpans(best, minScanY, topCell, y -> {
+                if (y < s.minY) return null;
+                BlockState bs = state(s, x, y, z);
+                if (!isIsoSolid(bs)) return new ProbeCell(false, false, false, null, null);
+                boolean waterAtY = isWater(bs);
+                Supplier<MapColumn.Span> lazy = y < minScanY ? () -> null
+                        : () -> buildSpanTemplate(s, bs, y, wx, wz, x, z, states, waterAtY);
+                return new ProbeCell(true, occludesSide(bs), waterAtY, bs.getBlock(), lazy);
+            }, y -> {
+                if (x > 0 && !occludesSide(state(s, x - 1, y, z))) return true;
+                if (x < 15 && !occludesSide(state(s, x + 1, y, z))) return true;
+                if (z > 0 && !occludesSide(state(s, x, y, z - 1))) return true;
+                return z < 15 && !occludesSide(state(s, x, y, z + 1));
+            });
+        }
+        return new MapColumn(wx, wz, best, block, biome, depth, light, s.time, 0xff000000 | base, under, base, waterColor, mapColor, bottomStrings[1], tint, layer < 0 ? 0 : high - best, spans);
     }
 }
