@@ -32,6 +32,10 @@ public final class MapUi {
     private static String customOffsetKey = "";
     private static final int INFORMATION_SHRINK_TICKS = 40;
     private static int informationBand, informationBandShrink;
+    private record MinimapFitKey(String information, boolean enlarged, int guiW, int guiH,
+                                 long settingsRevision, String instance, String dimension) {}
+    private static MinimapFitKey cachedFitKey;
+    private static MinimapSizing.Fit cachedFit;
     private static String scaleCacheKey = "";
     private static long scaleCacheAt;
     private static Double targetScale;
@@ -456,16 +460,26 @@ public final class MapUi {
         String activePreset=c.settings().text("minimap.preset.active",instance,c.dimension());
         boolean usePreset=!"none".equals(activePreset);
         String preset = "minimap.preset."+activePreset+".";
-        String sizeKey = usePreset?preset+"size":"minimap.size";
-        int candidate = c.settings().integer(sizeKey, instance, c.dimension());
-        var sizeLimit=MinimapSizing.sizeLimit(c.settings(),instance,c.dimension(),sizeKey);
         var window=net.minecraft.client.Minecraft.getInstance().getWindow();
-        boolean autoSize=c.settings().bool("minimap.autoSize",instance,c.dimension());
         boolean enlarged=moe.liar.yangworldmap.client.MapKeys.isHeld("enlarge");
+        int guiW = window.getGuiScaledWidth(), guiH = window.getGuiScaledHeight();
+        long settingsRev = c.settings().revision();
         String information=hudInformation();
-        var fit=MinimapSizing.fit(candidate,autoSize,enlarged,sizeLimit,window.getGuiScaledWidth(),window.getGuiScaledHeight(),information);
+        MinimapFitKey fitKey = new MinimapFitKey(information, enlarged, guiW, guiH, settingsRev, instance, c.dimension());
+        MinimapSizing.Fit fit;
+        if (fitKey.equals(cachedFitKey)) {
+            fit = cachedFit;
+        } else {
+            String sizeKey = usePreset?preset+"size":"minimap.size";
+            int candidate = c.settings().integer(sizeKey, instance, c.dimension());
+            boolean autoSize=c.settings().bool("minimap.autoSize",instance,c.dimension());
+            var sizeLimit=MinimapSizing.sizeLimit(c.settings(),instance,c.dimension(),sizeKey);
+            fit = MinimapSizing.fit(candidate,autoSize,enlarged,sizeLimit,guiW,guiH,information);
+            cachedFitKey = fitKey;
+            cachedFit = fit;
+        }
         int size=fit.size();
-        int infoHeight=reservedInformationHeight(fit.informationHeight(),Math.max(0,window.getGuiScaledHeight()-8-size));
+        int infoHeight=reservedInformationHeight(fit.informationHeight(),Math.max(0,guiH-8-size));
         String anchor = c.settings().text(usePreset?preset+"position":"minimap.position", instance, c.dimension());
         String offsetKey = instance + "\0" + c.dimension() + "\0" + activePreset + "\0" + c.settings().revision();
         if("custom".equals(anchor) && (minimap==null || !offsetKey.equals(customOffsetKey))) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); customOffsetKey=offsetKey; }
@@ -522,6 +536,20 @@ public final class MapUi {
         else if(needed==informationBand) informationBandShrink=0;
         return informationBand;
     }
-    public static void disconnect() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; customOffsetKey=""; WaypointEditor.disconnect(); STATE.reset(); MapWidgets.closeMinimapCache(); MapWidgets.closeIsometricCache(); }
-    public static void refreshHud() { if (minimap != null) { minimap.close(); minimap = null; } if (navigationHud != null) { navigationHud.close(); navigationHud = null; } informationBand=0; informationBandShrink=0; customOffsetKey=""; }
+    public static void disconnect() {
+        refreshHud();
+        WaypointEditor.disconnect();
+        STATE.reset();
+        MapWidgets.closeMinimapCache();
+        MapWidgets.closeIsometricCache();
+    }
+    public static void refreshHud() {
+        if (minimap != null) { minimap.close(); minimap = null; }
+        if (navigationHud != null) { navigationHud.close(); navigationHud = null; }
+        informationBand = 0;
+        informationBandShrink = 0;
+        cachedFitKey = null;
+        cachedFit = null;
+        customOffsetKey = "";
+    }
 }

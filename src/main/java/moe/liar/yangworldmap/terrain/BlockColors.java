@@ -15,7 +15,9 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -29,6 +31,7 @@ final class BlockColors {
 
     private static final long STEP_NANOS = 500_000L;
     private final ConcurrentMap<String, TextureColor> textures = new ConcurrentHashMap<>();
+    private final Map<TextureAtlasSprite, long[]> spriteTotals = new IdentityHashMap<>();
     private final ArrayDeque<BlockState> queue = new ArrayDeque<>();
     private boolean initialized;
     private volatile boolean complete;
@@ -54,7 +57,7 @@ final class BlockColors {
             if (birchTint != null) birchLeafTint = birchTint.color(Blocks.BIRCH_LEAVES.defaultBlockState()) & 0xffffff;
         }
         beginFingerprint(sources);
-        textures.clear(); queue.clear();
+        textures.clear(); spriteTotals.clear(); queue.clear();
         List<BlockState> states = new ArrayList<>();
         for (var block : BuiltInRegistries.BLOCK) states.addAll(block.getStateDefinition().getPossibleStates());
         states.sort(java.util.Comparator.comparing(BlockState::toString));
@@ -74,6 +77,7 @@ final class BlockColors {
         }
         if (!complete && queue.isEmpty()) {
             paletteVersion = endFingerprint();
+            spriteTotals.clear();
             complete = true;
         }
     }
@@ -96,7 +100,7 @@ final class BlockColors {
 
     private long endFingerprint() { return java.nio.ByteBuffer.wrap(paletteDigest.digest()).getLong(); }
 
-    private static TextureColor sample(BlockState state) {
+    private TextureColor sample(BlockState state) {
         try {
             var model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
             List<BlockStateModelPart> parts = new ArrayList<>();
@@ -109,17 +113,31 @@ final class BlockColors {
                     BakedQuad.MaterialInfo material = quad.materialInfo();
                     TextureAtlasSprite sprite = material.sprite();
                     if (sprite.contents().name().equals(MissingTextureAtlasSprite.getLocation())) continue;
-                    int width = sprite.contents().width(), height = sprite.contents().height(), t = material.isTinted() ? 1 : 0;
-                    for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-                        int pixel = sprite.getPixelARGB(0, x, y), a = pixel >>> 24;
-                        alpha[t] += a; red[t] += (long) (pixel >> 16 & 255) * a; green[t] += (long) (pixel >> 8 & 255) * a; blue[t] += (long) (pixel & 255) * a;
-                    }
+                    long[] totals = spriteTotals.computeIfAbsent(sprite, BlockColors::measureSprite);
+                    int t = material.isTinted() ? 1 : 0;
+                    red[t] += totals[0];
+                    green[t] += totals[1];
+                    blue[t] += totals[2];
+                    alpha[t] += totals[3];
                 }
             }
             return alpha[0] + alpha[1] > 0 ? new TextureColor(red, green, blue, alpha) : null;
         } catch (RuntimeException ignored) {
             return null; // Map-color fallback for unsupported custom models.
         }
+    }
+
+    private static long[] measureSprite(TextureAtlasSprite sprite) {
+        int width = sprite.contents().width(), height = sprite.contents().height();
+        long r = 0, g = 0, b = 0, a = 0;
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int pixel = sprite.getPixelARGB(0, x, y), pa = pixel >>> 24;
+            a += pa;
+            r += (long) (pixel >> 16 & 255) * pa;
+            g += (long) (pixel >> 8 & 255) * pa;
+            b += (long) (pixel & 255) * pa;
+        }
+        return new long[]{r, g, b, a};
     }
 
     private int resolveBaseRgb(String block, String stateKey, int rawTint, int baseColor, int mapColor,

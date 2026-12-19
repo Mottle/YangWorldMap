@@ -35,6 +35,9 @@ public final class EntityRadar {
     private ClientLevel snapshotLevel;
     private String snapshotInstance;
     private String selectedTarget;
+    private record RulesKey(ClientLevel level, MapSettings settings, String instance, int layer, boolean cave, long settingsRevision) {}
+    private RulesKey cachedRulesKey;
+    private Rules cachedRules;
     private int age = SNAPSHOT_TICKS;
 
     /** Optional selected/tracked entity UUID; it survives {@link #clear()}, callers clear it when selection ends. */
@@ -49,7 +52,16 @@ public final class EntityRadar {
         }
         String dimension = level.dimension().identifier().toString();
         if (!settings.bool("radar.enabled", instance, dimension)) { clear(); return; }
-        Rules rules = new Rules(level, player, settings, instance, dimension, layer, cave);
+        long rev = settings.revision();
+        RulesKey key = new RulesKey(level, settings, instance, layer, cave, rev);
+        Rules rules;
+        if (key.equals(cachedRulesKey)) {
+            rules = cachedRules;
+        } else {
+            rules = new Rules(level, settings, instance, dimension, layer, cave);
+            cachedRulesKey = key;
+            cachedRules = rules;
+        }
 
         // Validate the actual currently tracked entity every tick, including between scans.
         // Entity IDs may be reused, so both object identity and UUID must match.
@@ -60,7 +72,7 @@ public final class EntityRadar {
             Entity entity = tracked.get(contact.id());
             if (entity == null || level.getEntity(entity.getId()) != entity
                     || !entity.getUUID().toString().equals(contact.id())) continue;
-            RadarContact refreshed = rules.contact(entity);
+            RadarContact refreshed = rules.contact(entity, player);
             if (refreshed == null) continue;
             // Keep sampled positions, but apply policy, name and category changes immediately.
             valid.add(new RadarContact(contact.id(), refreshed.name(), refreshed.type(), refreshed.category(),
@@ -83,7 +95,7 @@ public final class EntityRadar {
                 .thenComparingDouble(Candidate::distanceSquared).thenComparing(c -> c.contact().id());
         java.util.PriorityQueue<Candidate> best = new java.util.PriorityQueue<>(MAX_CONTACTS, order.reversed());
         for (Entity entity : level.entitiesForRendering()) {
-            RadarContact contact = rules.contact(entity);
+            RadarContact contact = rules.contact(entity, player);
             if (contact == null) continue;
             double dx = entity.getX() - player.getX(), dz = entity.getZ() - player.getZ();
             int priority = Objects.equals(selectedTarget, contact.id()) ? 0 : entity instanceof Player ? 1 : 2;
@@ -127,26 +139,24 @@ public final class EntityRadar {
     public void clear() {
         contacts = List.of(); previous = Map.of(); tracked = Map.of();
         // The selected target belongs to the caller (MapClient); a level change or a disabled radar keeps it.
-        snapshotLevel = null; snapshotInstance = null; age = SNAPSHOT_TICKS;
+        snapshotLevel = null; snapshotInstance = null; cachedRulesKey = null; cachedRules = null; age = SNAPSHOT_TICKS;
     }
 
     private record Candidate(Entity entity, RadarContact contact, int priority, double distanceSquared) {}
 
     private static final class Rules {
         final ClientLevel level;
-        final LocalPlayer player;
-        final MapSettings settings;
-        final String instance, dimension, mode;
+        final String mode;
         final int layer, layerHeight, vertical;
         final boolean cave, facing, names, playerNames;
+        final boolean showInvisible, showOthers, showSneaking, playerShowSneaking, showSpectators;
         final double range;
         final JsonObject overrides;
         final Map<String, Boolean> categories = new HashMap<>();
         final Map<String, Boolean> serverDenials = new HashMap<>();
 
-        Rules(ClientLevel level, LocalPlayer player, MapSettings settings, String instance, String dimension, int layer, boolean cave) {
-            this.level = level; this.player = player; this.settings = settings; this.instance = instance;
-            this.dimension = dimension; this.layer = layer; this.cave = cave;
+        Rules(ClientLevel level, MapSettings settings, String instance, String dimension, int layer, boolean cave) {
+            this.level = level; this.layer = layer; this.cave = cave;
             range = settings.integer("radar.horizontalRange", instance, dimension);
             vertical = settings.integer("radar.verticalRange", instance, dimension);
             layerHeight = Math.max(1, settings.integer("cave.layerHeight", instance, dimension));
@@ -155,6 +165,11 @@ public final class EntityRadar {
             facing = settings.bool("radar.showFacing", instance, dimension);
             names = settings.bool("radar.showNames", instance, dimension);
             playerNames = settings.bool("player.showNames", instance, dimension);
+            showInvisible = settings.bool("radar.showInvisible", instance, dimension);
+            showOthers = settings.bool("player.showOthers", instance, dimension);
+            showSneaking = settings.bool("radar.showSneaking", instance, dimension);
+            playerShowSneaking = settings.bool("player.showSneaking", instance, dimension);
+            showSpectators = settings.bool("radar.showSpectators", instance, dimension);
             for (String category : CATEGORIES) {
                 var effective = settings.effective("radar.category." + category, instance, dimension);
                 categories.put(category, Boolean.TRUE.equals(effective.value()));
@@ -163,7 +178,7 @@ public final class EntityRadar {
             }
         }
 
-        RadarContact contact(Entity entity) {
+        RadarContact contact(Entity entity, LocalPlayer player) {
             if (entity == player || entity.level() != level || entity.isRemoved() || !entity.isAlive()) return null;
             double dx = entity.getX() - player.getX(), dz = entity.getZ() - player.getZ();
             if (dx * dx + dz * dz > range * range) return null;
@@ -173,12 +188,11 @@ public final class EntityRadar {
             if (cave && (layer < 0 || entityLayer != layer)) return null;
             String original = category(entity);
             if (serverDenials.get(original)) return null;
-            if (entity.isInvisible() && !settings.bool("radar.showInvisible", instance, dimension)) return null;
+            if (entity.isInvisible() && !showInvisible) return null;
             if (entity instanceof Player) {
-                if (!settings.bool("player.showOthers", instance, dimension)) return null;
-                if (entity.isInvisible() && !settings.bool("player.showInvisible", instance, dimension)) return null;
-                if ((entity.isShiftKeyDown() || entity.isCrouching()) && (!settings.bool("radar.showSneaking", instance, dimension) || !settings.bool("player.showSneaking", instance, dimension))) return null;
-                if (entity.isSpectator() && !settings.bool("radar.showSpectators", instance, dimension)) return null;
+                if (!showOthers) return null;
+                if ((entity.isShiftKeyDown() || entity.isCrouching()) && (!showSneaking || !playerShowSneaking)) return null;
+                if (entity.isSpectator() && !showSpectators) return null;
             }
             String type = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
             String category = original;
