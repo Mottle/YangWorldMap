@@ -96,30 +96,30 @@ final class MapOverlayRenderer {
         r.text(label, x, y, 0xffffffff, true);
     }
 
-    static void fillRectOutline(UiRenderContext r, PixelRect clip, int x0, int y0, int x1, int y1, int fillColor, int outlineColor) {
+    static void fillRectOutline(GuiQuadBatch batch, PixelRect clip, int x0, int y0, int x1, int y1, int fillColor, int outlineColor) {
         int left = Math.max(clip.x(), x0);
         int top = Math.max(clip.y(), y0);
         int right = Math.min(clip.right(), x1);
         int bottom = Math.min(clip.bottom(), y1);
         if (right <= left || bottom <= top) return;
-        if (fillColor != 0) r.fill(left, top, right - left, bottom - top, fillColor);
+        if (fillColor != 0) batch.rect(left, top, right - left, bottom - top, fillColor);
         if (outlineColor != 0 && (right - left) >= 2 && (bottom - top) >= 2) {
-            if (y0 >= clip.y() && y0 < clip.bottom()) r.fill(left, y0, right - left, 1, outlineColor);
-            if (y1 - 1 >= clip.y() && y1 - 1 < clip.bottom()) r.fill(left, y1 - 1, right - left, 1, outlineColor);
-            if (x0 >= clip.x() && x0 < clip.right()) r.fill(x0, top, 1, bottom - top, outlineColor);
-            if (x1 - 1 >= clip.x() && x1 - 1 < clip.right()) r.fill(x1 - 1, top, 1, bottom - top, outlineColor);
+            if (y0 >= clip.y() && y0 < clip.bottom()) batch.rect(left, y0, right - left, 1, outlineColor);
+            if (y1 - 1 >= clip.y() && y1 - 1 < clip.bottom()) batch.rect(left, y1 - 1, right - left, 1, outlineColor);
+            if (x0 >= clip.x() && x0 < clip.right()) batch.rect(x0, top, 1, bottom - top, outlineColor);
+            if (x1 - 1 >= clip.x() && x1 - 1 < clip.right()) batch.rect(x1 - 1, top, 1, bottom - top, outlineColor);
         }
     }
 
-    static void drawProjectedBox(UiRenderContext r, PixelRect b, MapViewState s, double minX, double minZ, double maxX, double maxZ, double y, int color) {
+    static void drawProjectedBox(GuiQuadBatch batch, PixelRect b, MapViewState s, double minX, double minZ, double maxX, double maxZ, double y, int color) {
         double[] c00 = MapWidgets.project(b, s, minX, minZ, y);
         double[] c10 = MapWidgets.project(b, s, maxX, minZ, y);
         double[] c11 = MapWidgets.project(b, s, maxX, maxZ, y);
         double[] c01 = MapWidgets.project(b, s, minX, maxZ, y);
-        line(r, c00[0], c00[1], c10[0], c10[1], color);
-        line(r, c10[0], c10[1], c11[0], c11[1], color);
-        line(r, c11[0], c11[1], c01[0], c01[1], color);
-        line(r, c01[0], c01[1], c00[0], c00[1], color);
+        batch.line(b, c00[0], c00[1], c10[0], c10[1], color);
+        batch.line(b, c10[0], c10[1], c11[0], c11[1], color);
+        batch.line(b, c11[0], c11[1], c01[0], c01[1], color);
+        batch.line(b, c01[0], c01[1], c00[0], c00[1], color);
     }
 
     static MapClient.Claim claimAt(MapClient m, String d, int bx, int bz) {
@@ -188,29 +188,21 @@ final class MapOverlayRenderer {
         return shown;
     }
 
-    static void dot(UiRenderContext r, double x, double y, int size, int color) {
-        r.fill(MapWidgets.ir(x) - size / 2, MapWidgets.ir(y) - size / 2, size, size, MapWidgets.color(color));
-    }
-
-    static void waypointMarker(UiRenderContext r, Waypoint w, double x, double y, int size) {
-        waypointMarker(r, w, x, y, size, 255);
-    }
-
-    static void waypointMarker(UiRenderContext r, Waypoint w, double x, double y, int size, int alpha) {
+    static void waypointMarker(GuiQuadBatch batch, UiRenderContext r,
+                               Waypoint w, double x, double y, int size, int alpha) {
         if (alpha <= 0) return;
         int c = MapWidgets.withAlpha(w.color, alpha);
         if (w.icon == null || w.icon.isBlank()) {
-            r.fill(MapWidgets.ir(x) - size / 2, MapWidgets.ir(y) - size / 2, size, size, c);
+            batch.rect(MapWidgets.ir(x) - size / 2, MapWidgets.ir(y) - size / 2, size, size, c);
         } else {
-            r.text(w.icon, MapWidgets.ir(x) - Minecraft.getInstance().font.width(w.icon) / 2, MapWidgets.ir(y) - 4, c, true);
+            int tx = MapWidgets.ir(x) - Minecraft.getInstance().font.width(w.icon) / 2;
+            int ty = MapWidgets.ir(y) - 4;
+            batch.defer(() -> r.text(w.icon, tx, ty, c, true));
         }
     }
 
-    static void radarMarker(UiRenderContext r, MapClient m, RadarContact contact, double x, double y, String dimension) {
-        radarMarker(r, m, contact, x, y, dimension, 255);
-    }
-
-    static void radarMarker(UiRenderContext r, MapClient m, RadarContact contact, double x, double y, String dimension, int hudAlpha) {
+    static void radarMarker(GuiQuadBatch batch, PixelRect clip, UiRenderContext r,
+                            MapClient m, RadarContact contact, double x, double y, String dimension, int hudAlpha) {
         if (hudAlpha <= 0) return;
         var position = m.currentPosition();
         Double py = position == null ? null : position.y();
@@ -226,10 +218,17 @@ final class MapOverlayRenderer {
                 if (player.getUUID().toString().equals(contact.id())) {
                     try {
                         var texture = player.getSkin().body().texturePath();
-                        var rect = new PixelRect(MapWidgets.ir(x) - 4, MapWidgets.ir(y) - 4, 8, 8);
-                        r.textureTinted(texture, rect, 8f / 64, 8f / 64, 16f / 64, 16f / 64, (alpha << 24) | 0xffffff);
-                        r.textureTinted(texture, rect, 40f / 64, 8f / 64, 48f / 64, 16f / 64, (alpha << 24) | 0xffffff);
-                        avatar = true;
+                        if (texture != null) {
+                            var rect = new PixelRect(MapWidgets.ir(x) - 4, MapWidgets.ir(y) - 4, 8, 8);
+                            int tint = (alpha << 24) | 0xffffff;
+                            batch.defer(() -> {
+                                try {
+                                    r.textureTinted(texture, rect, 8f / 64, 8f / 64, 16f / 64, 16f / 64, tint);
+                                    r.textureTinted(texture, rect, 40f / 64, 8f / 64, 48f / 64, 16f / 64, tint);
+                                } catch (RuntimeException ignored) { }
+                            });
+                            avatar = true;
+                        }
                     } catch (RuntimeException ignored) { }
                     break;
                 }
@@ -237,66 +236,45 @@ final class MapOverlayRenderer {
         }
         if (!avatar) {
             if (difference > 4) {
-                line(r, x, y - 4, x - 4, y + 3, markerColor);
-                line(r, x, y - 4, x + 4, y + 3, markerColor);
-                line(r, x - 4, y + 3, x + 4, y + 3, markerColor);
+                batch.line(clip, x, y - 4, x - 4, y + 3, markerColor);
+                batch.line(clip, x, y - 4, x + 4, y + 3, markerColor);
+                batch.line(clip, x - 4, y + 3, x + 4, y + 3, markerColor);
             } else if (difference < -4) {
-                line(r, x, y + 4, x - 4, y - 3, markerColor);
-                line(r, x, y + 4, x + 4, y - 3, markerColor);
-                line(r, x - 4, y - 3, x + 4, y - 3, markerColor);
+                batch.line(clip, x, y + 4, x - 4, y - 3, markerColor);
+                batch.line(clip, x, y + 4, x + 4, y - 3, markerColor);
+                batch.line(clip, x - 4, y - 3, x + 4, y - 3, markerColor);
             } else {
                 int s = "player".equals(contact.category()) ? 5 : 4;
-                r.fill(MapWidgets.ir(x) - 2, MapWidgets.ir(y) - 2, s, s, markerColor);
+                batch.rect(MapWidgets.ir(x) - 2, MapWidgets.ir(y) - 2, s, s, markerColor);
             }
         }
         if (MapWidgets.bool(m, "radar.showHeightDifference", dimension) && py != null && Math.abs(contact.y() - py) > 4) {
-            r.text(contact.y() > py ? "↑" : "↓", MapWidgets.ir(x) + 3, MapWidgets.ir(y) - 6, markerColor, true);
+            String arrow = contact.y() > py ? "↑" : "↓";
+            int tx = MapWidgets.ir(x) + 3, ty = MapWidgets.ir(y) - 6;
+            batch.defer(() -> r.text(arrow, tx, ty, markerColor, true));
         }
     }
 
-    static void playerArrow(UiRenderContext r, double x, double y, double yaw) {
-        playerArrow(r, x, y, yaw, 255);
-    }
-
-    static void playerArrow(UiRenderContext r, double x, double y, double yaw, int alpha) {
+    static void playerArrow(GuiQuadBatch batch, PixelRect clip, double x, double y, double yaw, int alpha) {
         if (alpha <= 0) return;
         double a = Math.toRadians(yaw);
         double dx = -Math.sin(a);
         double dz = Math.cos(a);
         int shadow = MapWidgets.withAlpha(0x0b0d10, Math.min(255, alpha));
         int fill = MapWidgets.withAlpha(0xffffff, alpha);
-        line(r, x + dx * 6, y + dz * 6 + 1, x - dx * 4 - dz * 3, y - dz * 4 + dx * 3 + 1, shadow);
-        line(r, x + dx * 6, y + dz * 6 + 1, x - dx * 4 + dz * 3, y - dz * 4 - dx * 3 + 1, shadow);
-        line(r, x + dx * 6, y + dz * 6, x - dx * 4 - dz * 3, y - dz * 4 + dx * 3, fill);
-        line(r, x + dx * 6, y + dz * 6, x - dx * 4 + dz * 3, y - dz * 4 - dx * 3, fill);
+        batch.line(clip, x + dx * 6, y + dz * 6 + 1, x - dx * 4 - dz * 3, y - dz * 4 + dx * 3 + 1, shadow);
+        batch.line(clip, x + dx * 6, y + dz * 6 + 1, x - dx * 4 + dz * 3, y - dz * 4 - dx * 3 + 1, shadow);
+        batch.line(clip, x + dx * 6, y + dz * 6, x - dx * 4 - dz * 3, y - dz * 4 + dx * 3, fill);
+        batch.line(clip, x + dx * 6, y + dz * 6, x - dx * 4 + dz * 3, y - dz * 4 - dx * 3, fill);
     }
 
     static void line(UiRenderContext r, double x1, double y1, double x2, double y2, int color) {
-        PixelRect clip = r.clip();
-        double dx = x2 - x1;
-        double dy = y2 - y1;
-        double[] range = {0, 1};
-        if (!clipLine(-dx, x1 - clip.x(), range)
-                || !clipLine(dx, clip.right() - 1 - x1, range)
-                || !clipLine(-dy, y1 - clip.y(), range)
-                || !clipLine(dy, clip.bottom() - 1 - y1, range)) {
-            return;
-        }
-        x2 = x1 + dx * range[1];
-        y2 = y1 + dy * range[1];
-        x1 += dx * range[0];
-        y1 += dy * range[0];
-        int n = Math.min(4096, (int) Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1))));
-        if (n == 0) {
-            dot(r, x1, y1, 1, color);
-            return;
-        }
-        for (int i = 0; i <= n; i++) {
-            dot(r, x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n, 1, color);
-        }
+        GuiQuadBatch batch = new GuiQuadBatch();
+        batch.line(r.clip(), x1, y1, x2, y2, color);
+        batch.flush(r);
     }
 
-    private static boolean clipLine(double p, double q, double[] t) {
+    static boolean clipLine(double p, double q, double[] t) {
         if (p == 0) return q >= 0;
         double v = q / p;
         if (p < 0) {
@@ -345,17 +323,17 @@ final class MapOverlayRenderer {
         }
     }
 
-    static void grid(UiRenderContext r, PixelRect b, MapViewState s, int spacing, int color) {
+    static void grid(GuiQuadBatch batch, PixelRect b, MapViewState s, int spacing, int color) {
         if (spacing * s.zoom < 5) return;
         double left = s.centerX - b.width() / 2.0 / s.zoom;
         double right = s.centerX + b.width() / 2.0 / s.zoom;
         double top = s.centerZ - b.height() / 2.0 / s.zoom;
         double bottom = s.centerZ + b.height() / 2.0 / s.zoom;
         for (double x = Math.ceil(left / spacing) * spacing; x <= right; x += spacing) {
-            r.fill(MapWidgets.ir(MapWidgets.cx(b) + (x - s.centerX) * s.zoom), b.y(), 1, b.height(), color);
+            batch.rect(MapWidgets.ir(MapWidgets.cx(b) + (x - s.centerX) * s.zoom), b.y(), 1, b.height(), color);
         }
         for (double z = Math.ceil(top / spacing) * spacing; z <= bottom; z += spacing) {
-            r.fill(b.x(), MapWidgets.ir(MapWidgets.cy(b) + (z - s.centerZ) * s.zoom), b.width(), 1, color);
+            batch.rect(b.x(), MapWidgets.ir(MapWidgets.cy(b) + (z - s.centerZ) * s.zoom), b.width(), 1, color);
         }
     }
 
@@ -407,24 +385,27 @@ final class MapOverlayRenderer {
     static void overlays(WidgetContext c, MapClient m, MapViewState s, String d) {
         PixelRect b = c.bounds();
         UiRenderContext r = c.render();
+        GuiQuadBatch batch = new GuiQuadBatch();
         List<PixelRect> labels = new ArrayList<>();
         if (!s.isometric) {
-            renderFlatOverlays(r, b, m, s, d);
+            renderFlatOverlays(batch, r, b, m, s, d);
         } else if (s.showClaims) {
             for (var claim : m.claims()) {
                 if (Objects.equals(claim.dimension(), d)) {
-                    drawProjectedBox(r, b, s, claim.minX(), claim.minZ(), claim.maxX() + 1, claim.maxZ() + 1, 64, MapWidgets.withAlpha(claim.color(), 220));
+                    drawProjectedBox(batch, b, s, claim.minX(), claim.minZ(), claim.maxX() + 1, claim.maxZ() + 1, 64, MapWidgets.withAlpha(claim.color(), 220));
                 }
             }
         }
-        renderMeasurement(r, b, s, d);
-        renderChunkSelection(r, b, s, d);
-        renderCursorHighlight(c, r, b, s, d);
-        renderWaypoints(c, r, b, m, s, d, labels);
-        renderEntitiesAndPlayer(c, r, b, m, s, d);
+        renderMeasurement(batch, r, b, s, d);
+        renderChunkSelection(batch, r, b, s, d);
+        renderCursorHighlight(c, batch, b, s, d);
+        renderWaypoints(c, batch, r, b, m, s, d, labels);
+        renderEntities(c, batch, r, b, m, s, d);
+        batch.flushAll(r);
+        renderPlayerArrow(c, batch, r, b, m, s, d);
     }
 
-    private static void renderFlatOverlays(UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String d) {
+    private static void renderFlatOverlays(GuiQuadBatch batch, UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String d) {
         double cxCenter = MapWidgets.cx(b);
         double cyCenter = MapWidgets.cy(b);
         if (MapWidgets.bool(m, "layers.slimeChunks", d) && 16 * s.zoom >= 4) {
@@ -442,25 +423,25 @@ final class MapOverlayRenderer {
                                 int y0 = MapWidgets.ir(cyCenter + (cz * 16 - s.centerZ) * s.zoom);
                                 int x1 = MapWidgets.ir(cxCenter + ((cx + 1) * 16 - s.centerX) * s.zoom);
                                 int y1 = MapWidgets.ir(cyCenter + ((cz + 1) * 16 - s.centerZ) * s.zoom);
-                                fillRectOutline(r, b, x0, y0, x1, y1, 0x3839d353, 0);
+                                fillRectOutline(batch, b, x0, y0, x1, y1, 0x3839d353, 0);
                             }
                         }
                     }
                 }
             }
         }
-        if (s.chunkGrid || MapWidgets.bool(m, "worldmap.chunkGrid", d)) grid(r, b, s, 16, 0x66555555);
-        if (s.regionGrid || MapWidgets.bool(m, "worldmap.regionGrid", d)) grid(r, b, s, 512, 0x99ffffff);
+        if (s.chunkGrid || MapWidgets.bool(m, "worldmap.chunkGrid", d)) grid(batch, b, s, 16, 0x66555555);
+        if (s.regionGrid || MapWidgets.bool(m, "worldmap.regionGrid", d)) grid(batch, b, s, 512, 0x99ffffff);
         if (Objects.equals(d, m.dimension()) && Minecraft.getInstance().level != null) {
             var border = Minecraft.getInstance().level.getWorldBorder();
             double left = cxCenter + (border.getMinX() - s.centerX) * s.zoom;
             double right = cxCenter + (border.getMaxX() - s.centerX) * s.zoom;
             double top = cyCenter + (border.getMinZ() - s.centerZ) * s.zoom;
             double bottom = cyCenter + (border.getMaxZ() - s.centerZ) * s.zoom;
-            if (left >= b.x() && left < b.right()) r.fill(MapWidgets.ir(left), b.y(), 1, b.height(), 0xffff6666);
-            if (right >= b.x() && right < b.right()) r.fill(MapWidgets.ir(right), b.y(), 1, b.height(), 0xffff6666);
-            if (top >= b.y() && top < b.bottom()) r.fill(b.x(), MapWidgets.ir(top), b.width(), 1, 0xffff6666);
-            if (bottom >= b.y() && bottom < b.bottom()) r.fill(b.x(), MapWidgets.ir(bottom), b.width(), 1, 0xffff6666);
+            if (left >= b.x() && left < b.right()) batch.rect(MapWidgets.ir(left), b.y(), 1, b.height(), 0xffff6666);
+            if (right >= b.x() && right < b.right()) batch.rect(MapWidgets.ir(right), b.y(), 1, b.height(), 0xffff6666);
+            if (top >= b.y() && top < b.bottom()) batch.rect(b.x(), MapWidgets.ir(top), b.width(), 1, 0xffff6666);
+            if (bottom >= b.y() && bottom < b.bottom()) batch.rect(b.x(), MapWidgets.ir(bottom), b.width(), 1, 0xffff6666);
         }
         List<Route> routes = new ArrayList<>(m.routes());
         routes.addAll(s.routes);
@@ -472,7 +453,7 @@ final class MapOverlayRenderer {
                     if (Objects.equals(a.dimension, d) && Objects.equals(p.dimension, d)) {
                         double[] aa = MapWidgets.point(b, s, a.x, a.z, a.y);
                         double[] pp = MapWidgets.point(b, s, p.x, p.z, p.y);
-                        line(r, aa[0], aa[1], pp[0], pp[1], 0xfff0c050);
+                        batch.line(b, aa[0], aa[1], pp[0], pp[1], 0xfff0c050);
                     }
                 }
             }
@@ -485,7 +466,7 @@ final class MapOverlayRenderer {
                     if (Objects.equals(a.dimension(), d) && Objects.equals(p.dimension(), d)) {
                         double[] aa = MapWidgets.point(b, s, a.x(), a.z(), a.y());
                         double[] pp = MapWidgets.point(b, s, p.x(), p.z(), p.y());
-                        line(r, aa[0], aa[1], pp[0], pp[1], 0xff65c4ed);
+                        batch.line(b, aa[0], aa[1], pp[0], pp[1], 0xff65c4ed);
                     }
                 }
             }
@@ -497,15 +478,19 @@ final class MapOverlayRenderer {
                 int y0 = MapWidgets.ir(cyCenter + (claim.minZ() - s.centerZ) * s.zoom);
                 int x1 = MapWidgets.ir(cxCenter + (claim.maxX() + 1 - s.centerX) * s.zoom);
                 int y1 = MapWidgets.ir(cyCenter + (claim.maxZ() + 1 - s.centerZ) * s.zoom);
-                fillRectOutline(r, b, x0, y0, x1, y1, MapWidgets.withAlpha(claim.color(), 48), MapWidgets.withAlpha(claim.color(), 210));
+                fillRectOutline(batch, b, x0, y0, x1, y1, MapWidgets.withAlpha(claim.color(), 48), MapWidgets.withAlpha(claim.color(), 210));
                 if (x1 - x0 >= 48 && y1 - y0 >= 16 && claim.label() != null && !claim.label().isBlank()) {
-                    drawMapLabel(r, b, Math.max(b.x() + 4, x0 + 2), Math.max(b.y() + 6, y0 + 8), claim.label(), MapWidgets.withAlpha(claim.color(), 255));
+                    double lx = Math.max(b.x() + 4, x0 + 2);
+                    double ly = Math.max(b.y() + 6, y0 + 8);
+                    String label = claim.label();
+                    int color = MapWidgets.withAlpha(claim.color(), 255);
+                    batch.defer(() -> drawMapLabel(r, b, lx, ly, label, color));
                 }
             }
         }
     }
 
-    private static void renderMeasurement(UiRenderContext r, PixelRect b, MapViewState s, String d) {
+    private static void renderMeasurement(GuiQuadBatch batch, UiRenderContext r, PixelRect b, MapViewState s, String d) {
         if (s.measurement.isEmpty()) return;
         double totalH = 0;
         double[] lastScreen = null;
@@ -519,19 +504,21 @@ final class MapOverlayRenderer {
                 totalH += Math.hypot(w.x - prev.x, w.z - prev.z);
                 double[] aa = MapWidgets.point(b, s, prev.x, prev.z, prev.y);
                 double[] pp = MapWidgets.point(b, s, w.x, w.z, w.y);
-                line(r, aa[0], aa[1], pp[0], pp[1], 0xff4ee2ec);
+                batch.line(b, aa[0], aa[1], pp[0], pp[1], 0xff4ee2ec);
             }
             double[] pt = MapWidgets.point(b, s, w.x, w.z, w.y);
-            if (b.contains(pt[0], pt[1])) dot(r, pt[0], pt[1], 5, 0xff4ee2ec);
+            if (b.contains(pt[0], pt[1])) batch.dot(pt[0], pt[1], 5, 0xff4ee2ec);
             lastScreen = pt;
             prev = w;
         }
         if (lastScreen != null && s.measurement.size() >= 2 && b.contains(lastScreen[0], lastScreen[1])) {
-            drawMapLabel(r, b, lastScreen[0], lastScreen[1], String.format(Locale.ROOT, "%.1f m", totalH), 0xff4ee2ec);
+            double lx = lastScreen[0], ly = lastScreen[1];
+            String text = String.format(Locale.ROOT, "%.1f m", totalH);
+            batch.defer(() -> drawMapLabel(r, b, lx, ly, text, 0xff4ee2ec));
         }
     }
 
-    private static void renderChunkSelection(UiRenderContext r, PixelRect b, MapViewState s, String d) {
+    private static void renderChunkSelection(GuiQuadBatch batch, UiRenderContext r, PixelRect b, MapViewState s, String d) {
         if (!s.hasChunkSelection(d)) return;
         int minX = s.selectionMinChunkX * 16;
         int minZ = s.selectionMinChunkZ * 16;
@@ -542,18 +529,19 @@ final class MapOverlayRenderer {
             int y0 = MapWidgets.ir(MapWidgets.cy(b) + (minZ - s.centerZ) * s.zoom);
             int x1 = MapWidgets.ir(MapWidgets.cx(b) + (maxX - s.centerX) * s.zoom);
             int y1 = MapWidgets.ir(MapWidgets.cy(b) + (maxZ - s.centerZ) * s.zoom);
-            fillRectOutline(r, b, x0, y0, x1, y1, 0x3858a6ff, 0xd858a6ff);
+            fillRectOutline(batch, b, x0, y0, x1, y1, 0x3858a6ff, 0xd858a6ff);
             int wChunks = s.selectionMaxChunkX - s.selectionMinChunkX + 1;
             int hChunks = s.selectionMaxChunkZ - s.selectionMinChunkZ + 1;
             String tag = Component.translatable("yangworldmap.ui.chunks_selected", s.selectedChunkCount(), wChunks, hChunks).getString();
-            drawMapLabel(r, b, Math.max(b.x() + 4, x0 + 2), Math.max(b.y() + 8, y0 + 8), tag, 0xff9ecbff);
+            double lx = Math.max(b.x() + 4, x0 + 2), ly = Math.max(b.y() + 8, y0 + 8);
+            batch.defer(() -> drawMapLabel(r, b, lx, ly, tag, 0xff9ecbff));
         } else {
             double hy = s.cursorY != null ? s.cursorY : 64.0;
-            drawProjectedBox(r, b, s, minX, minZ, maxX, maxZ, hy, 0xd858a6ff);
+            drawProjectedBox(batch, b, s, minX, minZ, maxX, maxZ, hy, 0xd858a6ff);
         }
     }
 
-    private static void renderCursorHighlight(WidgetContext c, UiRenderContext r, PixelRect b, MapViewState s, String d) {
+    private static void renderCursorHighlight(WidgetContext c, GuiQuadBatch batch, PixelRect b, MapViewState s, String d) {
         boolean lockedMenu = s.contextMenuOpen() && s.menuChunkX != null && s.menuChunkZ != null;
         Integer hlCx = lockedMenu
                 ? s.menuChunkX
@@ -574,25 +562,26 @@ final class MapOverlayRenderer {
                 int y0 = MapWidgets.ir(MapWidgets.cy(b) + (cMinZ - s.centerZ) * s.zoom);
                 int x1 = MapWidgets.ir(MapWidgets.cx(b) + (cMinX + 16 - s.centerX) * s.zoom);
                 int y1 = MapWidgets.ir(MapWidgets.cy(b) + (cMinZ + 16 - s.centerZ) * s.zoom);
-                fillRectOutline(r, b, x0, y0, x1, y1, chunkFill, chunkOutline);
+                fillRectOutline(batch, b, x0, y0, x1, y1, chunkFill, chunkOutline);
             }
             if (s.zoom >= 4.0 && hlBx != null && hlBz != null) {
                 int bx0 = MapWidgets.ir(MapWidgets.cx(b) + (hlBx - s.centerX) * s.zoom);
                 int by0 = MapWidgets.ir(MapWidgets.cy(b) + (hlBz - s.centerZ) * s.zoom);
                 int bx1 = MapWidgets.ir(MapWidgets.cx(b) + (hlBx + 1 - s.centerX) * s.zoom);
                 int by1 = MapWidgets.ir(MapWidgets.cy(b) + (hlBz + 1 - s.centerZ) * s.zoom);
-                fillRectOutline(r, b, bx0, by0, bx1, by1, 0, lockedMenu ? 0xffffd45a : 0xbbffd45a);
+                fillRectOutline(batch, b, bx0, by0, bx1, by1, 0, lockedMenu ? 0xffffd45a : 0xbbffd45a);
             }
         } else {
             double hy = s.cursorY != null ? s.cursorY : 64.0;
-            drawProjectedBox(r, b, s, cMinX, cMinZ, cMinX + 16, cMinZ + 16, hy, chunkOutline);
+            drawProjectedBox(batch, b, s, cMinX, cMinZ, cMinX + 16, cMinZ + 16, hy, chunkOutline);
             if (s.zoom >= 4.0 && hlBx != null && hlBz != null) {
-                drawProjectedBox(r, b, s, hlBx, hlBz, hlBx + 1, hlBz + 1, hy, lockedMenu ? 0xffffd45a : 0xbbffd45a);
+                drawProjectedBox(batch, b, s, hlBx, hlBz, hlBx + 1, hlBz + 1, hy, lockedMenu ? 0xffffd45a : 0xbbffd45a);
             }
         }
     }
 
-    private static void renderWaypoints(WidgetContext c, UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String d, List<PixelRect> labels) {
+    private static void renderWaypoints(WidgetContext c, GuiQuadBatch batch, UiRenderContext r, PixelRect b,
+                                        MapClient m, MapViewState s, String d, List<PixelRect> labels) {
         Waypoint target = MapWidgets.target(m, d);
         for (Waypoint w : shownPoints(m, s, d, false)) {
             double[] p = MapWidgets.point(b, s, w.x, w.z, w.y);
@@ -600,9 +589,9 @@ final class MapOverlayRenderer {
             boolean selected = s.selectedWaypoint != null && Objects.equals(w.id, s.selectedWaypoint.id);
             boolean hovered = Objects.equals(w.id, s.hoveredWaypointId);
             if (selected || hovered) {
-                r.outline(new PixelRect(MapWidgets.ir(p[0]) - 8, MapWidgets.ir(p[1]) - 8, 17, 17), 1, selected ? 0xffffd45a : 0xff70dfff);
+                batch.rectOutline(MapWidgets.ir(p[0]) - 8, MapWidgets.ir(p[1]) - 8, 17, 17, 1, selected ? 0xffffd45a : 0xff70dfff);
             }
-            waypointMarker(r, w, p[0], p[1], w == target ? 7 : 5);
+            waypointMarker(batch, r, w, p[0], p[1], w == target ? 7 : 5, 255);
             if (selected || hovered || w == target || MapKeys.isHeld("names")
                     || MapWidgets.bool(m, "waypoint.showAllNames", d)
                     || Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 8) {
@@ -629,20 +618,25 @@ final class MapOverlayRenderer {
                 }
                 if (!collision || w == target || selected || hovered) {
                     labels.add(box);
-                    r.fill(box, 0x90101318);
-                    r.text(label, lx, ly, 0xffffffff, true);
+                    String finalLabel = label;
+                    int finalLx = lx, finalLy = ly;
+                    batch.defer(() -> {
+                        r.fill(box, 0x90101318);
+                        r.text(finalLabel, finalLx, finalLy, 0xffffffff, true);
+                    });
                 }
             }
         }
     }
 
-    private static void renderEntitiesAndPlayer(WidgetContext c, UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String d) {
+    private static void renderEntities(WidgetContext c, GuiQuadBatch batch, UiRenderContext r, PixelRect b,
+                                       MapClient m, MapViewState s, String d) {
         if (!Objects.equals(d, m.dimension())) return;
         if (s.showRadar) {
             for (RadarContact contact : m.radar(c.delta())) {
                 double[] p = MapWidgets.point(b, s, contact.x(), contact.z(), contact.y());
                 if (!b.contains(p[0], p[1])) continue;
-                radarMarker(r, m, contact, p[0], p[1], d);
+                radarMarker(batch, b, r, m, contact, p[0], p[1], d, 255);
                 if (Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 7) {
                     var player = m.currentPosition();
                     String label = (MapWidgets.radarNames(m, d, contact.category()) ? contact.name() + "  " : "") + contact.type();
@@ -650,7 +644,9 @@ final class MapOverlayRenderer {
                         label += "  " + Math.round(Math.hypot(contact.x() - player.x(), contact.z() - player.z())) + "m"
                                 + (player.y() == null ? "" : String.format(Locale.ROOT, "  %+.0f", contact.y() - player.y()));
                     }
-                    drawMapLabel(r, b, p[0], p[1], label, 0xffffffff);
+                    double lx = p[0], ly = p[1];
+                    String finalLabel = label;
+                    batch.defer(() -> drawMapLabel(r, b, lx, ly, finalLabel, 0xffffffff));
                 }
             }
         }
@@ -659,12 +655,21 @@ final class MapOverlayRenderer {
                 if (Objects.equals(d, contact.dimension()) && contact.expiresAt() > System.currentTimeMillis()) {
                     double[] p = MapWidgets.point(b, s, contact.x(), contact.z(), contact.y());
                     if (b.contains(p[0], p[1])) {
-                        dot(r, p[0], p[1], 5, 0xff70d0ff);
-                        if (MapWidgets.radarNames(m, d, "player")) drawMapLabel(r, b, p[0], p[1], contact.name(), 0xffffffff);
+                        batch.dot(p[0], p[1], 5, 0xff70d0ff);
+                        if (MapWidgets.radarNames(m, d, "player")) {
+                            double lx = p[0], ly = p[1];
+                            String name = contact.name();
+                            batch.defer(() -> drawMapLabel(r, b, lx, ly, name, 0xffffffff));
+                        }
                     }
                 }
             }
         }
+    }
+
+    private static void renderPlayerArrow(WidgetContext c, GuiQuadBatch batch, UiRenderContext r, PixelRect b,
+                                          MapClient m, MapViewState s, String d) {
+        if (!Objects.equals(d, m.dimension())) return;
         Coordinates.Position pos = m.currentPosition();
         if (pos != null && MapWidgets.bool(m, "worldmap.showPlayer", d)) {
             double[] p = MapWidgets.point(b, s, pos.x(), pos.z(), pos.y());
@@ -676,7 +681,8 @@ final class MapOverlayRenderer {
                 double dy = v[0] + v[1];
                 yaw = Math.toDegrees(Math.atan2(-dx, dy));
             }
-            playerArrow(r, p[0], p[1], yaw);
+            playerArrow(batch, b, p[0], p[1], yaw, 255);
+            batch.flush(r);
         }
     }
 

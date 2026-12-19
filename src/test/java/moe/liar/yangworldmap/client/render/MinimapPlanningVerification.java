@@ -101,6 +101,7 @@ public final class MinimapPlanningVerification {
             throw new AssertionError("Large coverage must shrink pad to fit pixel budget: "+large);
 
         verifyDirtyCellMask();
+        verifyGuiQuadBatch();
         System.out.println("YangWorldMap: minimap ring safety, revision diffs and scaled sampling passed.");
     }
 
@@ -130,5 +131,39 @@ public final class MinimapPlanningVerification {
         int total = 0;
         for (long w : mask) total += Long.bitCount(w);
         return total;
+    }
+
+    private static void verifyGuiQuadBatch() {
+        var clip = new dev.fallacy.lib.ui.layout.PixelRect(10, 20, 100, 50);
+        GuiQuadBatch batch = new GuiQuadBatch();
+        batch.rect(0, 0, 10, 10, 0x00ff0000); // transparent skipped
+        if (!batch.isEmpty()) throw new AssertionError("Transparent quad must be skipped");
+
+        batch.line(clip, 0, 0, 5, 5, 0xffff0000); // completely outside clip
+        if (!batch.isEmpty()) throw new AssertionError("Out-of-clip line must be skipped");
+
+        batch.line(clip, 0, 30, 50, 30, 0xffffffff); // partially clipped horizontally
+        if (batch.quadCount() != 1) throw new AssertionError("Clipped line must emit exactly 1 quad");
+        if (batch.minX() < 9.9f || batch.maxX() > 50.1f || batch.minY() < 29.4f || batch.maxY() > 30.6f)
+            throw new AssertionError("Clipped line bounds mismatch: " + batch.minX() + "," + batch.minY() + ".." + batch.maxX() + "," + batch.maxY());
+
+        batch.line(clip, 20, 35, 20, 35, 0xffffffff); // degenerate point line
+        if (batch.quadCount() != 2) throw new AssertionError("Degenerate line must emit 1 quad");
+
+        batch.rectOutline(20, 30, 40, 20, 1, 0xff00ff00); // 4 border quads
+        if (batch.quadCount() != 6) throw new AssertionError("rectOutline must emit 4 quads");
+
+        batch.dot(25, 35, 4, 0xff0000ff); // 1 quad
+        if (batch.quadCount() != 7) throw new AssertionError("dot must emit 1 quad");
+
+        batch.line(clip, 0, 40, 200, 40, 0xffffffff); // crosses full clip width
+        if (batch.quadCount() != 8) throw new AssertionError("Full-span clipped line must emit 1 quad");
+        if (batch.maxX() > clip.right()) throw new AssertionError("Clipped line must not exceed clip right");
+
+        batch.line(clip, Double.NaN, 30, 50, 30, 0xffffffff);
+        batch.line(20, Double.POSITIVE_INFINITY, 50, 30, 0xffffffff);
+        if (batch.quadCount() != 8 || !Float.isFinite(batch.minX()) || !Float.isFinite(batch.maxX())
+                || !Float.isFinite(batch.minY()) || !Float.isFinite(batch.maxY()))
+            throw new AssertionError("Non-finite line must be ignored without poisoning bounds");
     }
 }

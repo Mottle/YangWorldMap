@@ -182,25 +182,30 @@ final class MinimapWidgets {
             double cxCenter = MapWidgets.cx(b);
             double cyCenter = MapWidgets.cy(b);
             if (cache.texture() != null) {
-                int side = (int) Math.ceil(Math.hypot(b.width(), b.height())) + 2;
-                PixelRect mapRect = new PixelRect(MapWidgets.ir(cxCenter - side / 2.0), MapWidgets.ir(cyCenter - side / 2.0), side, side);
-                double half = side / 2.0 / zoom;
                 double unit = cache.step() * 1024.0;
                 double baseU = pos.x() / unit - Math.floor(pos.x() / unit);
                 double baseV = pos.z() / unit - Math.floor(pos.z() / unit);
-                float u0 = (float) (baseU - half / unit);
-                float v0 = (float) (baseV - half / unit);
-                float u1 = (float) (baseU + half / unit);
-                float v1 = (float) (baseV + half / unit);
                 if (circle) {
                     Identifier tex = cache.texture();
-                    boolean rot = rotating;
-                    forEachCircleBand(b, (bx, by, bw, bh) ->
-                            drawMinimapBand(r, tex, mapRect, u0, v0, u1, v1, bx, by, bw, bh, rot, angle, cxCenter, cyCenter, tint));
+                    int[] bandRects = new int[b.height() * 4];
+                    int bandCount = collectCircleBands(b, bandRects);
+                    var uv = new GuiQuadBatch.BandUv(cxCenter, cyCenter, baseU, baseV, 1.0 / (zoom * unit),
+                            (float) Math.cos(angle), (float) Math.sin(angle));
+                    if (!GuiQuadBatch.submitTexturedBands(r, tex, b, bandRects, bandCount, uv, tint)) {
+                        MinimapBlit blit = minimapBlit(b, cxCenter, cyCenter, zoom, unit, baseU, baseV);
+                        boolean rot = rotating;
+                        for (int i = 0; i < bandCount; i++) {
+                            int o = i * 4;
+                            drawMinimapBand(r, tex, blit.mapRect, blit.u0, blit.v0, blit.u1, blit.v1,
+                                    bandRects[o], bandRects[o + 1], bandRects[o + 2], bandRects[o + 3],
+                                    rot, angle, cxCenter, cyCenter, tint);
+                        }
+                    }
                 } else {
+                    MinimapBlit blit = minimapBlit(b, cxCenter, cyCenter, zoom, unit, baseU, baseV);
                     r.pushClip(b);
                     if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
-                    r.textureTinted(cache.texture(), mapRect, u0, v0, u1, v1, tint);
+                    r.textureTinted(cache.texture(), blit.mapRect, blit.u0, blit.v0, blit.u1, blit.v1, tint);
                     if (rotating) r.popTransform();
                     r.popClip();
                 }
@@ -220,6 +225,7 @@ final class MinimapWidgets {
             int northX = MapWidgets.ir(cxCenter + northAx * northRadius);
             int northY = MapWidgets.ir(cyCenter + northAy * northRadius);
             r.pushClip(b);
+            GuiQuadBatch overlayBatch = new GuiQuadBatch();
             Waypoint target = MapWidgets.target(m, d);
             List<double[]> arrowPositions = new ArrayList<>();
             for (Waypoint w : MapOverlayRenderer.shownPoints(m, view, d, true)) {
@@ -265,17 +271,17 @@ final class MinimapWidgets {
                     int ac = MapWidgets.withAlpha(w.color, alpha);
                     if (w == target) {
                         int shadow = MapWidgets.withAlpha(0x0b0d10, alpha);
-                        MapOverlayRenderer.line(r, ax, ay + 1, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4 + 1, shadow);
-                        MapOverlayRenderer.line(r, ax, ay + 1, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4 + 1, shadow);
+                        overlayBatch.line(b, ax, ay + 1, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4 + 1, shadow);
+                        overlayBatch.line(b, ax, ay + 1, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4 + 1, shadow);
                     }
-                    MapOverlayRenderer.line(r, ax, ay, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4, ac);
-                    MapOverlayRenderer.line(r, ax, ay, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4, ac);
+                    overlayBatch.line(b, ax, ay, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4, ac);
+                    overlayBatch.line(b, ax, ay, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4, ac);
                     continue;
                 }
-                MapOverlayRenderer.waypointMarker(r, w, cxCenter + px, cyCenter + py, w == target ? 7 : 5, alpha);
+                MapOverlayRenderer.waypointMarker(overlayBatch, r, w, cxCenter + px, cyCenter + py, w == target ? 7 : 5, alpha);
                 if (w.y != null && pos.y() != null && Math.abs(w.y - pos.y()) > 4) {
                     int direction = w.y > pos.y() ? -1 : 1;
-                    MapOverlayRenderer.line(r, cxCenter + px + 5, cyCenter + py, cxCenter + px + 5, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, alpha));
+                    overlayBatch.line(b, cxCenter + px + 5, cyCenter + py, cxCenter + px + 5, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, alpha));
                 }
             }
             if (view.showRadar) {
@@ -286,7 +292,7 @@ final class MinimapWidgets {
                     double py = dx * Math.sin(angle) + dz * Math.cos(angle);
                     double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
                     if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
-                        MapOverlayRenderer.radarMarker(r, m, contact, cxCenter + px, cyCenter + py, d, alpha);
+                        MapOverlayRenderer.radarMarker(overlayBatch, b, r, m, contact, cxCenter + px, cyCenter + py, d, alpha);
                     }
                 }
             }
@@ -299,13 +305,15 @@ final class MinimapWidgets {
                         double py = dx * Math.sin(angle) + dz * Math.cos(angle);
                         double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
                         if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
-                            MapOverlayRenderer.dot(r, cxCenter + px, cyCenter + py, 4, MapWidgets.withAlpha(0x70d0ff, alpha));
+                            overlayBatch.dot(cxCenter + px, cyCenter + py, 4, MapWidgets.withAlpha(0x70d0ff, alpha));
                         }
                     }
                 }
             }
+            overlayBatch.flushAll(r);
             double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(c.delta());
-            MapOverlayRenderer.playerArrow(r, cxCenter, cyCenter, playerYaw, alpha);
+            MapOverlayRenderer.playerArrow(overlayBatch, b, cxCenter, cyCenter, playerYaw, alpha);
+            overlayBatch.flush(r);
             r.popClip();
             if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
             if (showNorth) {
@@ -315,22 +323,36 @@ final class MinimapWidgets {
             }
         }
 
-        @FunctionalInterface
-        private interface CircleBand { void accept(int x, int y, int width, int height); }
+        private record MinimapBlit(PixelRect mapRect, float u0, float v0, float u1, float v1) {}
 
-        private static void forEachCircleBand(PixelRect b, CircleBand consumer) {
-            int runY = -1, runL = 0, runR = 0;
+        private static MinimapBlit minimapBlit(PixelRect b, double cx, double cy, double zoom, double unit, double baseU, double baseV) {
+            int side = (int) Math.ceil(Math.hypot(b.width(), b.height())) + 2;
+            PixelRect mapRect = new PixelRect(MapWidgets.ir(cx - side / 2.0), MapWidgets.ir(cy - side / 2.0), side, side);
+            double half = side / 2.0 / zoom;
+            return new MinimapBlit(mapRect, (float) (baseU - half / unit), (float) (baseV - half / unit),
+                    (float) (baseU + half / unit), (float) (baseV + half / unit));
+        }
+
+        private static int collectCircleBands(PixelRect b, int[] out) {
+            int count = 0, runY = -1, runL = 0, runR = 0;
             for (int y = b.y(); y < b.bottom(); y++) {
                 int[] chord = ClipShape.ELLIPSE.chord(b, y);
                 if (chord == null || chord[1] <= chord[0]) {
-                    if (runY >= 0) { consumer.accept(runL, runY, runR - runL, y - runY); runY = -1; }
+                    if (runY >= 0) { count = putBand(out, count, runL, runY, runR - runL, y - runY); runY = -1; }
                     continue;
                 }
                 if (runY >= 0 && chord[0] == runL && chord[1] == runR) continue;
-                if (runY >= 0) consumer.accept(runL, runY, runR - runL, y - runY);
+                if (runY >= 0) count = putBand(out, count, runL, runY, runR - runL, y - runY);
                 runY = y; runL = chord[0]; runR = chord[1];
             }
-            if (runY >= 0) consumer.accept(runL, runY, runR - runL, b.bottom() - runY);
+            if (runY >= 0) count = putBand(out, count, runL, runY, runR - runL, b.bottom() - runY);
+            return count;
+        }
+
+        private static int putBand(int[] out, int index, int x, int y, int w, int h) {
+            int o = index * 4;
+            out[o] = x; out[o + 1] = y; out[o + 2] = w; out[o + 3] = h;
+            return index + 1;
         }
 
         private static void drawMinimapBand(UiRenderContext r, Identifier texture, PixelRect mapRect,
@@ -344,7 +366,14 @@ final class MinimapWidgets {
         }
 
         private static void fillCircle(UiRenderContext r, PixelRect b, int color) {
-            forEachCircleBand(b, (bx, by, bw, bh) -> r.fill(bx, by, bw, bh, color));
+            int[] bands = new int[b.height() * 4];
+            int count = collectCircleBands(b, bands);
+            GuiQuadBatch batch = new GuiQuadBatch();
+            for (int i = 0; i < count; i++) {
+                int o = i * 4;
+                batch.rect(bands[o], bands[o + 1], bands[o + 2], bands[o + 3], color);
+            }
+            batch.flush(r);
         }
 
         /** Two-tone rim so the minimap reads against any terrain. */
@@ -353,9 +382,11 @@ final class MinimapWidgets {
             if (w <= 0 || h <= 0) return;
             int dark = (Math.min(255, alpha + 40) << 24) | 0x0b0d10;
             int light = (Math.min(200, alpha) << 24) | 0xa0a8b4;
+            GuiQuadBatch batch = new GuiQuadBatch();
             if (!circle) {
-                r.outline(b, 1, dark);
-                r.outline(new PixelRect(b.x() + 1, b.y() + 1, Math.max(0, w - 2), Math.max(0, h - 2)), 1, light);
+                batch.rectOutline(b.x(), b.y(), w, h, 1, dark);
+                batch.rectOutline(b.x() + 1, b.y() + 1, Math.max(0, w - 2), Math.max(0, h - 2), 1, light);
+                batch.flush(r);
                 return;
             }
             int[] lefts = new int[h];
@@ -369,24 +400,25 @@ final class MinimapWidgets {
                     rights[i] = chord[1];
                 }
             }
-            drawChordRim(r, b.y(), lefts, rights, dark);
+            drawChordRim(batch, b.y(), lefts, rights, dark);
             if (w > 2 && h > 2) {
                 int[] innerLefts = new int[h];
                 int[] innerRights = new int[h];
                 erodeChords(lefts, rights, innerLefts, innerRights);
-                drawChordRim(r, b.y(), innerLefts, innerRights, light);
+                drawChordRim(batch, b.y(), innerLefts, innerRights, light);
             }
+            batch.flush(r);
         }
 
         private static final class VerticalRun {
             private int y = -1, x, w;
-            void push(UiRenderContext r, int baseY, int row, int runX, int runW, int color) {
+            void push(GuiQuadBatch batch, int baseY, int row, int runX, int runW, int color) {
                 if (y >= 0 && x == runX && w == runW) return;
-                flush(r, baseY, row, color);
+                flush(batch, baseY, row, color);
                 y = row; x = runX; w = runW;
             }
-            void flush(UiRenderContext r, int baseY, int endRow, int color) {
-                if (y >= 0) { r.fill(x, baseY + y, w, endRow - y, color); y = -1; }
+            void flush(GuiQuadBatch batch, int baseY, int endRow, int color) {
+                if (y >= 0) { batch.rect(x, baseY + y, w, endRow - y, color); y = -1; }
             }
         }
 
@@ -407,33 +439,33 @@ final class MinimapWidgets {
             }
         }
 
-        private static void drawChordRim(UiRenderContext r, int baseY, int[] lefts, int[] rights, int color) {
+        private static void drawChordRim(GuiQuadBatch batch, int baseY, int[] lefts, int[] rights, int color) {
             int h = lefts.length;
             VerticalRun left = new VerticalRun(), right = new VerticalRun();
             for (int i = 0; i < h; i++) {
                 int l = lefts[i];
                 if (l < 0) {
-                    left.flush(r, baseY, i, color);
-                    right.flush(r, baseY, i, color);
+                    left.flush(batch, baseY, i, color);
+                    right.flush(batch, baseY, i, color);
                     continue;
                 }
                 int rt = rights[i];
                 boolean hasPrev = i > 0 && lefts[i - 1] >= 0;
                 boolean hasNext = i + 1 < h && lefts[i + 1] >= 0;
                 if (!hasPrev || !hasNext) {
-                    left.flush(r, baseY, i, color);
-                    right.flush(r, baseY, i, color);
-                    r.fill(l, baseY + i, rt - l, 1, color);
+                    left.flush(batch, baseY, i, color);
+                    right.flush(batch, baseY, i, color);
+                    batch.rect(l, baseY + i, rt - l, 1, color);
                     continue;
                 }
                 int dl1 = Math.max(l + 1, Math.min(rt, Math.max(lefts[i - 1], lefts[i + 1])));
-                left.push(r, baseY, i, l, dl1 - l, color);
+                left.push(batch, baseY, i, l, dl1 - l, color);
                 int dr0 = Math.max(dl1, Math.min(rt - 1, Math.min(rights[i - 1], rights[i + 1])));
-                if (rt > dr0) right.push(r, baseY, i, dr0, rt - dr0, color);
-                else right.flush(r, baseY, i, color);
+                if (rt > dr0) right.push(batch, baseY, i, dr0, rt - dr0, color);
+                else right.flush(batch, baseY, i, color);
             }
-            left.flush(r, baseY, h, color);
-            right.flush(r, baseY, h, color);
+            left.flush(batch, baseY, h, color);
+            right.flush(batch, baseY, h, color);
         }
     }
 
