@@ -595,8 +595,39 @@ final class TerrainVerification {
             retryChecks(root,region);
             cacheOptimizationChecks(root.resolve("cache-opt"), region);
             verifyMultiSpanPersistenceAndColoring(root.resolve("multispan"), region);
+            verifyAtomicFilesHelpers(root.resolve("atomic-helpers"));
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
+    }
+    private static void verifyAtomicFilesHelpers(Path root) throws Exception {
+        Path nestedDir = root.resolve("a").resolve("b");
+        Path tmp1 = moe.liar.yangworldmap.core.AtomicFiles.createTempFile(nestedDir, "t-", ".tmp");
+        check(Files.exists(tmp1) && Files.isDirectory(nestedDir), "createTempFile must create missing parent directories");
+        Files.writeString(tmp1, "hello");
+
+        Path dest1 = root.resolve("x").resolve("y").resolve("out.bin");
+        moe.liar.yangworldmap.core.AtomicFiles.atomicMoveEnsuringParent(tmp1, dest1, true);
+        check(Files.exists(dest1) && Files.readString(dest1).equals("hello") && !Files.exists(tmp1),
+                "atomicMoveEnsuringParent must create missing destination parent and move file");
+
+        // Second call when both directories already exist.
+        Path tmp2 = moe.liar.yangworldmap.core.AtomicFiles.createTempFile(nestedDir, "t-", ".tmp");
+        Files.writeString(tmp2, "world");
+        moe.liar.yangworldmap.core.AtomicFiles.atomicMoveEnsuringParent(tmp2, dest1, true);
+        check(Files.readString(dest1).equals("world") && !Files.exists(tmp2),
+                "atomicMoveEnsuringParent must replace existing destination");
+
+        // Missing source must propagate NoSuchFileException without creating a missing destination parent.
+        Path missingParent = root.resolve("missing-parent");
+        boolean missingThrown = false;
+        try {
+            moe.liar.yangworldmap.core.AtomicFiles.atomicMoveEnsuringParent(
+                    root.resolve("does-not-exist.tmp"), missingParent.resolve("nope.bin"), true);
+        } catch (NoSuchFileException expected) {
+            missingThrown = true;
+        }
+        check(missingThrown, "atomicMoveEnsuringParent must rethrow NoSuchFileException when source is missing");
+        check(!Files.exists(missingParent), "atomicMoveEnsuringParent must not create destination parent when source is missing");
     }
     @SuppressWarnings("unchecked")
     private static void cacheOptimizationChecks(Path root, Path fixture) throws Exception {

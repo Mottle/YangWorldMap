@@ -39,8 +39,7 @@ final class RenderTileFiles {
     }
 
     static void write(Path staging, Path path, long stamp, long palette, int[] pixels, TerrainFiles.Commit commit) throws IOException {
-        Files.createDirectories(staging);
-        Path temp = Files.createTempFile(staging, "tile-", ".tmp");
+        Path temp = AtomicFiles.createTempFile(staging, "tile-", ".tmp");
         try {
             try (var out = Files.newOutputStream(temp);
                  var data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out, 8192)))) {
@@ -50,10 +49,7 @@ final class RenderTileFiles {
                 data.writeInt(pixels.length);
                 for (int pixel : pixels) data.writeInt(pixel);
             }
-            commit.commit(() -> {
-                Files.createDirectories(path.getParent());
-                AtomicFiles.atomicMove(temp, path, true);
-            });
+            commit.commit(() -> AtomicFiles.atomicMoveEnsuringParent(temp, path, true));
         } finally { Files.deleteIfExists(temp); }
     }
 

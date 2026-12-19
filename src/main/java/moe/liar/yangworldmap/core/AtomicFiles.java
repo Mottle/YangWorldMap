@@ -8,6 +8,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -78,11 +79,35 @@ public final class AtomicFiles {
         Files.move(from, to);
     }
 
+    /** Creates a temporary file in {@code dir}, creating missing parent directories only on {@link NoSuchFileException}. */
+    public static Path createTempFile(Path dir, String prefix, String suffix) throws IOException {
+        try {
+            return Files.createTempFile(dir, prefix, suffix);
+        } catch (NoSuchFileException missing) {
+            Files.createDirectories(dir);
+            return Files.createTempFile(dir, prefix, suffix);
+        }
+    }
+
+    /** Moves {@code from} to {@code to}, creating missing parent directories only when needed. */
+    public static void atomicMoveEnsuringParent(Path from, Path to, boolean replace) throws IOException {
+        try {
+            atomicMove(from, to, replace);
+        } catch (NoSuchFileException missing) {
+            Path parent = to.toAbsolutePath().getParent();
+            if (parent != null && Files.exists(from, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(parent)) {
+                Files.createDirectories(parent);
+                atomicMove(from, to, replace);
+            } else {
+                throw missing;
+            }
+        }
+    }
+
     public static void writeAtomic(Path path, byte[] bytes, boolean fsync, boolean replace) throws IOException {
         Path parent = path.toAbsolutePath().getParent();
         if (parent == null) throw new IOException("Target path has no parent directory: " + path);
-        Files.createDirectories(parent);
-        Path tmp = Files.createTempFile(parent, ".ywm-", ".tmp");
+        Path tmp = createTempFile(parent, ".ywm-", ".tmp");
         boolean moved = false;
         Throwable primary = null;
         try {
@@ -111,8 +136,7 @@ public final class AtomicFiles {
     public static void copyAtomic(Path source, Path target, boolean fsync) throws IOException {
         Path parent = target.toAbsolutePath().getParent();
         if (parent == null) throw new IOException("Target path has no parent directory: " + target);
-        Files.createDirectories(parent);
-        Path tmp = Files.createTempFile(parent, ".ywm-copy-", ".tmp");
+        Path tmp = createTempFile(parent, ".ywm-copy-", ".tmp");
         boolean moved = false;
         Throwable primary = null;
         try {

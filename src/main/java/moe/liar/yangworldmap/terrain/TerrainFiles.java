@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream;
 /** On-disk formats of the terrain store. Stateless; callers own locking and memory accounting. */
 final class TerrainFiles {
     static final int MAGIC = 0x59574d54, MIN_VERSION = 2, VERSION = 3, REGION = 512;
-    private static final int SIDECAR_VERSION = 1;
+    private static final int SIDECAR_VERSION = 1, IO_BUFFER_BYTES = 16384;
     private TerrainFiles() { }
 
     /** Recorded height range and newest sample of one region. */
@@ -26,10 +26,9 @@ final class TerrainFiles {
 
     /** Writes into a temp file next to {@code target}, then lets {@code commit} perform the atomic replace. */
     static void replace(Path target, String prefix, Body body, Commit commit) throws IOException {
-        Files.createDirectories(target.getParent());
-        Path temp = Files.createTempFile(target.getParent(), prefix, ".tmp");
+        Path temp = AtomicFiles.createTempFile(target.getParent(), prefix, ".tmp");
         try {
-            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))) { body.write(out); }
+            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp), IO_BUFFER_BYTES))) { body.write(out); }
             commit.commit(() -> AtomicFiles.atomicMove(temp, target, true));
         } finally { Files.deleteIfExists(temp); }
     }
@@ -57,31 +56,30 @@ final class TerrainFiles {
             }
         }
         out.writeInt(MAGIC); out.writeInt(VERSION);
-        GZIPOutputStream gzip = new GZIPOutputStream(out);
-        DataOutputStream data = new DataOutputStream(gzip);
-        data.writeInt(palette.size()); for (String value : palette.keySet()) data.writeUTF(value);
-        data.writeInt(columns.size());
-        for (MapColumn c : columns) {
-            data.writeInt(c.x()); data.writeInt(c.z()); data.writeInt(c.height()); data.writeInt(palette.get(c.block())); data.writeInt(palette.get(c.biome()));
-            data.writeInt(c.waterDepth()); data.writeInt(c.light()); data.writeLong(c.recordedAt()); data.writeInt(palette.get(c.underwaterBlock()));
-            data.writeInt(c.baseColor()); data.writeInt(c.waterColor()); data.writeInt(c.mapColor()); data.writeInt(palette.get(c.stateKey()));
-            data.writeInt(c.tintColor()); data.writeInt(c.caveDepth());
-            List<MapColumn.Span> spans = c.spans();
-            data.writeByte(spans.size());
-            for (MapColumn.Span s : spans) {
-                data.writeInt(s.topY());
-                data.writeInt(s.bottomY());
-                data.writeInt(palette.get(s.block()));
-                data.writeInt(palette.get(s.stateKey()));
-                data.writeInt(s.baseColor());
-                data.writeInt(s.mapColor());
-                data.writeInt(s.tintColor());
-                data.writeInt(s.waterDepth());
-                data.writeInt(s.waterColor());
-                data.writeByte(s.grounded() ? 1 : 0);
+        try (DataOutputStream data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out, IO_BUFFER_BYTES), IO_BUFFER_BYTES))) {
+            data.writeInt(palette.size()); for (String value : palette.keySet()) data.writeUTF(value);
+            data.writeInt(columns.size());
+            for (MapColumn c : columns) {
+                data.writeInt(c.x()); data.writeInt(c.z()); data.writeInt(c.height()); data.writeInt(palette.get(c.block())); data.writeInt(palette.get(c.biome()));
+                data.writeInt(c.waterDepth()); data.writeInt(c.light()); data.writeLong(c.recordedAt()); data.writeInt(palette.get(c.underwaterBlock()));
+                data.writeInt(c.baseColor()); data.writeInt(c.waterColor()); data.writeInt(c.mapColor()); data.writeInt(palette.get(c.stateKey()));
+                data.writeInt(c.tintColor()); data.writeInt(c.caveDepth());
+                List<MapColumn.Span> spans = c.spans();
+                data.writeByte(spans.size());
+                for (MapColumn.Span s : spans) {
+                    data.writeInt(s.topY());
+                    data.writeInt(s.bottomY());
+                    data.writeInt(palette.get(s.block()));
+                    data.writeInt(palette.get(s.stateKey()));
+                    data.writeInt(s.baseColor());
+                    data.writeInt(s.mapColor());
+                    data.writeInt(s.tintColor());
+                    data.writeInt(s.waterDepth());
+                    data.writeInt(s.waterColor());
+                    data.writeByte(s.grounded() ? 1 : 0);
+                }
             }
         }
-        data.flush(); gzip.finish();
     }
 
     /** Thrown by a {@link LoadGate} when a region does not fit the memory budget. */
@@ -95,11 +93,11 @@ final class TerrainFiles {
     enum ReadResult { OK, UNSUPPORTED_VERSION, ABANDONED }
 
     static ReadResult readRegion(Path file, int rx, int rz, long paletteLimit, LoadGate gate, RegionColumns into, java.util.function.IntBinaryOperator index) throws IOException {
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file), IO_BUFFER_BYTES))) {
             if (in.readInt() != MAGIC) throw new IOException("invalid magic");
             int version = in.readInt();
             if (version < MIN_VERSION || version > VERSION) return ReadResult.UNSUPPORTED_VERSION;
-            try (DataInputStream data = new DataInputStream(new GZIPInputStream(in))) {
+            try (DataInputStream data = new DataInputStream(new BufferedInputStream(new GZIPInputStream(in, IO_BUFFER_BYTES), IO_BUFFER_BYTES))) {
                 int paletteSize = data.readInt();
                 if (paletteSize < 0 || paletteSize > paletteLimit) throw new IOException("invalid or oversized palette");
                 long temporary = 32L + 8L * paletteSize;
