@@ -432,6 +432,7 @@ public final class TerrainEngine implements AutoCloseable {
         if (s.browseLayer() >= 0) layers.add(s.browseLayer());
         IdentityHashMap<BlockState, String[]> stateStrings = new IdentityHashMap<>();
         IdentityHashMap<Holder<Biome>, String> biomeStrings = new IdentityHashMap<>();
+        int[] colorBuf = new int[3];
         for (int l : layers) {
             if (l < -1 || (l >= 0 && (long) l * s.layerHeight() >= (long) s.sections().length * 16)) continue;
             Key key = new Key(inst, dim, l, s.layerHeight(), Math.floorDiv(s.cx(), 32), Math.floorDiv(s.cz(), 32));
@@ -448,7 +449,7 @@ public final class TerrainEngine implements AutoCloseable {
                 }
             }
             MapColumn[] cols = new MapColumn[256];
-            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) cols[z * 16 + x] = ColumnScanner.scan(s, l, x, z, stateStrings, biomeStrings);
+            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) cols[z * 16 + x] = ColumnScanner.scan(s, l, x, z, stateStrings, biomeStrings, colorBuf);
             synchronized (lock) {
                 if (gen != generation.get() || !recording || memoryPaused || (backfillJob != null && backfillJob.isCancelled())) return new SampleResult(false, changed);
                 if (regions.get(key) != region) { complete = false; continue; }
@@ -1650,11 +1651,11 @@ public final class TerrainEngine implements AutoCloseable {
                 int minRx = Math.floorDiv(startX, REGION), maxRx = Math.floorDiv(startX + size - 1, REGION), minRz = Math.floorDiv(startZ, REGION), maxRz = Math.floorDiv(startZ + size - 1, REGION);
                 if ((long)(maxRx-minRx+1)*(maxRz-minRz+1) > 4096) return;
                 boolean needsNeighbours = renderRequest.shading() || renderRequest.contours();
-                int[] pixels = key.lod == 0 ? new int[TILE * TILE] : null;
-                int[] red = key.lod == 0 ? null : new int[TILE * TILE];
-                int[] green = key.lod == 0 ? null : new int[TILE * TILE];
-                int[] blue = key.lod == 0 ? null : new int[TILE * TILE];
-                int[] counts = key.lod == 0 ? null : new int[TILE * TILE];
+                int[] pixels = null;
+                int[] red = null;
+                int[] green = null;
+                int[] blue = null;
+                int[] counts = null;
                 boolean[] anyHolder = new boolean[1];
                 long[] subStamps = null;
                 for (int rz = minRz; rz <= maxRz; rz++) for (int rx = minRx; rx <= maxRx; rx++) {
@@ -1681,6 +1682,16 @@ public final class TerrainEngine implements AutoCloseable {
                                 && prevMeta.lightingLevel == renderRequest.lightingLevel()
                                 && prevMeta.draftColors == draftColors && prevMeta.subStamps != null
                                 && prevPixels != null && prevPixels.length == TILE * TILE) {
+                            boolean anySubChanged = false;
+                            for (int i = 0; i < 64; i++) {
+                                if (currentSubStamps[i] != prevMeta.subStamps[i]) { anySubChanged = true; break; }
+                            }
+                            if (!anySubChanged) {
+                                subTilesSkipped.addAndGet(64);
+                                pixels = prevPixels;
+                                synchronized (lock) { anyHolder[0] = !region.columns.isEmpty(); evictRegions(); }
+                                continue;
+                            }
                             pixels = Arrays.copyOf(prevPixels, TILE * TILE);
                             for (int sz = 0; sz < 8; sz++) {
                                 for (int sx = 0; sx < 8; sx++) {
@@ -1717,6 +1728,7 @@ public final class TerrainEngine implements AutoCloseable {
                             synchronized (lock) { anyHolder[0] = !region.columns.isEmpty(); evictRegions(); }
                             continue;
                         }
+                        if (pixels == null) pixels = new int[TILE * TILE];
                         subTilesRecolored.addAndGet(64);
                     }
                     for (int chunkStart = 0; chunkStart < 1024; chunkStart += 16) {
@@ -1744,6 +1756,12 @@ public final class TerrainEngine implements AutoCloseable {
                                 }
                             }
                         } else {
+                            if (counts == null) {
+                                red = new int[TILE * TILE];
+                                green = new int[TILE * TILE];
+                                blue = new int[TILE * TILE];
+                                counts = new int[TILE * TILE];
+                            }
                             for (MapColumn[] chunk : batch.body) {
                                 if (chunk == null) continue;
                                 for (MapColumn c : chunk) {
@@ -1760,9 +1778,11 @@ public final class TerrainEngine implements AutoCloseable {
                 boolean any = anyHolder[0];
                 int[] finalPixels;
                 if (key.lod == 0) {
-                    finalPixels = any ? pixels : EMPTY_PIXELS;
+                    finalPixels = any && pixels != null ? pixels : EMPTY_PIXELS;
+                } else if (counts == null) {
+                    finalPixels = EMPTY_PIXELS;
                 } else {
-                    finalPixels = new int[TILE * TILE];
+                    finalPixels = red;
                     boolean opaque = renderRequest.opaqueCoverage();
                     int stepArea = step * step;
                     for (int i = 0; i < finalPixels.length; i++) if (counts[i] != 0) {
