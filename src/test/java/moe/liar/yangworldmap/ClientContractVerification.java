@@ -26,6 +26,8 @@ public final class ClientContractVerification {
                         "Ordinary classes must not reside in the Mixin-owned package: " + source);
             }
         }
+        check(moe.liar.yangworldmap.terrain.TerrainEngine.MAX_SECTIONS >= 256,
+                "TerrainEngine.MAX_SECTIONS must support tall worlds (256+ sections)");
         TerrainVerification.run();
         moe.liar.yangworldmap.client.render.MinimapPlanningVerification.run();
         moe.liar.yangworldmap.client.render.MapViewStateVerification.main(args);

@@ -25,6 +25,7 @@ final class ChunkSampler {
     private int[] discoveryOrder = new int[0];
     private int discoveryOrderRadius = -1;
     private boolean discoveryPending;
+    private boolean loggedSectionLimit;
     private final long[] discoveredBatch = new long[128];
     private SnapshotBuilder snapshotBuilder;
 
@@ -72,6 +73,7 @@ final class ChunkSampler {
 
     void clearSnapshotBuilder() {
         snapshotBuilder = null;
+        loggedSectionLimit = false;
     }
 
     /** Visits loaded chunks in spiral order around the player to ensure pre-loaded chunks enter the queue. */
@@ -189,7 +191,11 @@ final class ChunkSampler {
                     engine.deferChunk(pos, true);
                     continue;
                 }
-                if (chunk.getSections().length > 48) {
+                if (chunk.getSections().length > TerrainEngine.MAX_SECTIONS) {
+                    if (!loggedSectionLimit) {
+                        loggedSectionLimit = true;
+                        LOG.warn("Skipping chunk {}, {} with {} sections (limit {})", cx, cz, chunk.getSections().length, TerrainEngine.MAX_SECTIONS);
+                    }
                     synchronized (engine.lock) {
                         engine.unloadedChunks.remove(pos);
                         engine.chunkFailures.remove(pos);

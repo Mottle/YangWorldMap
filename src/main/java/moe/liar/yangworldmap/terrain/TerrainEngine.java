@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class TerrainEngine implements AutoCloseable {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     static final int MAX_CHUNKS = 8192;
+    public static final int MAX_SECTIONS = 256;
     private static final int MAX_REGION_REQUESTS = 256;
     private static final long MAX_CPU = 256L << 20;
     static final long WORK_RESERVE = 32L << 20;

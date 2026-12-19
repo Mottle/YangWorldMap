@@ -170,7 +170,7 @@ public final class AnvilBackfill {
                             return parseChunk(level, level.palettedContainerFactory(), upgraded);
                         });
                         if (data != null && data.chunkPos().equals(pos) && data.chunkStatus().isOrAfter(ChunkStatus.FULL)) {
-                            if (level.getSectionsCount() > 48) {
+                            if (level.getSectionsCount() > TerrainEngine.MAX_SECTIONS) {
                                 errors++;
                                 messageSink.accept(translator.translate("backfill_chunk_failed", pos.toString(), "too many sections"));
                                 done++;
