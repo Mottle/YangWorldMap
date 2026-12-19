@@ -99,6 +99,36 @@ public final class MinimapPlanningVerification {
         int largePad=(large.span()-776)/2;
         if(largePad<=0 || largePad>=32 || (long)(largePad+1)*large.span()>32768)
             throw new AssertionError("Large coverage must shrink pad to fit pixel budget: "+large);
+
+        verifyDirtyCellMask();
         System.out.println("YangWorldMap: minimap ring safety, revision diffs and scaled sampling passed.");
+    }
+
+    private static void verifyDirtyCellMask() {
+        BitSet bits = new BitSet(1024 * 1024);
+        long[] empty = MinimapCache.dirtyCellMask(bits);
+        if (empty.length != 16) throw new AssertionError("dirtyCellMask must have 16 longs for 32x32 cells");
+        for (long w : empty) if (w != 0) throw new AssertionError("Empty BitSet must produce empty cell mask");
+
+        bits.set(0); // cell (0, 0) -> idx 0
+        bits.set(31); // same cell (0, 0) -> idx 0
+        bits.set(32); // cell (1, 0) -> idx 1
+        bits.set(1023 * 1024 + 1023); // cell (31, 31) -> idx 1023
+        long[] mask = MinimapCache.dirtyCellMask(bits);
+        if (countMaskBits(mask) != 3) throw new AssertionError("Expected 3 dirty cells, got " + countMaskBits(mask));
+        if ((mask[0] & 0b11L) != 0b11L) throw new AssertionError("Expected cells (0,0) and (1,0) set");
+        if ((mask[15] & (1L << 63)) == 0) throw new AssertionError("Expected cell (31,31) set");
+
+        bits.clear();
+        bits.set(64 * 1024 + 96); // cell (3, 2) -> idx 67 -> word 1 bit 3
+        long[] single = MinimapCache.dirtyCellMask(bits);
+        if (countMaskBits(single) != 1 || single[1] != (1L << 3))
+            throw new AssertionError("Single cell mask mismatch: " + java.util.Arrays.toString(single));
+    }
+
+    private static int countMaskBits(long[] mask) {
+        int total = 0;
+        for (long w : mask) total += Long.bitCount(w);
+        return total;
     }
 }

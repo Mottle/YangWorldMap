@@ -15,11 +15,21 @@ import net.minecraft.resources.Identifier;
 
 /** World-coordinate ring with separately tracked exposed slots and pending refreshes. */
 final class MinimapCache implements AutoCloseable {
-    private static final int SIZE=1024, PIXEL_BUDGET=SIZE*32, CELL=32, SINGLE_UPLOAD_MAX=384;
+    private static final int ROW_SHIFT=10, CELL_SHIFT=5, CELLS_SHIFT=ROW_SHIFT-CELL_SHIFT;
+    private static final int SIZE=1<<ROW_SHIFT, PIXEL_BUDGET=SIZE*32, CELL=1<<CELL_SHIFT, CELLS_MASK=(1<<CELLS_SHIFT)-1, SINGLE_UPLOAD_MAX=384;
     record Window(int firstX, int firstZ, int span) {}
-    private boolean cellDirty(int cx,int cz) {
-        for(int dy=0;dy<CELL;dy++) { int row=(cz+dy)*SIZE+cx, bit=dirty.nextSetBit(row); if(bit>=0 && bit<row+CELL) return true; }
-        return false;
+    /** Builds a 32x32 cell dirty bitmask in one forward scan over the pixel BitSet. */
+    static long[] dirtyCellMask(BitSet dirty) {
+        int cellsPerAxis=SIZE>>>CELL_SHIFT;
+        long[] mask=new long[(cellsPerAxis*cellsPerAxis)/64];
+        for(int bit=dirty.nextSetBit(0); bit>=0; ) {
+            int cellX=(bit&(SIZE-1))>>>CELL_SHIFT;
+            int cellZ=bit>>>(ROW_SHIFT+CELL_SHIFT);
+            int idx=(cellZ<<CELLS_SHIFT)|cellX;
+            mask[idx>>>6]|=1L<<(idx&63);
+            bit=dirty.nextSetBit(((bit>>>CELL_SHIFT)+1)<<CELL_SHIFT);
+        }
+        return mask;
     }
     private static final AtomicLong IDS=new AtomicLong();
     private record Source(MapTile tile,NativeImage image) {}
@@ -127,10 +137,18 @@ final class MinimapCache implements AutoCloseable {
             // Fill 32x32 cells nearest the player first, so the minimap grows outward instead of top to bottom.
             int originX=Math.floorMod(firstX,SIZE), originZ=Math.floorMod(firstZ,SIZE);
             double playerX=centerX-(double)firstX, playerZ=centerZ-(double)firstZ;
+            long[] dirtyMask=dirtyCellMask(dirty);
             List<int[]> cells=new ArrayList<>();
-            for(int cz=0;cz<SIZE;cz+=CELL) for(int cx=0;cx<SIZE;cx+=CELL) if(cellDirty(cx,cz)) {
-                double lx=Math.floorMod(cx+CELL/2-originX,SIZE)-playerX, lz=Math.floorMod(cz+CELL/2-originZ,SIZE)-playerZ;
-                cells.add(new int[]{cx,cz,(int)Math.min(Integer.MAX_VALUE,lx*lx+lz*lz)});
+            for(int wi=0;wi<dirtyMask.length;wi++) {
+                long word=dirtyMask[wi];
+                while(word!=0) {
+                    int bit=Long.numberOfTrailingZeros(word);
+                    word&=word-1;
+                    int idx=(wi<<6)|bit;
+                    int cx=(idx&CELLS_MASK)<<CELL_SHIFT, cz=(idx>>>CELLS_SHIFT)<<CELL_SHIFT;
+                    double lx=Math.floorMod(cx+CELL/2-originX,SIZE)-playerX, lz=Math.floorMod(cz+CELL/2-originZ,SIZE)-playerZ;
+                    cells.add(new int[]{cx,cz,(int)Math.min(Integer.MAX_VALUE,lx*lx+lz*lz)});
+                }
             }
             cells.sort(Comparator.comparingInt(c->c[2]));
             List<Source> cellSources=new ArrayList<>(sources.size());
@@ -141,13 +159,16 @@ final class MinimapCache implements AutoCloseable {
                 int minDx=CELL, maxDx=-1, minDy=CELL, maxDy=-1;
                 for(int dy=0;dy<CELL;dy++) {
                     int ringZ=py+dy, rowStart=ringZ*SIZE+px;
-                    int nextBit=dirty.nextSetBit(rowStart);
-                    if(nextBit<0 || nextBit>=rowStart+CELL) continue;
-                    long wz=(long)firstZ+Math.floorMod(ringZ-originZ,SIZE);
-                    double worldZ=(double)wz*step;
-                    for(int dx=nextBit-rowStart;dx<CELL;dx++) {
+                    boolean rowInit=false;
+                    double worldZ=0;
+                    for(int dx=0;dx<CELL;dx++) {
+                        if(!dirty.get(rowStart+dx)) continue;
+                        if(!rowInit) {
+                            long wz=(long)firstZ+Math.floorMod(ringZ-originZ,SIZE);
+                            worldZ=(double)wz*step;
+                            rowInit=true;
+                        }
                         int ringX=px+dx;
-                        if(!dirty.get(ringZ*SIZE+ringX)) continue;
                         long wx=(long)firstX+Math.floorMod(ringX-originX,SIZE);
                         double worldX=(double)wx*step;
                         int argb=0;
