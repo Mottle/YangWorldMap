@@ -749,7 +749,6 @@ public final class TerrainEngine implements AutoCloseable {
         requestDimensionBounds(dim);return null;
     }
     public long dataRevision() { synchronized (lock) { return revision; } }
-    public long dataRevisionFast() { return revision; }
     public boolean hasReadyTiles() { return !readyTiles.isEmpty(); }
     public boolean lastQueryIncomplete() { return lastQueryHadWanted; }
 
@@ -800,7 +799,7 @@ public final class TerrainEngine implements AutoCloseable {
     }
 
     static long refreshNanos(double distance) {
-        if (distance <= 128) return 350_000_000L;
+        if (distance <= 128) return 500_000_000L;
         if (distance <= 512) return 1_500_000_000L;
         if (distance <= 2048) return 6_000_000_000L;
         return 30_000_000_000L;
@@ -1381,7 +1380,7 @@ public final class TerrainEngine implements AutoCloseable {
     private static boolean missing(TextureEntry entry) { return entry == null; }
     private boolean flatRefreshDue(TileKey key, long builtAt) {
         int size = TILE << key.lod, x = key.x * size, z = key.z * size;
-        return System.nanoTime() - builtAt >= Math.max(250_000_000L << key.lod, renderRefreshNanos(key.dimension, x, z, x + size - 1, z + size - 1));
+        return System.nanoTime() - builtAt >= Math.max(500_000_000L << key.lod, renderRefreshNanos(key.dimension, x, z, x + size - 1, z + size - 1));
     }
     private TileSource flatTileSource(TileKey key) {
         int size = TILE << key.lod, x = key.x * size, z = key.z * size;

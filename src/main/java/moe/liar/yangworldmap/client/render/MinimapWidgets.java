@@ -349,28 +349,91 @@ final class MinimapWidgets {
 
         /** Two-tone rim so the minimap reads against any terrain. */
         private static void frame(UiRenderContext r, PixelRect b, boolean circle, int alpha) {
+            int w = b.width(), h = b.height();
+            if (w <= 0 || h <= 0) return;
             int dark = (Math.min(255, alpha + 40) << 24) | 0x0b0d10;
             int light = (Math.min(200, alpha) << 24) | 0xa0a8b4;
             if (!circle) {
                 r.outline(b, 1, dark);
-                r.outline(new PixelRect(b.x() + 1, b.y() + 1, Math.max(0, b.width() - 2), Math.max(0, b.height() - 2)), 1, light);
+                r.outline(new PixelRect(b.x() + 1, b.y() + 1, Math.max(0, w - 2), Math.max(0, h - 2)), 1, light);
                 return;
             }
-            double rx = b.width() / 2.0;
-            double ry = b.height() / 2.0;
-            double cxCenter = MapWidgets.cx(b);
-            double cyCenter = MapWidgets.cy(b);
-            int steps = (int) Math.max(64, Math.ceil(Math.PI * (rx + ry) * 1.5));
-            int lastDx = Integer.MIN_VALUE, lastDy = Integer.MIN_VALUE, lastLx = Integer.MIN_VALUE, lastLy = Integer.MIN_VALUE;
-            for (int i = 0; i < steps; i++) {
-                double a = i * Math.PI * 2 / steps;
-                double cs = Math.cos(a);
-                double sn = Math.sin(a);
-                int dx = MapWidgets.ir(cxCenter + cs * (rx - 1) - .5), dy = MapWidgets.ir(cyCenter + sn * (ry - 1) - .5);
-                if (dx != lastDx || dy != lastDy) { r.fill(dx, dy, 1, 1, dark); lastDx = dx; lastDy = dy; }
-                int lx = MapWidgets.ir(cxCenter + cs * (rx - 2) - .5), ly = MapWidgets.ir(cyCenter + sn * (ry - 2) - .5);
-                if (lx != lastLx || ly != lastLy) { r.fill(lx, ly, 1, 1, light); lastLx = lx; lastLy = ly; }
+            int[] lefts = new int[h];
+            int[] rights = new int[h];
+            for (int i = 0; i < h; i++) {
+                int[] chord = ClipShape.ELLIPSE.chord(b, b.y() + i);
+                if (chord == null || chord[1] <= chord[0]) {
+                    lefts[i] = -1;
+                } else {
+                    lefts[i] = chord[0];
+                    rights[i] = chord[1];
+                }
             }
+            drawChordRim(r, b.y(), lefts, rights, dark);
+            if (w > 2 && h > 2) {
+                int[] innerLefts = new int[h];
+                int[] innerRights = new int[h];
+                erodeChords(lefts, rights, innerLefts, innerRights);
+                drawChordRim(r, b.y(), innerLefts, innerRights, light);
+            }
+        }
+
+        private static final class VerticalRun {
+            private int y = -1, x, w;
+            void push(UiRenderContext r, int baseY, int row, int runX, int runW, int color) {
+                if (y >= 0 && x == runX && w == runW) return;
+                flush(r, baseY, row, color);
+                y = row; x = runX; w = runW;
+            }
+            void flush(UiRenderContext r, int baseY, int endRow, int color) {
+                if (y >= 0) { r.fill(x, baseY + y, w, endRow - y, color); y = -1; }
+            }
+        }
+
+        private static void erodeChords(int[] lefts, int[] rights, int[] outLefts, int[] outRights) {
+            int h = lefts.length;
+            for (int i = 0; i < h; i++) {
+                boolean hasPrev = i > 0 && lefts[i - 1] >= 0;
+                boolean hasNext = i + 1 < h && lefts[i + 1] >= 0;
+                if (lefts[i] < 0 || !hasPrev || !hasNext) {
+                    outLefts[i] = -1;
+                    continue;
+                }
+                int l = lefts[i], rt = rights[i];
+                int dl1 = Math.max(l + 1, Math.min(rt, Math.max(lefts[i - 1], lefts[i + 1])));
+                int dr0 = Math.max(dl1, Math.min(rt - 1, Math.min(rights[i - 1], rights[i + 1])));
+                if (dr0 > dl1) { outLefts[i] = dl1; outRights[i] = dr0; }
+                else outLefts[i] = -1;
+            }
+        }
+
+        private static void drawChordRim(UiRenderContext r, int baseY, int[] lefts, int[] rights, int color) {
+            int h = lefts.length;
+            VerticalRun left = new VerticalRun(), right = new VerticalRun();
+            for (int i = 0; i < h; i++) {
+                int l = lefts[i];
+                if (l < 0) {
+                    left.flush(r, baseY, i, color);
+                    right.flush(r, baseY, i, color);
+                    continue;
+                }
+                int rt = rights[i];
+                boolean hasPrev = i > 0 && lefts[i - 1] >= 0;
+                boolean hasNext = i + 1 < h && lefts[i + 1] >= 0;
+                if (!hasPrev || !hasNext) {
+                    left.flush(r, baseY, i, color);
+                    right.flush(r, baseY, i, color);
+                    r.fill(l, baseY + i, rt - l, 1, color);
+                    continue;
+                }
+                int dl1 = Math.max(l + 1, Math.min(rt, Math.max(lefts[i - 1], lefts[i + 1])));
+                left.push(r, baseY, i, l, dl1 - l, color);
+                int dr0 = Math.max(dl1, Math.min(rt - 1, Math.min(rights[i - 1], rights[i + 1])));
+                if (rt > dr0) right.push(r, baseY, i, dr0, rt - dr0, color);
+                else right.flush(r, baseY, i, color);
+            }
+            left.flush(r, baseY, h, color);
+            right.flush(r, baseY, h, color);
         }
     }
 

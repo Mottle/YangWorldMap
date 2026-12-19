@@ -78,6 +78,27 @@ public final class MinimapPlanningVerification {
         MapTile coarse=new MapTile(id,-256,-256,512,20);scaled.planTiles(List.of(coarse));scaledDirty.clear();
         scaled.planTiles(List.of(new MapTile(id,-256,-256,512,21,new MapTile.Change(20,5,7,21,23,256,256))));
         if(scaledDirty.cardinality()!=256)throw new AssertionError("LOD pixel scale must map the changed rectangle to samples");
+
+        MinimapCache.Window init=MinimapCache.targetWindow(false,0,0,0,0,0,200);
+        if(init.span()!=264 || init.firstX()!=-132 || init.firstZ()!=-132)
+            throw new AssertionError("Initial window must pad requiredSpan=200 by 32px per side: "+init);
+        for(int d=-31;d<=31;d+=15) {
+            MinimapCache.Window stay=MinimapCache.targetWindow(true,init.firstX(),init.firstZ(),init.span(),d,-d,200);
+            if(!stay.equals(init))
+                throw new AssertionError("Movement within hysteresis margin must keep window stationary at "+d);
+        }
+        MinimapCache.Window shifted=MinimapCache.targetWindow(true,init.firstX(),init.firstZ(),init.span(),33,0,200);
+        if(shifted.firstX()==init.firstX() || shifted.span()!=264)
+            throw new AssertionError("Moving past margin must shift window: "+shifted);
+        if(33-100<shifted.firstX() || 33+100>shifted.firstX()+shifted.span())
+            throw new AssertionError("Shifted window must cover required visible footprint");
+        MinimapCache.Window tp=MinimapCache.targetWindow(true,shifted.firstX(),shifted.firstZ(),shifted.span(),20000,-20000,200);
+        if(tp.firstX()!=20000-132 || tp.firstZ()!=-20000-132 || tp.span()!=264)
+            throw new AssertionError("Teleport must recenter padded window: "+tp);
+        MinimapCache.Window large=MinimapCache.targetWindow(false,0,0,0,0,0,776);
+        int largePad=(large.span()-776)/2;
+        if(largePad<=0 || largePad>=32 || (long)(largePad+1)*large.span()>32768)
+            throw new AssertionError("Large coverage must shrink pad to fit pixel budget: "+large);
         System.out.println("YangWorldMap: minimap ring safety, revision diffs and scaled sampling passed.");
     }
 }

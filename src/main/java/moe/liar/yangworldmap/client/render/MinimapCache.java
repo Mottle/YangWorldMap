@@ -15,7 +15,8 @@ import net.minecraft.resources.Identifier;
 
 /** World-coordinate ring with separately tracked exposed slots and pending refreshes. */
 final class MinimapCache implements AutoCloseable {
-    private static final int SIZE=1024, PIXEL_BUDGET=SIZE*32, CELL=32;
+    private static final int SIZE=1024, PIXEL_BUDGET=SIZE*32, CELL=32, SINGLE_UPLOAD_MAX=384;
+    record Window(int firstX, int firstZ, int span) {}
     private boolean cellDirty(int cx,int cz) {
         for(int dy=0;dy<CELL;dy++) { int row=(cz+dy)*SIZE+cx, bit=dirty.nextSetBit(row); if(bit>=0 && bit<row+CELL) return true; }
         return false;
@@ -33,7 +34,7 @@ final class MinimapCache implements AutoCloseable {
     private final BitSet clearPending=new BitSet(SIZE*SIZE);
     private final BitSet clearedPendingUpload=new BitSet(SIZE*SIZE);
     private final BitSet sampledPendingUpload=new BitSet(SIZE*SIZE);
-    private long lastTerrainSyncNanos, lastTerrainRevision=Long.MIN_VALUE;
+    private long lastTerrainSyncNanos;
     private boolean hasTerrainSync, hadMissingTiles;
     private List<MapTile> previousTiles=List.of();
     private long lastUploadBytes;
@@ -82,23 +83,25 @@ final class MinimapCache implements AutoCloseable {
         NativeImage output=texture.pixels(); if(output==null)return;
         int centerX=(int)Math.floor(x/step),centerZ=(int)Math.floor(z/step);
         lastCenterX=centerX; lastCenterZ=centerZ;
-        int nextSpan=Math.min(SIZE,Math.max(32,(int)Math.ceil(coverage*1.5/step)+8));
-        int nx=centerX-nextSpan/2,nz=centerZ-nextSpan/2;
+        int requiredSpan=Math.min(SIZE,Math.max(32,(int)Math.ceil(coverage*1.5/step)+8));
+        boolean keepWindow=window && windowCovers(firstX,firstZ,span,centerX,centerZ,requiredSpan,paddedSpan(requiredSpan));
         long nowNanos=System.nanoTime();
-        if(!structuralReset && hasTerrainSync && leaseTerrain==terrain && window && nx==firstX && nz==firstZ && nextSpan==span
+        if(!structuralReset && hasTerrainSync && leaseTerrain==terrain && keepWindow
                 && clearPending.isEmpty() && dirty.isEmpty() && clearedPendingUpload.isEmpty() && sampledPendingUpload.isEmpty()
-                && !hadMissingTiles && !terrain.hasReadyTiles() && terrain.dataRevisionFast()==lastTerrainRevision
+                && !hadMissingTiles && !terrain.hasReadyTiles()
                 && nowNanos-lastTerrainSyncNanos<100_000_000L) {
             return;
         }
-        planWindow(nx,nz,nextSpan);
+        if(!keepWindow) {
+            Window target=targetWindow(window,firstX,firstZ,span,centerX,centerZ,requiredSpan);
+            planWindow(target.firstX(),target.firstZ(),target.span());
+        }
         if(leaseTerrain!=null && leaseTerrain!=terrain) leaseTerrain.releaseRenderRegions(this);
         leaseTerrain=terrain;
         terrain.touchRenderRegions(this,dim,currentLayer,clamp((double)firstX*step),clamp((double)firstZ*step),clamp(((double)firstX+span)*step),clamp(((double)firstZ+span)*step));
         List<MapTile> tiles=terrain.tiles(dim,(double)firstX*step,(double)firstZ*step,((double)firstX+span)*step,((double)firstZ+span)*step,1.0/step,currentLayer,view);
         hasTerrainSync=true;
         lastTerrainSyncNanos=nowNanos;
-        lastTerrainRevision=terrain.dataRevisionFast();
         hadMissingTiles=terrain.lastQueryIncomplete();
         planTiles(tiles);
         int remaining=clearExposed(output,PIXEL_BUDGET);
@@ -209,15 +212,43 @@ final class MinimapCache implements AutoCloseable {
         }
     }
     private void flushCleared() { flushRects(clearedPendingUpload); }
-    private void flushRects(BitSet bits) {
-        while(!bits.isEmpty()) {
-            int bit=bits.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
-            int width=Math.min(SIZE-x,bits.nextClearBit(bit)-bit);
-            int height=1, maxHeight=SIZE-y;
-            while(height<maxHeight && bits.nextClearBit((y+height)*SIZE+x)>=(y+height)*SIZE+x+width) height++;
-            upload(x,y,width,height);
-            for(int dy=0;dy<height;dy++) bits.clear((y+dy)*SIZE+x,(y+dy)*SIZE+x+width);
+    private boolean uploadIfWithin(BitSet bits, int x0, int y0, int width, int height, int maxSpan) {
+        int minX=x0+width, minY=y0+height, maxX=-1, maxY=-1;
+        int yEnd=y0+height;
+        for(int y=y0; y<yEnd; y++) {
+            int rowStart=y*SIZE+x0, rowEnd=rowStart+width;
+            int bit=bits.nextSetBit(rowStart);
+            if(bit<0) break;
+            int nextY=bit/SIZE;
+            if(nextY>y) { y=nextY-1; continue; }
+            if(bit>=rowEnd) continue;
+            int rx0=bit-y*SIZE, rx1=rx0;
+            while(bit>=0 && bit<rowEnd) {
+                int runEnd=Math.min(rowEnd, bits.nextClearBit(bit));
+                rx1=runEnd-1-y*SIZE;
+                if(runEnd>=rowEnd) break;
+                bit=bits.nextSetBit(runEnd);
+            }
+            if(rx0<minX) minX=rx0;
+            if(rx1>maxX) maxX=rx1;
+            if(y<minY) minY=y;
+            if(y>maxY) maxY=y;
         }
+        if(maxX<minX) return true;
+        int bw=maxX-minX+1, bh=maxY-minY+1;
+        if(bw>maxSpan || bh>maxSpan) return false;
+        upload(minX, minY, bw, bh);
+        return true;
+    }
+    private void flushRects(BitSet bits) {
+        if(bits.isEmpty()) return;
+        if(!uploadIfWithin(bits, 0, 0, SIZE, SIZE, SINGLE_UPLOAD_MAX)) {
+            int half=SIZE/2;
+            for(int qy=0; qy<SIZE; qy+=half)
+                for(int qx=0; qx<SIZE; qx+=half)
+                    uploadIfWithin(bits, qx, qy, half, half, half);
+        }
+        bits.clear();
     }
     // Clear newly exposed physical slots before publishing the new window. Clearing
     // consumes the same pixel budget as sampling; partially cleared windows stay hidden.
@@ -297,6 +328,25 @@ final class MinimapCache implements AutoCloseable {
     }
     private static long ceilDiv(long value,long divisor) { return -Math.floorDiv(-value,divisor); }
 
+    private static int paddedSpan(int requiredSpan) {
+        int pad=Math.min(32,Math.min((SIZE-requiredSpan)/2,(PIXEL_BUDGET/3)/requiredSpan));
+        return requiredSpan+pad*2;
+    }
+    private static boolean windowCovers(int firstX,int firstZ,int span,int centerX,int centerZ,int requiredSpan,int paddedSpan) {
+        int reqLeft=centerX-requiredSpan/2, reqTop=centerZ-requiredSpan/2;
+        return span>=requiredSpan && span<=Math.min(SIZE,paddedSpan+32)
+                && reqLeft>=firstX && reqLeft+requiredSpan<=firstX+span
+                && reqTop>=firstZ && reqTop+requiredSpan<=firstZ+span;
+    }
+    /** Computes a padded ring window that stays stationary until the visible footprint approaches its edge. */
+    static Window targetWindow(boolean hasWindow,int firstX,int firstZ,int span,int centerX,int centerZ,int requiredSpan) {
+        int padded=paddedSpan(requiredSpan);
+        if(hasWindow && windowCovers(firstX,firstZ,span,centerX,centerZ,requiredSpan,padded)) {
+            return new Window(firstX,firstZ,span);
+        }
+        return new Window(centerX-padded/2,centerZ-padded/2,padded);
+    }
+
     /** Pure world-coordinate planning, shared by the renderer and headless regression checks. */
     void planWindow(int nx,int nz,int nextSpan) {
         if(nextSpan<1||nextSpan>SIZE)throw new IllegalArgumentException("ring window span");
@@ -350,6 +400,6 @@ final class MinimapCache implements AutoCloseable {
     public void close() {
         if(leaseTerrain!=null) { leaseTerrain.releaseRenderRegions(this); leaseTerrain=null; }
         DynamicMapTexture.release(id);
-        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();clearedPendingUpload.clear();sampledPendingUpload.clear();hasTerrainSync=false;lastTerrainSyncNanos=0;lastTerrainRevision=Long.MIN_VALUE;hadMissingTiles=false;previousTiles=List.of();GpuBudget.release(this);
+        texture=null;id=null;window=false;pinned=false;dirty.clear();clearPending.clear();clearedPendingUpload.clear();sampledPendingUpload.clear();hasTerrainSync=false;lastTerrainSyncNanos=0;hadMissingTiles=false;previousTiles=List.of();GpuBudget.release(this);
     }
 }

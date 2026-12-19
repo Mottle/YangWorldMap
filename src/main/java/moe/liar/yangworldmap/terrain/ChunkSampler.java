@@ -160,7 +160,7 @@ final class ChunkSampler {
                         }
                     }
                     if (bestDistance == Long.MAX_VALUE) {
-                        engine.nextDirtyScanAt = hasCooldown ? earliestReadyAt : now + 350_000_000L;
+                        engine.nextDirtyScanAt = hasCooldown ? earliestReadyAt : now + TerrainEngine.refreshNanos(0);
                         engine.dirtyScanArmed = true;
                         engine.lastDirtyScanX = playerChunkX;
                         engine.lastDirtyScanZ = playerChunkZ;
