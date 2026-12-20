@@ -243,6 +243,16 @@ public final class MapViewStateVerification {
                     && !retained.containsKey(keyCtor.newInstance(duskView, 1, 1, 1L)),
                     "pruneSupersededViews drops intermediate superseded lighting views while preserving active and fallback");
         }
+        s.isometric = false;
+        s.setZoom(0.015625);
+        near(s.zoom, 0.015625);
+        s.setZoom(0.001);
+        near(s.zoom, 0.015625);
+        s.isometric = true;
+        check(s.minZoom() == 0.125, "Isometric mode keeps minZoom at 0.125");
+        s.setZoom(0.03125);
+        near(s.zoom, 0.125);
+        s.isometric = false;
         verifyMultiSpanIsometricRasterization();
         verifyMultiSpanPickingAndGuards();
         System.out.println("Map view regression checks passed.");

@@ -628,9 +628,12 @@ final class IsometricCache implements AutoCloseable {
             GpuBudget.touch(selection.tile.account);
             DynamicMapTexture.setLinearFilter(selection.tile.id, useLinearFilter(s.zoom, selection.source.view.lod));
             double size=SIZE*s.zoom*(1<<selection.lod);
-            int x0=(int)Math.round(originX+selection.x*size), x1=(int)Math.round(originX+((double)selection.x+1)*size);
-            int y0=(int)Math.round(originY+selection.y*size), y1=(int)Math.round(originY+((double)selection.y+1)*size);
-            if(x1>x0 && y1>y0) out.texture(selection.tile.id,new PixelRect(x0,y0,x1-x0,y1-y0),selection.u0,selection.v0,selection.u1,selection.v1);
+            float x0=(float)(originX+selection.x*size), x1=(float)(originX+((double)selection.x+1)*size);
+            float y0=(float)(originY+selection.y*size), y1=(float)(originY+((double)selection.y+1)*size);
+            if(x1>x0 && y1>y0 && !GuiQuadBatch.submitTexturedQuad(out,selection.tile.id,x0,y0,x1,y1,selection.u0,selection.v0,selection.u1,selection.v1,0xffffffff)) {
+                int ix0=(int)Math.round(x0), ix1=(int)Math.round(x1), iy0=(int)Math.round(y0), iy1=(int)Math.round(y1);
+                if(ix1>ix0 && iy1>iy0) out.texture(selection.tile.id,new PixelRect(ix0,iy0,ix1-ix0,iy1-iy0),selection.u0,selection.v0,selection.u1,selection.v1);
+            }
         }
     }
     private static void release(Tile tile) {

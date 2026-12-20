@@ -109,7 +109,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.cursorX = p[0];
         s.cursorZ = p[1];
         s.cursorDimension = dimension;
-        MapColumn column = m.terrain().column(dimension, s.displayedLayer(), MapWidgets.floor(p[0]), MapWidgets.floor(p[1]));
+        MapColumn column = m.terrain().cachedColumn(dimension, s.displayedLayer(), MapWidgets.floor(p[0]), MapWidgets.floor(p[1]));
         s.cursorY = column == null ? null : Double.valueOf(p.length > 2 ? p[2] : (double) column.height());
         if (column != null) {
             s.cursorStatus = "recorded";
@@ -551,7 +551,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                 int bz = MapWidgets.floor(s.cursorZ);
                 int cx = Math.floorDiv(bx, 16);
                 int cz = Math.floorDiv(bz, 16);
-                MapColumn col = m.terrain().column(d, s.displayedLayer(), bx, bz);
+                MapColumn col = m.terrain().cachedColumn(d, s.displayedLayer(), bx, bz);
                 if (!hideCoordinates) {
                     s.hover = String.format(Locale.ROOT, "%d, %s, %d · C[%d, %d]",
                             bx, s.cursorY == null ? "?" : Integer.toString(MapWidgets.floor(s.cursorY)), bz, cx, cz);
@@ -790,7 +790,7 @@ final class WorldMapCanvasWidget implements WidgetType {
             int maxCx = multi ? s.selectionMaxChunkX : cx;
             int maxCz = multi ? s.selectionMaxChunkZ : cz;
             if (selected == null && !multi) s.clearChunkSelection();
-            MapColumn col = m.terrain().column(d, s.displayedLayer(), bx, bz);
+            MapColumn col = m.terrain().cachedColumn(d, s.displayedLayer(), bx, bz);
             Double contextY = resolveY(col == null ? null : col.height(), selected == null ? null : selected.y, p, s.isometric);
             String biome = col != null && col.biome() != null && !col.biome().isBlank() ? UiLabels.biome(col.biome()) : "";
             var claim = MapOverlayRenderer.claimAt(m, d, bx, bz);

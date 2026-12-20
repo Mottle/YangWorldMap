@@ -186,10 +186,10 @@ final class GuiQuadBatch {
     /** UV mapping parameters for {@link #submitTexturedBands}. */
     record BandUv(double cx, double cy, double baseU, double baseV, double uvScale, float cosA, float sinA) {}
 
-    /** Submits all horizontal circle bands of a (possibly rotated) texture as one {@link GuiElementRenderState}. */
-    static boolean submitTexturedBands(UiRenderContext r, Identifier textureId, PixelRect boundsRect,
-                                         int[] bandRects, int bandCount, BandUv uv, int tint) {
-        if (bandCount <= 0 || (tint >>> 24) == 0) return true;
+    private static boolean submitTextured(UiRenderContext r, Identifier textureId,
+                                          int bx, int by, int bw, int bh,
+                                          float[] verts, int quadCount, int tint) {
+        if (bw <= 0 || bh <= 0 || quadCount <= 0 || (tint >>> 24) == 0) return true;
         GuiGraphicsExtractor graphics = r.graphics();
         Minecraft mc = Minecraft.getInstance();
         if (graphics == null || mc == null || textureId == null) return false;
@@ -206,10 +206,35 @@ final class GuiQuadBatch {
 
         Matrix3x2f pose = new Matrix3x2f(graphics.pose());
         ScreenRectangle scissor = graphics.peekScissorStack();
-        ScreenRectangle bounds = clippedBounds(pose, scissor,
-                boundsRect.x(), boundsRect.y(), boundsRect.width(), boundsRect.height());
+        ScreenRectangle bounds = clippedBounds(pose, scissor, bx, by, bw, bh);
         if (bounds == null) return true;
 
+        graphics.submitGuiElementRenderState(new TexturedQuadsState(
+                TextureSetup.singleTexture(view, sampler),
+                pose, scissor, bounds, verts, quadCount, tint));
+        return true;
+    }
+
+    /** Submits a single textured quad with exact float screen coordinates (no integer rounding jitter). */
+    static boolean submitTexturedQuad(UiRenderContext r, Identifier textureId,
+                                      float x0, float y0, float x1, float y1,
+                                      float u0, float v0, float u1, float v1, int tint) {
+        if (x1 <= x0 || y1 <= y0 || (tint >>> 24) == 0) return true;
+        int bx = (int) Math.floor(x0);
+        int by = (int) Math.floor(y0);
+        float[] verts = new float[]{
+                x0, y0, u0, v0,
+                x0, y1, u0, v1,
+                x1, y1, u1, v1,
+                x1, y0, u1, v0
+        };
+        return submitTextured(r, textureId, bx, by, (int) Math.ceil(x1) - bx, (int) Math.ceil(y1) - by, verts, 1, tint);
+    }
+
+    /** Submits all horizontal circle bands of a (possibly rotated) texture as one {@link GuiElementRenderState}. */
+    static boolean submitTexturedBands(UiRenderContext r, Identifier textureId, PixelRect boundsRect,
+                                         int[] bandRects, int bandCount, BandUv uv, int tint) {
+        if (bandCount <= 0 || (tint >>> 24) == 0) return true;
         float[] verts = new float[bandCount * 16];
         for (int i = 0; i < bandCount; i++) {
             int bi = i * 4;
@@ -221,10 +246,9 @@ final class GuiQuadBatch {
             putTexturedVertex(verts, vo + 8,  x1, y1, uv);
             putTexturedVertex(verts, vo + 12, x1, y0, uv);
         }
-        graphics.submitGuiElementRenderState(new TexturedQuadsState(
-                TextureSetup.singleTexture(view, sampler),
-                pose, scissor, bounds, verts, bandCount, tint));
-        return true;
+        return submitTextured(r, textureId,
+                boundsRect.x(), boundsRect.y(), boundsRect.width(), boundsRect.height(),
+                verts, bandCount, tint);
     }
 
     private static void putTexturedVertex(float[] verts, int offset, float sx, float sy, BandUv uv) {

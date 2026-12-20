@@ -2,37 +2,192 @@ package moe.liar.yangworldmap.client.platform;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
+import java.nio.file.Path;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.Dumpable;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.Identifier;
 
-/** Blaze3D dynamic GPU texture adapter isolating NativeImage, DynamicTexture, SamplerCache, and CommandEncoder. */
+/** Blaze3D dynamic GPU texture adapter isolating NativeImage, AbstractTexture/DynamicTexture, SamplerCache, and CommandEncoder. */
 public final class DynamicMapTexture implements AutoCloseable {
-    private static final class FilterableTexture extends DynamicTexture {
+    private static final int MAX_MIP_LEVELS = 4;
+    // Shared render-thread staging buffers (avoids retaining ~0.3-1.3 MiB DirectByteBuffer per tile).
+    private static ByteBuffer sharedUploadScratch;
+    private static ByteBuffer sharedMipScratchA;
+    private static ByteBuffer sharedMipScratchB;
+
+    private static ByteBuffer ensureUploadScratch(int bytes) {
+        if (sharedUploadScratch == null || sharedUploadScratch.capacity() < bytes) {
+            sharedUploadScratch = ByteBuffer.allocateDirect(bytes);
+        }
+        return sharedUploadScratch;
+    }
+
+    private static ByteBuffer ensureMipScratch(boolean useA, int bytes) {
+        ByteBuffer buf = useA ? sharedMipScratchA : sharedMipScratchB;
+        if (buf == null || buf.capacity() < bytes) {
+            buf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            if (useA) sharedMipScratchA = buf;
+            else sharedMipScratchB = buf;
+        }
+        return buf;
+    }
+
+    private static ByteBuffer uploadLevel0(CommandEncoder encoder, GpuTexture target, NativeImage pixels,
+                                           int x0, int y0, int w, int h) {
+        int bpp = pixels.format().components();
+        int srcStride = pixels.getWidth() * bpp;
+        int dstStride = w * bpp;
+        ByteBuffer src = pixels.getPixelBytes();
+        ByteBuffer upload;
+        if (x0 == 0 && w == pixels.getWidth()) {
+            upload = src.slice(y0 * srcStride, h * dstStride);
+        } else {
+            int bytes = h * dstStride;
+            ByteBuffer scratch = ensureUploadScratch(bytes);
+            for (int row = 0; row < h; row++) {
+                scratch.put(row * dstStride, src, (y0 + row) * srcStride + x0 * bpp, dstStride);
+            }
+            upload = scratch.slice(0, bytes);
+        }
+        encoder.writeToTexture(target, upload, 0, 0, x0, y0, w, h);
+        return src;
+    }
+
+    private static NativeImage extractPixels(AbstractTexture tex) {
+        if (tex instanceof DynamicTexture dynamic) return dynamic.getPixels();
+        if (tex instanceof MipmappedMapTexture mipmapped) return mipmapped.getPixels();
+        return null;
+    }
+
+    private static final class MipmappedMapTexture extends AbstractTexture implements Dumpable {
+        private final NativeImage pixels;
+        private final int mipLevels;
         private boolean linear;
 
-        FilterableTexture(Supplier<String> label, NativeImage pixels) {
-            super(label, pixels);
-            this.sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        MipmappedMapTexture(Supplier<String> label, NativeImage pixels) {
+            this.pixels = pixels;
+            int levels = 1;
+            int w = pixels.getWidth(), h = pixels.getHeight();
+            while (levels < MAX_MIP_LEVELS && (w & 1) == 0 && (h & 1) == 0 && w >= 2 && h >= 2) {
+                w >>= 1;
+                h >>= 1;
+                levels++;
+            }
+            this.mipLevels = levels;
+            GpuDevice device = RenderSystem.getDevice();
+            this.texture = device.createTexture(label, 5, GpuFormat.RGBA8_UNORM,
+                    pixels.getWidth(), pixels.getHeight(), 1, mipLevels);
+            this.sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST, false);
+            this.textureView = device.createTextureView(this.texture);
+            uploadSubRect(0, 0, pixels.getWidth(), pixels.getHeight());
         }
+
+        NativeImage getPixels() { return pixels; }
 
         void setLinearFilter(boolean linear) {
             if (this.linear == linear && this.sampler != null) return;
             this.linear = linear;
-            this.sampler = RenderSystem.getSamplerCache().getClampToEdge(linear ? FilterMode.LINEAR : FilterMode.NEAREST);
+            this.sampler = RenderSystem.getSamplerCache().getClampToEdge(linear ? FilterMode.LINEAR : FilterMode.NEAREST, linear);
+        }
+
+        void uploadSubRect(int x, int y, int width, int height) {
+            if (pixels == null || pixels.isClosed() || texture == null || width <= 0 || height <= 0) return;
+            int baseW = pixels.getWidth(), baseH = pixels.getHeight();
+            int x0 = Math.max(0, x), y0 = Math.max(0, y);
+            int x1 = Math.min(baseW, x + width), y1 = Math.min(baseH, y + height);
+            int w = x1 - x0, h = y1 - y0;
+            if (w <= 0 || h <= 0) return;
+            int bpp = pixels.format().components();
+            CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+            ByteBuffer src = uploadLevel0(encoder, texture, pixels, x0, y0, w, h);
+
+            if (mipLevels <= 1 || bpp != 4) return;
+            int srcStride = baseW * bpp;
+            int align = 1 << (mipLevels - 1);
+            int ax0 = (x0 / align) * align;
+            int ay0 = (y0 / align) * align;
+            int ax1 = Math.min(baseW, ((x1 + align - 1) / align) * align);
+            int ay1 = Math.min(baseH, ((y1 + align - 1) / align) * align);
+            int prevW = ax1 - ax0;
+            int prevH = ay1 - ay0;
+            int prevStride = srcStride;
+            int prevOffX = ax0;
+            int prevOffY = ay0;
+            ByteBuffer prevBuf = src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+            boolean useA = true;
+            for (int level = 1; level < mipLevels; level++) {
+                int mw = Math.max(1, prevW >> 1);
+                int mh = Math.max(1, prevH >> 1);
+                int bytes = mw * mh * 4;
+                ByteBuffer dst = ensureMipScratch(useA, bytes);
+                useA = !useA;
+                for (int mz = 0; mz < mh; mz++) {
+                    int sy0 = prevOffY + mz * 2;
+                    int row0 = sy0 * prevStride;
+                    int row1 = row0 + prevStride;
+                    int dstRow = mz * mw * 4;
+                    for (int mx = 0; mx < mw; mx++) {
+                        int sx0 = (prevOffX + mx * 2) * 4;
+                        int p0 = prevBuf.getInt(row0 + sx0);
+                        int p1 = prevBuf.getInt(row0 + sx0 + 4);
+                        int p2 = prevBuf.getInt(row1 + sx0);
+                        int p3 = prevBuf.getInt(row1 + sx0 + 4);
+                        int a0 = p0 >>> 24, a1 = p1 >>> 24, a2 = p2 >>> 24, a3 = p3 >>> 24;
+                        int sumA = a0 + a1 + a2 + a3;
+                        int di = dstRow + mx * 4;
+                        if (sumA == 0) {
+                            dst.putInt(di, 0);
+                            continue;
+                        }
+                        int r = ((p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3 + (sumA >> 1)) / sumA;
+                        int g = (((p0 >> 8) & 255) * a0 + ((p1 >> 8) & 255) * a1 + ((p2 >> 8) & 255) * a2 + ((p3 >> 8) & 255) * a3 + (sumA >> 1)) / sumA;
+                        int b = (((p0 >> 16) & 255) * a0 + ((p1 >> 16) & 255) * a1 + ((p2 >> 16) & 255) * a2 + ((p3 >> 16) & 255) * a3 + (sumA >> 1)) / sumA;
+                        int a = Math.max(1, (sumA + 2) >> 2);
+                        dst.putInt(di, (a << 24) | (b << 16) | (g << 8) | r);
+                    }
+                }
+                int dstX = ax0 >> level;
+                int dstY = ay0 >> level;
+                encoder.writeToTexture(texture, dst.slice(0, bytes), level, 0, dstX, dstY, mw, mh);
+                prevBuf = dst;
+                prevW = mw;
+                prevH = mh;
+                prevStride = mw * 4;
+                prevOffX = 0;
+                prevOffY = 0;
+            }
+        }
+
+        @Override
+        public void close() {
+            pixels.close();
+            super.close();
+        }
+
+        @Override
+        public void dumpContents(Identifier selfId, Path dir) throws IOException {
+            if (!pixels.isClosed()) {
+                pixels.writeToFile(dir.resolve(selfId.toDebugFileName() + ".png"));
+            }
         }
     }
 
     private final Identifier id;
-    private final DynamicTexture texture;
-    private ByteBuffer uploadScratch;
+    private final AbstractTexture texture;
 
-    private DynamicMapTexture(Identifier id, DynamicTexture texture) {
+    private DynamicMapTexture(Identifier id, AbstractTexture texture) {
         this.id = id;
         this.texture = texture;
     }
@@ -59,10 +214,10 @@ public final class DynamicMapTexture implements AutoCloseable {
     }
 
     public static DynamicMapTexture wrap(Identifier id, NativeImage image, boolean filterable) {
-        DynamicTexture tex = null;
+        AbstractTexture tex = null;
         try {
             tex = filterable
-                    ? new FilterableTexture(() -> id.toString(), image)
+                    ? new MipmappedMapTexture(() -> id.toString(), image)
                     : new DynamicTexture(() -> id.toString(), image);
             Minecraft.getInstance().getTextureManager().register(id, tex);
             return new DynamicMapTexture(id, tex);
@@ -75,17 +230,14 @@ public final class DynamicMapTexture implements AutoCloseable {
 
     public static void setLinearFilter(Identifier id, boolean linear) {
         var mc = Minecraft.getInstance();
-        if (mc != null && mc.getTextureManager().getTexture(id) instanceof FilterableTexture filterable) {
-            filterable.setLinearFilter(linear);
+        if (mc != null && mc.getTextureManager().getTexture(id) instanceof MipmappedMapTexture mipmapped) {
+            mipmapped.setLinearFilter(linear);
         }
     }
 
     public static NativeImage pixelsOf(Identifier id) {
         var mc = Minecraft.getInstance();
-        if (mc != null && mc.getTextureManager().getTexture(id) instanceof DynamicTexture dynamic) {
-            return dynamic.getPixels();
-        }
-        return null;
+        return mc == null ? null : extractPixels(mc.getTextureManager().getTexture(id));
     }
 
     public static void release(Identifier id) {
@@ -96,35 +248,23 @@ public final class DynamicMapTexture implements AutoCloseable {
 
     public Identifier id() { return id; }
 
-    public NativeImage pixels() { return texture.getPixels(); }
+    public NativeImage pixels() {
+        return extractPixels(texture);
+    }
 
     public void uploadSubRect(int x, int y, int width, int height) {
-        NativeImage pixels = texture.getPixels();
-        if (pixels == null || width <= 0 || height <= 0) return;
-        int bpp = pixels.format().components();
-        int srcStride = pixels.getWidth() * bpp;
-        int dstStride = width * bpp;
-        ByteBuffer src = pixels.getPixelBytes();
-        ByteBuffer upload;
-        if (x == 0 && width == pixels.getWidth()) {
-            upload = src.slice(y * srcStride, height * dstStride);
-        } else {
-            int bytes = height * dstStride;
-            if (uploadScratch == null || uploadScratch.capacity() < bytes) {
-                uploadScratch = ByteBuffer.allocateDirect(bytes);
-            }
-            for (int row = 0; row < height; row++) {
-                uploadScratch.put(row * dstStride, src, (y + row) * srcStride + x * bpp, dstStride);
-            }
-            upload = uploadScratch.slice(0, bytes);
+        if (texture instanceof MipmappedMapTexture mipmapped) {
+            mipmapped.uploadSubRect(x, y, width, height);
+            return;
         }
-        RenderSystem.getDevice().createCommandEncoder()
-                .writeToTexture(texture.getTexture(), upload, 0, 0, x, y, width, height);
+        NativeImage pixels = pixels();
+        if (pixels == null || width <= 0 || height <= 0) return;
+        uploadLevel0(RenderSystem.getDevice().createCommandEncoder(), texture.getTexture(), pixels, x, y, width, height);
     }
 
     /** Updates changed pixels in place and uploads the dirty bounding box; returns null when unchanged. */
     public int[] updatePixelsDiff(int[] argb, int width, int height) {
-        NativeImage image = texture.getPixels();
+        NativeImage image = pixels();
         if (image == null) return null;
         IntBuffer dst = image.getPixelBytes().order(ByteOrder.nativeOrder()).asIntBuffer();
         int minX = width, minZ = height, maxX = -1, maxZ = -1;
@@ -148,7 +288,6 @@ public final class DynamicMapTexture implements AutoCloseable {
 
     @Override
     public void close() {
-        uploadScratch = null;
         release(id);
     }
 }

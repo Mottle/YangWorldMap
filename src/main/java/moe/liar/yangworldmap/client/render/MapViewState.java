@@ -116,12 +116,13 @@ public final class MapViewState {
         if(pos!=null) followPosition(pos.x(),pos.y(),pos.z());
         follow();
     }
+    public double minZoom() { return isometric ? 0.125 : 0.015625; }
     public void zoomFollowing(double target, boolean smooth) {
-        target=Math.max(.125,Math.min(32,target));
+        target=Math.max(minZoom(),Math.min(32,target));
         if(!smooth) { setZoom(target); return; }
         zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime(); zoomActive=true;
     }
-    public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(0.125, Math.min(32, value)); zoomActive = false; } }
+    public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(minZoom(), Math.min(32, value)); zoomActive = false; } }
     private static double dimensionCoordinateScale(MapClient client, String dim) {
         if (client != null && client.terrain() != null && dim != null) {
             try {
@@ -272,10 +273,11 @@ public final class MapViewState {
         String d=dimension==null?m.dimension():dimension;
         var policy=m.settings().effective("worldmap.isometric",m.instanceId(),d);
         isometric=policy.locked()?Boolean.TRUE.equals(policy.value()):value;
+        if(zoom<minZoom()) { zoom=minZoom(); zoomActive=false; }
         if(isometric!=previous) closeContextMenu();
     }
     public void zoomAround(double target,double worldX,double worldZ,double screenX,double screenY,boolean smooth) {
-        target=Math.max(.125,Math.min(32,target));
+        target=Math.max(minZoom(),Math.min(32,target));
         if(!smooth) { setZoom(target); center(worldX-screenX/zoom,worldZ-screenY/zoom); return; }
         zoomStart=zoom; zoomTarget=target; zoomAnchorX=worldX; zoomAnchorZ=worldZ;
         zoomScreenX=screenX; zoomScreenY=screenY; zoomAt=System.nanoTime(); zoomActive=true; following=false;
@@ -283,8 +285,9 @@ public final class MapViewState {
     public double targetZoom() { return zoomActive?zoomTarget:zoom; }
     public void advanceZoom() {
         if(!zoomActive) return;
-        double t=Math.max(0,Math.min(1,(System.nanoTime()-zoomAt)/100_000_000.0));
-        zoom=zoomStart*Math.pow(zoomTarget/zoomStart,t);
+        double t=Math.max(0,Math.min(1,(System.nanoTime()-zoomAt)/120_000_000.0));
+        double ease=1.0-Math.pow(1.0-t,3);
+        zoom=zoomStart*Math.pow(zoomTarget/zoomStart,ease);
         if(!following) { centerX=zoomAnchorX-zoomScreenX/zoom; centerZ=zoomAnchorZ-zoomScreenY/zoom; }
         if(t>=1) zoomActive=false;
     }

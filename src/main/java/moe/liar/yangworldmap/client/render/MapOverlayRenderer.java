@@ -303,15 +303,18 @@ final class MapOverlayRenderer {
         double cy = MapWidgets.cy(b);
         for (MapTile t : tiles) {
             DynamicMapTexture.setLinearFilter(t.texture(), MapWidgets.useLinearFilter(zoom, t.sourceSize()));
-            int left = MapWidgets.ir(cx + (t.x() - x) * zoom);
-            int top = MapWidgets.ir(cy + (t.z() - z) * zoom);
-            int right = MapWidgets.ir(cx + (t.x() + (double) t.size() - x) * zoom);
-            int bottom = MapWidgets.ir(cy + (t.z() + (double) t.size() - z) * zoom);
+            float left = (float) (cx + (t.x() - x) * zoom);
+            float top = (float) (cy + (t.z() - z) * zoom);
+            float right = (float) (cx + (t.x() + (double) t.size() - x) * zoom);
+            float bottom = (float) (cy + (t.z() + (double) t.size() - z) * zoom);
             float u0 = (float) ((t.x() - (double) t.sourceX()) / t.sourceSize());
             float v0 = (float) ((t.z() - (double) t.sourceZ()) / t.sourceSize());
             float u1 = (float) ((t.x() + (double) t.size() - t.sourceX()) / t.sourceSize());
             float v1 = (float) ((t.z() + (double) t.size() - t.sourceZ()) / t.sourceSize());
-            r.texture(t.texture(), new PixelRect(left, top, right - left, bottom - top), u0, v0, u1, v1);
+            if (!GuiQuadBatch.submitTexturedQuad(r, t.texture(), left, top, right, bottom, u0, v0, u1, v1, 0xffffffff)) {
+                int il = MapWidgets.ir(left), it = MapWidgets.ir(top);
+                r.texture(t.texture(), new PixelRect(il, it, MapWidgets.ir(right) - il, MapWidgets.ir(bottom) - it), u0, v0, u1, v1);
+            }
         }
     }
 

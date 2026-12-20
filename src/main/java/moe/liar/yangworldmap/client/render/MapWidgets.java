@@ -121,12 +121,7 @@ public final class MapWidgets {
         var level = Minecraft.getInstance().level;
         if (level != null && Objects.equals(d, m.dimension())) {
             if (!level.dimensionType().hasSkyLight()) return "minecraft:the_end".equals(d) ? 8 : 4;
-            int raw = Math.max(4, 15 - level.getSkyDarken());
-            if (raw >= 14) return 15;
-            if (raw >= 11) return 12;
-            if (raw >= 8) return 9;
-            if (raw >= 6) return 6;
-            return 4;
+            return Math.max(4, 15 - level.getSkyDarken());
         }
         if ("minecraft:the_nether".equals(d)) return 4;
         if ("minecraft:the_end".equals(d)) return 8;
