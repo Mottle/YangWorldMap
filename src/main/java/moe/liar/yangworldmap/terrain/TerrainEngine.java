@@ -31,6 +31,7 @@ public final class TerrainEngine implements AutoCloseable {
     private static final int MAX_REGION_REQUESTS = 256;
     private static final long MAX_CPU = 256L << 20;
     static final long WORK_RESERVE = 32L << 20;
+    long workReserve() { return Math.min(WORK_RESERVE, cpuBudget / 4); }
     private static final int REGION = TerrainFiles.REGION, TILE = 512;
     private static final int[] EMPTY_PIXELS = new int[0];
     volatile long cpuBudget = Math.max(64L << 20, Math.min(256L << 20, Runtime.getRuntime().maxMemory() / 100 * 15));
@@ -73,6 +74,7 @@ public final class TerrainEngine implements AutoCloseable {
     private static final long VIEW_LEASE_NANOS = 2_000_000_000L;
     private record RegionLease(String instance, String dimension, int layer, int height, int x0, int z0, int x1, int z1, long expires) { }
     private final Map<Object, RegionLease> regionLeases = new IdentityHashMap<>();
+    private Key samplingRegion;
     public void touchRenderRegions(Object owner, String dim, int layer, int minX, int minZ, int maxX, int maxZ) {
         leaseRenderRegions(owner, dim, layer, minX, minZ, maxX, maxZ, false);
     }
@@ -91,6 +93,7 @@ public final class TerrainEngine implements AutoCloseable {
             if (lease.instance.equals(key.instance) && lease.dimension.equals(key.dimension) && lease.layer == key.layer && lease.height == key.height && key.rx >= lease.x0 && key.rx <= lease.x1 && key.rz >= lease.z0 && key.rz <= lease.z1) return true;
         return false;
     }
+    private boolean regionPinned(Key key) { return protectedRegion(key) || key.equals(samplingRegion); }
     public record RenderDiagnostics(long evictionCount, int protectedRegionCount, long loadFailureCount) { }
     public RenderDiagnostics renderDiagnostics() {
         synchronized (lock) { int count = 0; for (Key key : regions.keySet()) if (protectedRegion(key)) count++; return new RenderDiagnostics(evictionCount, count, loadFailureCount); }
@@ -192,8 +195,9 @@ public final class TerrainEngine implements AutoCloseable {
             () -> generation.get(),
             () -> recording,
             () -> layerHeight,
+            this::isBackfillChunkRecorded,
             (snapshot, inst, dim, gen, job) -> AnvilBackfill.await(worker.submit(() -> sample(snapshot, inst, dim, gen, job))),
-            this::scheduleSave,
+            this::flushBackfill,
             msg -> message = msg,
             TerrainEngine::translate);
     private long lastSave = System.currentTimeMillis();
@@ -204,7 +208,7 @@ public final class TerrainEngine implements AutoCloseable {
 
     static String translate(String key, Object... args) { return Component.translatable("yangworldmap.terrain." + key, args).getString(); }
 
-    public TerrainEngine(Path root) { this.root = Objects.requireNonNull(root).toAbsolutePath().normalize(); CpuBudget.setLimit(cpuBudget); CpuBudget.reserve(terrainAccount, WORK_RESERVE, null); }
+    public TerrainEngine(Path root) { this.root = Objects.requireNonNull(root).toAbsolutePath().normalize(); CpuBudget.setLimit(cpuBudget); CpuBudget.reserve(terrainAccount, workReserve(), null); }
 
     public void setCacheBudgets(int cpuMiB, int gpuMiB) {
         long requestedCpu=Math.max(64L << 20, Math.min(MAX_CPU, (long)cpuMiB << 20));
@@ -295,7 +299,7 @@ public final class TerrainEngine implements AutoCloseable {
         synchronized (lock) {
             if (!memoryPaused || saveFailed) return;
             evictRegions();
-            long terrainBytes = WORK_RESERVE;
+            long terrainBytes = workReserve();
             for (RegionData region : regions.values()) terrainBytes += region.columns.bytes();
             Object probe = new Object();
             boolean available = terrainBytes <= cpuBudget && !CpuBudget.usage().shrinkPending()
@@ -423,10 +427,24 @@ public final class TerrainEngine implements AutoCloseable {
         if (System.currentTimeMillis() - lastSave >= 5000) { lastSave = System.currentTimeMillis(); scheduleSave(); }
     }
 
-    record SampleResult(boolean complete, boolean changed) { }
+    enum SampleStatus { OK, MEMORY_FULL, RETRY_EVICTED, ABORTED, FAILED }
+    record SampleResult(boolean complete, boolean changed, SampleStatus status) {
+        static SampleResult of(SampleStatus status, boolean changed) { return new SampleResult(status == SampleStatus.OK, changed, status); }
+    }
+    private boolean sampleAborted(long gen, CompletableFuture<Void> backfillJob) {
+        return gen != generation.get() || !recording || (backfillJob != null && backfillJob.isCancelled());
+    }
+    private static boolean hasChunkColumns(RegionData region, int cx, int cz) {
+        for (int i = 0; i < 256; i++) {
+            if (region.columns.containsKey(index(cx * 16 + (i & 15), cz * 16 + (i >> 4)))) return true;
+        }
+        return false;
+    }
     SampleResult sample(ColumnScanner.Snapshot s, String inst, String dim, long gen, CompletableFuture<Void> backfillJob) {
-        if (gen != generation.get() || !recording || memoryPaused || (backfillJob != null && backfillJob.isCancelled())) return new SampleResult(false, false);
-        boolean changed = false, complete = true;
+        if (sampleAborted(gen, backfillJob)) return SampleResult.of(SampleStatus.ABORTED, false);
+        if (memoryPaused) return SampleResult.of(SampleStatus.MEMORY_FULL, false);
+        boolean changed = false;
+        SampleStatus status = SampleStatus.OK;
         Set<Integer> layers = new LinkedHashSet<>(); layers.add(-1);
         if (s.layer() >= 0) { if (s.layer() > 0) layers.add(s.layer() - 1); layers.add(s.layer()); layers.add(s.layer() + 1); }
         if (s.browseLayer() >= 0) layers.add(s.browseLayer());
@@ -436,51 +454,58 @@ public final class TerrainEngine implements AutoCloseable {
         for (int l : layers) {
             if (l < -1 || (l >= 0 && (long) l * s.layerHeight() >= (long) s.sections().length * 16)) continue;
             Key key = new Key(inst, dim, l, s.layerHeight(), Math.floorDiv(s.cx(), 32), Math.floorDiv(s.cz(), 32));
-            RegionData region = loadNow(key, gen);
-            if (region == null || gen != generation.get()) { complete = false; continue; }
-            synchronized (lock) {
-                if (gen != generation.get() || !recording || memoryPaused || (backfillJob != null && backfillJob.isCancelled())) return new SampleResult(false, changed);
-                if (regions.get(key) != region) { complete = false; continue; }
-                if (!diskWrites && region.dirty && !region.sessionOnly) { complete = false; message = translate("pending_region_no_writes"); continue; }
-                if (backfillJob != null) {
-                    boolean exists = false;
-                    for (int i = 0; i < 256 && !exists; i++) exists = region.columns.containsKey(index(s.cx() * 16 + (i & 15), s.cz() * 16 + (i >> 4)));
-                    if (exists) continue;
+            synchronized (lock) { samplingRegion = key; }
+            try {
+                RegionData region = loadNow(key, gen);
+                if (region == null) {
+                    synchronized (lock) {
+                        if (sampleAborted(gen, backfillJob)) return SampleResult.of(SampleStatus.ABORTED, changed);
+                        AvailabilityStamp st = availability.get(key);
+                        if (memoryPaused || (st != null && st.state() == Availability.BUDGET)) return SampleResult.of(SampleStatus.MEMORY_FULL, changed);
+                    }
+                    status = SampleStatus.FAILED;
+                    continue;
                 }
-            }
-            MapColumn[] cols = new MapColumn[256];
-            for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) cols[z * 16 + x] = ColumnScanner.scan(s, l, x, z, stateStrings, biomeStrings, colorBuf);
-            synchronized (lock) {
-                if (gen != generation.get() || !recording || memoryPaused || (backfillJob != null && backfillJob.isCancelled())) return new SampleResult(false, changed);
-                if (regions.get(key) != region) { complete = false; continue; }
-                if (backfillJob != null) {
-                    boolean exists = false;
-                    for (int i = 0; i < 256 && !exists; i++) exists = region.columns.containsKey(index(s.cx() * 16 + (i & 15), s.cz() * 16 + (i >> 4)));
-                    if (exists) continue;
+                synchronized (lock) {
+                    if (sampleAborted(gen, backfillJob)) return SampleResult.of(SampleStatus.ABORTED, changed);
+                    if (memoryPaused) return SampleResult.of(SampleStatus.MEMORY_FULL, changed);
+                    if (regions.get(key) != region) return SampleResult.of(SampleStatus.RETRY_EVICTED, changed);
+                    if (!diskWrites && region.dirty && !region.sessionOnly) { status = SampleStatus.FAILED; message = translate("pending_region_no_writes"); continue; }
+                    if (backfillJob != null && hasChunkColumns(region, s.cx(), s.cz())) continue;
                 }
-                // Re-sampling an unchanged chunk must not dirty the region or invalidate its tiles.
-                boolean same = true;
-                for (int i = 0; i < 256 && same; i++) same = sameContent(region.columns.get(index(s.cx() * 16 + (i & 15), s.cz() * 16 + (i >> 4))), cols[i]);
-                if (same) continue;
-                long extra = 1100;
-                for (MapColumn col : cols) if (col != null) extra += RegionColumns.columnBytes(col);
-                if (!admit(region, extra)) { memoryPaused = true; message = translate("memory_full"); return new SampleResult(false, changed); }
-                for (int i = 0; i < cols.length; i++) {
-                    int x = s.cx() * 16 + (i & 15), z = s.cz() * 16 + (i >> 4);
-                    if (cols[i] == null) region.columns.remove(index(x, z));
-                    else region.columns.put(index(x, z), cols[i]);
+                MapColumn[] cols = new MapColumn[256];
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) cols[z * 16 + x] = ColumnScanner.scan(s, l, x, z, stateStrings, biomeStrings, colorBuf);
+                synchronized (lock) {
+                    if (sampleAborted(gen, backfillJob)) return SampleResult.of(SampleStatus.ABORTED, changed);
+                    if (memoryPaused) return SampleResult.of(SampleStatus.MEMORY_FULL, changed);
+                    if (regions.get(key) != region) return SampleResult.of(SampleStatus.RETRY_EVICTED, changed);
+                    if (backfillJob != null && hasChunkColumns(region, s.cx(), s.cz())) continue;
+                    // Re-sampling an unchanged chunk must not dirty the region or invalidate its tiles.
+                    boolean same = true;
+                    for (int i = 0; i < 256 && same; i++) same = sameContent(region.columns.get(index(s.cx() * 16 + (i & 15), s.cz() * 16 + (i >> 4))), cols[i]);
+                    if (same) continue;
+                    long extra = 1100;
+                    for (MapColumn col : cols) if (col != null) extra += RegionColumns.columnBytes(col);
+                    if (!admit(region, extra)) { memoryPaused = true; message = translate("memory_full"); return SampleResult.of(SampleStatus.MEMORY_FULL, changed); }
+                    for (int i = 0; i < cols.length; i++) {
+                        int x = s.cx() * 16 + (i & 15), z = s.cz() * 16 + (i >> 4);
+                        if (cols[i] == null) region.columns.remove(index(x, z));
+                        else region.columns.put(index(x, z), cols[i]);
+                    }
+                    publishTerrain();
+                    region.dirty = true; if (!diskWrites) region.sessionOnly = true;
+                    setAvailability(key, region.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
+                    long previous = regionRevisions.getOrDefault(key, 0L);
+                    region.revision = Math.max(System.currentTimeMillis(), previous + 1); regionRevisions.put(key, region.revision);
+                    region.chunkRevisions[Math.floorMod(s.cz(),32)*32+Math.floorMod(s.cx(),32)]=region.revision;
+                    summaries.put(key, summarize(region, region.revision)); summaryBoundsDirty = true; summaryMissing.remove(key); revision++; touchTiles(key); changed = true;
+                    evictRegions();
                 }
-                publishTerrain();
-                region.dirty = true; if (!diskWrites) region.sessionOnly = true;
-                setAvailability(key, region.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
-                long previous = regionRevisions.getOrDefault(key, 0L);
-                region.revision = Math.max(System.currentTimeMillis(), previous + 1); regionRevisions.put(key, region.revision);
-                region.chunkRevisions[Math.floorMod(s.cz(),32)*32+Math.floorMod(s.cx(),32)]=region.revision;
-                summaries.put(key, summarize(region, region.revision)); summaryBoundsDirty = true; summaryMissing.remove(key); revision++; touchTiles(key); changed = true;
-                evictRegions();
+            } finally {
+                synchronized (lock) { if (key.equals(samplingRegion)) samplingRegion = null; }
             }
         }
-        return new SampleResult(complete, changed);
+        return SampleResult.of(status, changed);
     }
     public enum RegionState { LOADING, ERROR, UNKNOWN, RECORDED, READONLY }
     public record RegionInfo(RegionState state, long revision, Integer minHeight, Integer maxHeight) { }
@@ -896,7 +921,7 @@ public final class TerrainEngine implements AutoCloseable {
                 boolean removed=false;
                 while (it.hasNext()) {
                     var entry=it.next(); Key key=entry.getKey(); RegionData region=entry.getValue();
-                    if (region.dirty || protectedRegion(key) || key.instance.equals(instance) && key.dimension.equals(dim)
+                    if (region.dirty || regionPinned(key) || key.instance.equals(instance) && key.dimension.equals(dim)
                             && key.layer==layer && key.height==layerHeight && key.rx>=rx0 && key.rx<=rx1 && key.rz>=rz0 && key.rz<=rz1) continue;
                     it.remove(); evictionCount++; publishTerrain(); removed=true; break;
                 }
@@ -1073,7 +1098,7 @@ public final class TerrainEngine implements AutoCloseable {
         try {
         if (Files.exists(file)) {
             try {
-                long paletteLimit = Math.min(REGION * REGION * 4L, Math.max(0, (cpuBudget - WORK_RESERVE) / 256));
+                long paletteLimit = Math.min(REGION * REGION * 4L, Math.max(0, (cpuBudget - workReserve()) / 256));
                 TerrainFiles.LoadGate gate = new TerrainFiles.LoadGate() {
                     public void reserve(long total) { if (!reserveLoadMemory(loadAccount, total)) throw new TerrainFiles.BudgetExceeded("palette exceeds available memory"); }
                     public boolean admit(long total) {
@@ -1132,7 +1157,7 @@ public final class TerrainEngine implements AutoCloseable {
                 boolean removed=false;
                 while(it.hasNext()) {
                     var entry=it.next();
-                    if(entry.getValue().dirty || protectedRegion(entry.getKey())) continue;
+                    if(entry.getValue().dirty || regionPinned(entry.getKey())) continue;
                     it.remove(); evictionCount++; publishTerrain(); removed=true; break;
                 }
                 if(!removed) return false;
@@ -1143,11 +1168,11 @@ public final class TerrainEngine implements AutoCloseable {
     private boolean admitLoaded(Object source, long extra) {
         long count = extra; for (RegionData r : regions.values()) count += r.columns.bytes();
         Iterator<Map.Entry<Key, RegionData>> it = regions.entrySet().iterator();
-        while (!CpuBudget.transfer(source, terrainAccount, count + WORK_RESERVE, null)) {
+        while (!CpuBudget.transfer(source, terrainAccount, count + workReserve(), null)) {
             boolean removed = false;
             while (it.hasNext()) {
                 Map.Entry<Key, RegionData> entry = it.next(); RegionData r = entry.getValue();
-                if (r.dirty || protectedRegion(entry.getKey())) continue;
+                if (r.dirty || regionPinned(entry.getKey())) continue;
                 count -= r.columns.bytes(); it.remove(); evictionCount++; publishTerrain(); removed = true; break;
             }
             if (!removed) return false;
@@ -1157,22 +1182,22 @@ public final class TerrainEngine implements AutoCloseable {
     private boolean admit(RegionData protectedRegion, long extra) {
         long count = extra; for (RegionData r : regions.values()) count += r.columns.bytes();
         Iterator<Map.Entry<Key, RegionData>> it = regions.entrySet().iterator();
-        while (!CpuBudget.reserve(terrainAccount, count + WORK_RESERVE, null) && it.hasNext()) {
-            Map.Entry<Key, RegionData> entry = it.next(); RegionData r = entry.getValue(); if (r == protectedRegion || protectedRegion(entry.getKey()) || r.dirty && !r.sessionOnly) continue;
+        while (!CpuBudget.reserve(terrainAccount, count + workReserve(), null) && it.hasNext()) {
+            Map.Entry<Key, RegionData> entry = it.next(); RegionData r = entry.getValue(); if (r == protectedRegion || regionPinned(entry.getKey()) || r.dirty && !r.sessionOnly) continue;
             if (r.dirty) discardSessionRegion(entry.getKey());
             count -= r.columns.bytes(); it.remove(); evictionCount++;
         }
-        if (CpuBudget.reserve(terrainAccount, count + WORK_RESERVE, null)) return true;
+        if (CpuBudget.reserve(terrainAccount, count + workReserve(), null)) return true;
         publishTerrain(); return false;
     }
-    private void publishTerrain() { long bytes = WORK_RESERVE; for (RegionData r : regions.values()) bytes += r.columns.bytes(); CpuBudget.reserve(terrainAccount, bytes, null); }
-    void evictRegions() { evictRegions(Math.max(0, cpuBudget - WORK_RESERVE)); }
+    private void publishTerrain() { long bytes = workReserve(); for (RegionData r : regions.values()) bytes += r.columns.bytes(); CpuBudget.reserve(terrainAccount, bytes, null); }
+    void evictRegions() { evictRegions(Math.max(0, cpuBudget - workReserve())); }
     void evictRegions(long budget) {
         long count = 0; for (RegionData r : regions.values()) count += r.columns.bytes();
         Iterator<Map.Entry<Key,RegionData>> it = regions.entrySet().iterator();
-        while ((count > Math.max(0, budget) || !CpuBudget.reserve(terrainAccount, count + WORK_RESERVE, null)) && it.hasNext()) {
+        while ((count > Math.max(0, budget) || !CpuBudget.reserve(terrainAccount, count + workReserve(), null)) && it.hasNext()) {
             Map.Entry<Key,RegionData> e = it.next();
-            if (protectedRegion(e.getKey()) || e.getValue().dirty && !e.getValue().sessionOnly) continue;
+            if (regionPinned(e.getKey()) || e.getValue().dirty && !e.getValue().sessionOnly) continue;
             if (e.getValue().dirty) discardSessionRegion(e.getKey());
             count -= e.getValue().columns.bytes(); it.remove(); evictionCount++;
         }
@@ -1263,6 +1288,57 @@ public final class TerrainEngine implements AutoCloseable {
         catch (ExecutionException | RejectedExecutionException ex) { return pendingSaveResult(translate("save_failed", ex.getMessage())); }
     }
     public void flush() { flushResult(); }
+    boolean isBackfillChunkRecorded(String inst, String dim, int cx, int cz, long gen) {
+        synchronized (lock) {
+            if (gen != generation.get() || closed) return false;
+            Key key = new Key(inst, dim, -1, layerHeight, Math.floorDiv(cx, 32), Math.floorDiv(cz, 32));
+            RegionData region = regions.get(key);
+            return region != null && hasChunkColumns(region, cx, cz);
+        }
+    }
+    private void clearBudgetCooldowns() {
+        Iterator<Map.Entry<Key, Long>> it = loadRetryAt.entrySet().iterator();
+        while (it.hasNext()) {
+            Key k = it.next().getKey();
+            AvailabilityStamp st = availability.get(k);
+            if (st != null && st.state() == Availability.BUDGET) {
+                it.remove();
+                loadFailures.remove(k);
+            }
+        }
+    }
+    SaveResult flushBackfill() {
+        if (closed) return pendingSaveResult(translate("engine_closed"));
+        if (!diskWrites) {
+            synchronized (lock) {
+                evictRegions();
+                clearBudgetCooldowns();
+                if (!saveFailed) recheckMemory();
+            }
+            return new SaveResult(true, 0, "");
+        }
+        synchronized (lock) {
+            if (saveFailed) return pendingSaveResult(saveError);
+        }
+        SaveResult res;
+        try {
+            res = ioWorker.submit(this::saveAll).get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return pendingSaveResult(translate("save_interrupted"));
+        } catch (ExecutionException | RejectedExecutionException ex) {
+            return pendingSaveResult(translate("save_failed", ex.getMessage()));
+        }
+        boolean hardFailure;
+        synchronized (lock) {
+            hardFailure = closed || saveFailed;
+            if (!hardFailure) {
+                clearBudgetCooldowns();
+                if (memoryPaused) recheckMemory();
+            }
+        }
+        return hardFailure ? res : new SaveResult(true, res.pendingRegions(), "");
+    }
     Path path(Key k) { return TerrainLayout.regionFile(root, k.instance, k.dimension, k.layer, k.height, k.rx, k.rz); }
     private static String hash(String s) { return TerrainLayout.ownerHash(s); }
     private static int index(int x, int z) { return Math.floorMod(z, REGION) * REGION + Math.floorMod(x, REGION); }

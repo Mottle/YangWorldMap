@@ -596,9 +596,211 @@ final class TerrainVerification {
             cacheOptimizationChecks(root.resolve("cache-opt"), region);
             verifyMultiSpanPersistenceAndColoring(root.resolve("multispan"), region);
             verifyAtomicFilesHelpers(root.resolve("atomic-helpers"));
+            verifyBackfillBackpressure(root.resolve("backfill-backpressure"));
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
     }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Enum<?> enumConstant(Class<?> enumType, String name) {
+        return Enum.valueOf((Class<Enum>) enumType, name);
+    }
+
+    private static AnvilBackfill newTestBackfill(Class<?> presenceType, Class<?> samplerType, Class<?> translatorType,
+                                                 Object samplerProxy, java.util.function.Supplier<TerrainEngine.SaveResult> flush,
+                                                 List<String> messages) throws Exception {
+        Object presence = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{presenceType}, (p, m, a) -> false);
+        Object translator = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{translatorType}, (p, m, a) -> {
+                    String key = (String) a[0];
+                    Object[] args = (Object[]) a[1];
+                    return args == null || args.length == 0 ? key : key + Arrays.toString(args);
+                });
+        var ctor = AnvilBackfill.class.getDeclaredConstructor(
+                java.util.function.LongSupplier.class, java.util.function.BooleanSupplier.class,
+                java.util.function.IntSupplier.class, presenceType, samplerType,
+                java.util.function.Supplier.class, java.util.function.Consumer.class, translatorType);
+        ctor.setAccessible(true);
+        return (AnvilBackfill) ctor.newInstance(
+                (java.util.function.LongSupplier) () -> 1L,
+                (java.util.function.BooleanSupplier) () -> true,
+                (java.util.function.IntSupplier) () -> 16,
+                presence, samplerProxy, flush,
+                (java.util.function.Consumer<String>) messages::add, translator);
+    }
+
+    private static void verifyBackfillBackpressure(Path root) throws Exception {
+        Class<?> presenceType = Class.forName("moe.liar.yangworldmap.terrain.AnvilBackfill$ChunkPresence");
+        Class<?> samplerType = Class.forName("moe.liar.yangworldmap.terrain.AnvilBackfill$Sampler");
+        Class<?> translatorType = Class.forName("moe.liar.yangworldmap.terrain.AnvilBackfill$Translator");
+        Class<?> statusType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$SampleStatus");
+        Class<?> sampleResultType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$SampleResult");
+        Class<?> snapshotType = Class.forName("moe.liar.yangworldmap.terrain.ColumnScanner$Snapshot");
+        var statusOf = method(sampleResultType, "of", statusType, boolean.class);
+        Object okChanged = statusOf.invoke(null, enumConstant(statusType, "OK"), true);
+        Object memFull = statusOf.invoke(null, enumConstant(statusType, "MEMORY_FULL"), false);
+        Object retryEvicted = statusOf.invoke(null, enumConstant(statusType, "RETRY_EVICTED"), false);
+        var sampleMethod = method(AnvilBackfill.class, "sampleWithBackpressure",
+                snapshotType, net.minecraft.world.level.ChunkPos.class, String.class, String.class,
+                long.class, java.util.concurrent.CompletableFuture.class);
+        var pos = new net.minecraft.world.level.ChunkPos(0, 0);
+        var job = new java.util.concurrent.CompletableFuture<Void>();
+
+        // 1. MEMORY_FULL once + flush succeeds -> retry to OK with 0 errors and imported == 1.
+        int[] calls = new int[1], flushes = new int[1];
+        List<String> msgs = new ArrayList<>();
+        Object sampler1 = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{samplerType},
+                (p, m, a) -> calls[0]++ == 0 ? memFull : okChanged);
+        AnvilBackfill bf1 = newTestBackfill(presenceType, samplerType, translatorType, sampler1, () -> {
+            flushes[0]++;
+            return new TerrainEngine.SaveResult(true, 0, "");
+        }, msgs);
+        try {
+            Object out = sampleMethod.invoke(bf1, null, pos, "inst", "dim", 1L, job);
+            check("OK".equals(out.toString()), "MEMORY_FULL followed by successful flush must retry to OK");
+            check(calls[0] == 2 && flushes[0] == 1, "MEMORY_FULL must flush once and retry once");
+            check(bf1.progress().imported() == 1 && bf1.progress().errors() == 0, "Recovered chunk increments imported without error");
+            check((boolean) field(bf1, "dirtySinceFlush"), "Successful retry marks dirtySinceFlush");
+        } finally { bf1.shutdown(); }
+
+        // 2. RETRY_EVICTED once -> retry to OK with 0 errors.
+        calls[0] = 0; flushes[0] = 0;
+        Object sampler2 = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{samplerType},
+                (p, m, a) -> calls[0]++ == 0 ? retryEvicted : okChanged);
+        AnvilBackfill bf2 = newTestBackfill(presenceType, samplerType, translatorType, sampler2, () -> {
+            flushes[0]++;
+            return new TerrainEngine.SaveResult(true, 0, "");
+        }, new ArrayList<>());
+        try {
+            Object out = sampleMethod.invoke(bf2, null, pos, "inst", "dim", 1L, job);
+            check("OK".equals(out.toString()), "RETRY_EVICTED must retry to OK");
+            check(calls[0] == 2 && flushes[0] == 0, "First RETRY_EVICTED retries immediately without flushing");
+            check(bf2.progress().imported() == 1 && bf2.progress().errors() == 0, "Evicted retry imports cleanly");
+        } finally { bf2.shutdown(); }
+
+        // 3. Flush failure propagates IOException instead of churning through remaining chunks.
+        Object sampler3 = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{samplerType}, (p, m, a) -> memFull);
+        AnvilBackfill bf3 = newTestBackfill(presenceType, samplerType, translatorType, sampler3,
+                () -> new TerrainEngine.SaveResult(false, 1, "disk full"), new ArrayList<>());
+        try {
+            boolean threwIo = false;
+            try {
+                sampleMethod.invoke(bf3, null, pos, "inst", "dim", 1L, job);
+            } catch (java.lang.reflect.InvocationTargetException ex) {
+                threwIo = ex.getCause() instanceof IOException && String.valueOf(ex.getCause().getMessage()).contains("disk full");
+            }
+            check(threwIo, "Failed flush during backfill must propagate IOException with disk error");
+        } finally { bf3.shutdown(); }
+
+        // 4. Persistent MEMORY_FULL stops after bounded retries and returns REGION_OVER_BUDGET.
+        calls[0] = 0; flushes[0] = 0; msgs.clear();
+        Object sampler4 = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{samplerType},
+                (p, m, a) -> { calls[0]++; return memFull; });
+        AnvilBackfill bf4 = newTestBackfill(presenceType, samplerType, translatorType, sampler4, () -> {
+            flushes[0]++;
+            return new TerrainEngine.SaveResult(true, 0, "");
+        }, msgs);
+        try {
+            Object out = sampleMethod.invoke(bf4, null, pos, "inst", "dim", 1L, job);
+            check("REGION_OVER_BUDGET".equals(out.toString()), "Persistent MEMORY_FULL returns REGION_OVER_BUDGET");
+            check(calls[0] == 3 && flushes[0] == 2, "Persistent MEMORY_FULL bounds retries and flushes");
+            check("memory_full".equals(bf4.lastMessage()), "Over-budget region reports memory_full message");
+        } finally { bf4.shutdown(); }
+
+        // 5. readChunk catches NbtException per chunk, propagates IllegalStateException & CancellationException.
+        Object noopSampler = java.lang.reflect.Proxy.newProxyInstance(
+                AnvilBackfill.class.getClassLoader(), new Class<?>[]{samplerType}, (p, m, a) -> okChanged);
+        AnvilBackfill bf5 = newTestBackfill(presenceType, samplerType, translatorType, noopSampler,
+                () -> new TerrainEngine.SaveResult(true, 0, ""), new ArrayList<>());
+        try {
+            check(bf5.readChunk(pos, () -> { throw new net.minecraft.nbt.NbtException("corrupt nbt"); }) == null
+                    && bf5.progress().errors() == 1, "NbtException is counted as a per-chunk error and skipped");
+            for (RuntimeException unexpected : List.of(new IllegalStateException("bug"), new java.util.concurrent.CancellationException())) {
+                try {
+                    bf5.readChunk(pos, () -> { throw unexpected; });
+                    throw new AssertionError("Unexpected exception must propagate");
+                } catch (RuntimeException ex) {
+                    check(ex == unexpected, "Unexpected exception propagates unchanged");
+                }
+            }
+            check(bf5.progress().errors() == 1, "Unexpected exceptions do not increment chunk errors");
+        } finally { bf5.shutdown(); }
+
+        // 6. workReserve scales down to 16 MiB at 64 MiB budget, flushBackfill clears BUDGET cooldowns only,
+        //    benign pending dirtiness does not abort backfill, and samplingRegion pins against eviction.
+        TerrainEngine engine = new TerrainEngine(root);
+        try {
+            engine.setCacheBudgets(64, 128);
+            long reserve = (long) method(TerrainEngine.class, "workReserve").invoke(engine);
+            check(reserve == (16L << 20), "64 MiB budget scales workReserve to 16 MiB (got " + reserve + ")");
+            check(engine.activateResult("bf-inst", "test:dim").success(), "Activate engine for cooldown check");
+            Class<?> keyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
+            Class<?> availabilityType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Availability");
+            Class<?> stampType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$AvailabilityStamp");
+            Class<?> regionDataType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$RegionData");
+            Object budgetKey = construct(keyType, "bf-inst", "test:dim", -1, 16, 0, 0);
+            Object failedKey = construct(keyType, "bf-inst", "test:dim", -1, 16, 1, 0);
+            Object budgetStamp = construct(stampType, enumConstant(availabilityType, "BUDGET"), 1L);
+            Object failedStamp = construct(stampType, enumConstant(availabilityType, "FAILED"), 2L);
+            @SuppressWarnings("unchecked") Map<Object, Object> availMap = (Map<Object, Object>) field(engine, "availability");
+            @SuppressWarnings("unchecked") Map<Object, Long> retryMap = (Map<Object, Long>) field(engine, "loadRetryAt");
+            @SuppressWarnings("unchecked") Map<Object, Integer> failCountMap = (Map<Object, Integer>) field(engine, "loadFailures");
+            @SuppressWarnings("unchecked") Map<Object, Object> regionsMap = (Map<Object, Object>) field(engine, "regions");
+            @SuppressWarnings("unchecked") Set<Object> readOnlySet = (Set<Object>) field(engine, "readOnly");
+            Object lock = field(engine, "lock");
+
+            // Benign pending dirty region (skipped by saveAll without saveFailed) still counts as flushBackfill success.
+            var regionCtor = regionDataType.getDeclaredConstructor();
+            regionCtor.setAccessible(true);
+            Object pendingDirty = regionCtor.newInstance();
+            var dirtyField = regionDataType.getDeclaredField("dirty");
+            dirtyField.setAccessible(true);
+            dirtyField.setBoolean(pendingDirty, true);
+            Object pendingKey = construct(keyType, "bf-inst", "test:dim", -1, 16, 2, 0);
+            synchronized (lock) {
+                regionsMap.put(pendingKey, pendingDirty);
+                readOnlySet.add(pendingKey);
+                availMap.put(budgetKey, budgetStamp);
+                availMap.put(failedKey, failedStamp);
+                retryMap.put(budgetKey, System.nanoTime() + 4_000_000_000L);
+                retryMap.put(failedKey, System.nanoTime() + 4_000_000_000L);
+                failCountMap.put(budgetKey, 3);
+                failCountMap.put(failedKey, 2);
+            }
+            TerrainEngine.SaveResult flushed = (TerrainEngine.SaveResult) method(TerrainEngine.class, "flushBackfill").invoke(engine);
+            check(flushed.success() && flushed.pendingRegions() == 1,
+                    "flushBackfill succeeds when pending dirty region has no disk failure");
+            check(!retryMap.containsKey(budgetKey) && !failCountMap.containsKey(budgetKey),
+                    "flushBackfill clears BUDGET cooldown entries even with benign pending dirtiness");
+            check(retryMap.containsKey(failedKey) && failCountMap.containsKey(failedKey),
+                    "flushBackfill preserves FAILED cooldown entries");
+            synchronized (lock) {
+                readOnlySet.remove(pendingKey);
+                regionsMap.remove(pendingKey);
+            }
+
+            // samplingRegion pins an unleased clean region against evictRegions(0L).
+            Object pinKey = construct(keyType, "bf-inst", "test:dim", -1, 16, 3, 0);
+            Object cleanRegion = regionCtor.newInstance();
+            var samplingField = TerrainEngine.class.getDeclaredField("samplingRegion");
+            samplingField.setAccessible(true);
+            var evictMethod = method(TerrainEngine.class, "evictRegions", long.class);
+            synchronized (lock) {
+                regionsMap.put(pinKey, cleanRegion);
+                samplingField.set(engine, pinKey);
+                evictMethod.invoke(engine, 0L);
+                check(regionsMap.containsKey(pinKey), "samplingRegion pins clean region against eviction");
+                samplingField.set(engine, null);
+                evictMethod.invoke(engine, 0L);
+                check(!regionsMap.containsKey(pinKey), "Clearing samplingRegion allows eviction");
+            }
+        } finally { engine.close(); }
+    }
+
     private static void verifyAtomicFilesHelpers(Path root) throws Exception {
         Path nestedDir = root.resolve("a").resolve("b");
         Path tmp1 = moe.liar.yangworldmap.core.AtomicFiles.createTempFile(nestedDir, "t-", ".tmp");
