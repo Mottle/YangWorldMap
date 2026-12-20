@@ -160,7 +160,6 @@ final class IsometricCache implements AutoCloseable {
             cancelTasks();
             levels.clear();
             old=null;
-            if(active!=null) active.terrain.releaseRenderRegions(this);
             waitingSince.clear();
         }
         for(Object account:pinned) GpuBudget.unpin(account);
@@ -199,7 +198,6 @@ final class IsometricCache implements AutoCloseable {
             View displayed=old!=null ? old : active;
             synchronized(this) {
                 generation++; cancelTasks();
-                if(active!=null && active.terrain!=terrain) active.terrain.releaseRenderRegions(this);
                 if(contextChanged || displayed==null || !displayed.request.equals(want.request)) levels.clear();
                 active=want;
             }
@@ -292,7 +290,6 @@ final class IsometricCache implements AutoCloseable {
         long now=System.nanoTime(); Set<String> waitingNow=new HashSet<>();
         Map<Key,String> reasons=new HashMap<>();
         int readyCount=0;
-        int minX=Integer.MAX_VALUE,minZ=Integer.MAX_VALUE,maxX=Integer.MIN_VALUE,maxZ=Integer.MIN_VALUE;
         for(Key key:visible) {
             TerrainEngine.TileSource source=source(key);
             long revision=terrain.renderTileRevision(source);
@@ -308,8 +305,6 @@ final class IsometricCache implements AutoCloseable {
             Position pos=position(active,active.lod,key.x,key.y);
             boolean readDisk=shouldReadDisk(tile!=null,diskChecked.contains(pos),canonicalLighting,sameProjection);
             if(!readDisk && !tasks.containsKey(pos)) {
-                minX=Math.min(minX,source.minX()); minZ=Math.min(minZ,source.minZ());
-                maxX=Math.max(maxX,source.maxX()); maxZ=Math.max(maxZ,source.maxZ());
                 String reason=dependencies(active,source.minX()+1,source.minZ()+1,source.maxX()-1,source.maxZ()-1,false).reason;
                 if(reason!=null) {
                     reasons.put(key,reason);
@@ -322,7 +317,6 @@ final class IsometricCache implements AutoCloseable {
             }
             schedule(requested,source,readDisk);
         }
-        if(maxX>=minX) terrain.touchRenderRegions(this,dimension,-1,minX,minZ,maxX,maxZ);
         lastReasons=Map.copyOf(reasons);
         waitingSince.entrySet().removeIf(e->{ if(waitingNow.contains(e.getKey())) return false; maxWaitNanos=Math.max(maxWaitNanos,now-e.getValue()); return true; });
         boolean ready=!visible.isEmpty() && readyCount==visible.size();
@@ -398,7 +392,7 @@ final class IsometricCache implements AutoCloseable {
             if(readDisk) {
                 long diskBytes=2*BYTES;
                 lastWorkspace=diskBytes;
-                if(!terrain.reserveRenderWorkspace(workspace,diskBytes,key.view.dimension,-1,source.minX(),source.minZ(),source.maxX(),source.maxZ()))
+                if(!terrain.reserveRenderWorkspace(workspace,diskBytes,key.view.dimension,-1,512,512,0,0))
                     throw new TerrainEngine.RenderWorkspaceException("workspace reservation failed: "+diskBytes);
                 var restored=terrain.readRenderTile(source,true);
                 if(restored!=null && (restored.current() || restored.pixels().length!=0)) {
@@ -416,13 +410,15 @@ final class IsometricCache implements AutoCloseable {
             if(!fromDisk) {
                 long bytes=workspaceBytes(key.view);
                 lastWorkspace=bytes;
-                terrain.leaseRenderRegions(workspace,key.view.dimension,-1,source.minX(),source.minZ(),source.maxX(),source.maxZ(),true);
-                if(bytes<0 || !terrain.reserveRenderWorkspace(workspace,bytes,key.view.dimension,-1,source.minX(),source.minZ(),source.maxX(),source.maxZ()))
+                int reserveMinX = key.view.lod == 0 ? source.minX() : 512;
+                int reserveMinZ = key.view.lod == 0 ? source.minZ() : 512;
+                int reserveMaxX = key.view.lod == 0 ? source.maxX() : 0;
+                int reserveMaxZ = key.view.lod == 0 ? source.maxZ() : 0;
+                if(bytes<0 || !terrain.reserveRenderWorkspace(workspace,bytes,key.view.dimension,-1,reserveMinX,reserveMinZ,reserveMaxX,reserveMaxZ))
                     throw new TerrainEngine.RenderWorkspaceException("workspace reservation failed: "+bytes);
                 result=new Key(key.view,key.x,key.y,terrain.renderTileRevision(source));
                 draftColors=!terrain.renderColorsReady(key.view.request);
                 pixels=renderLevel(key.view,key.x,key.y,key.view.lod,workspace,bytes,cancelled);
-                terrain.releaseRenderRegions(workspace);
                 if(!hasPixels(pixels)) pixels=new int[0];
             }
             if(pixels.length!=0) {
@@ -713,19 +709,24 @@ final class IsometricCache implements AutoCloseable {
         int x0=area[0],z0=area[1],x1=area[2],z1=area[3];
         long first=Long.MAX_VALUE,last=Long.MIN_VALUE;
         for(int x:new int[]{x0,x1}) for(int z:new int[]{z0,z1}) { long d=depth(x,z,v.orientation); first=Math.min(first,d); last=Math.max(last,d); }
-        for(long start=first;start<=last;) {
-            if(cancelled.getAsBoolean()) throw new CancellationException();
-            int size=32;
-            while(true) {
-                long end=Math.min(last,start+size-1);
-                try {
-                    renderBatch(v,tx,ty,workspace,fixedBytes,cancelled,pixels,x0,z0,x1,z1,start,end);
-                    start=end+1; break;
-                } catch(TerrainEngine.RenderWorkspaceException failure) {
-                    if(size==1) throw failure;
-                    size/=2;
+        v.terrain.leaseRenderRegions(workspace,v.dimension,-1,x0,z0,x1,z1,true);
+        try {
+            for(long start=first;start<=last;) {
+                if(cancelled.getAsBoolean()) throw new CancellationException();
+                int size=32;
+                while(true) {
+                    long end=Math.min(last,start+size-1);
+                    try {
+                        renderBatch(v,tx,ty,workspace,fixedBytes,cancelled,pixels,x0,z0,x1,z1,start,end);
+                        start=end+1; break;
+                    } catch(TerrainEngine.RenderWorkspaceException failure) {
+                        if(size==1) throw failure;
+                        size/=2;
+                    }
                 }
             }
+        } finally {
+            v.terrain.releaseRenderRegions(workspace);
         }
         return pixels;
     }
@@ -822,7 +823,7 @@ final class IsometricCache implements AutoCloseable {
         int result=out<<24; for(int shift=0;shift<24;shift+=8) { int s=(src>>>shift)&255,d=(dst>>>shift)&255; result|=((s*a+d*da*(255-a)/255)/out)<<shift; } return result;
     }
     public void close() {
-        synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); diskChecked.clear(); sources.clear(); if(active!=null) active.terrain.releaseRenderRegions(this); active=null; old=null; waitingSince.clear(); }
+        synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); diskChecked.clear(); sources.clear(); active=null; old=null; waitingSince.clear(); }
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
         for(Tile tile:tiles.values()) release(tile); tiles.clear(); positions.clear(); descendants.clear();
     }

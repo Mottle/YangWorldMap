@@ -46,16 +46,10 @@ final class MapOverlayRenderer {
             tiles = value;
         }
 
-        void touch(TerrainEngine owner, String dim, int layer, int x0, int z0, int x1, int z1) {
-            terrain = owner;
-            owner.touchRenderRegions(this, dim, layer, x0, z0, x1, z1);
-        }
-
         @Override
         public void close() {
             if (terrain != null) {
                 terrain.unpinTiles(tiles);
-                terrain.releaseRenderRegions(this);
             }
             terrain = null;
             tiles = List.of();
@@ -296,12 +290,7 @@ final class MapOverlayRenderer {
         double dMinZ = z - b.height() / 2.0 / zoom;
         double dMaxX = x + b.width() / 2.0 / zoom;
         double dMaxZ = z + b.height() / 2.0 / zoom;
-        int minX = MapWidgets.floor(dMinX);
-        int minZ = MapWidgets.floor(dMinZ);
-        int maxX = MapWidgets.floor(Math.nextDown(dMaxX));
-        int maxZ = MapWidgets.floor(Math.nextDown(dMaxZ));
         pins.nextFrame();
-        pins.touch(m.terrain(), dimension, layer, minX, minZ, maxX, maxZ);
         List<MapTile> tiles = m.terrain().tiles(dimension, dMinX, dMinZ, dMaxX, dMaxZ, zoom, layer, MapWidgets.viewRequest(m, s, dimension, false));
         pins.hold(m.terrain(), tiles);
         if (layer < 0) UnexploredMapBackground.render(r, b, s);
