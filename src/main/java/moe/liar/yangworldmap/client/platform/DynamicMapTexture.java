@@ -44,6 +44,69 @@ public final class DynamicMapTexture implements AutoCloseable {
         return buf;
     }
 
+    private static int computeMipLevels(int width, int height) {
+        int levels = 1;
+        int w = width, h = height;
+        while (levels < MAX_MIP_LEVELS && (w & 1) == 0 && (h & 1) == 0 && w >= 2 && h >= 2) {
+            w >>= 1;
+            h >>= 1;
+            levels++;
+        }
+        return levels;
+    }
+
+    /** Estimates GPU texture memory including mipmap chain when {@code filterable} is enabled. */
+    public static long estimatedGpuBytes(int width, int height, boolean filterable) {
+        if (width <= 0 || height <= 0) return 0L;
+        if (!filterable) return (long) width * height * 4L;
+        int levels = computeMipLevels(width, height);
+        long total = 0L;
+        int w = width, h = height;
+        for (int i = 0; i < levels; i++) {
+            total += (long) w * h * 4L;
+            w >>= 1;
+            h >>= 1;
+        }
+        return total;
+    }
+
+    /**
+     * Copies average 4-connected opaque neighbor RGB into transparent pixels (keeping alpha 0)
+     * so hardware linear/mipmap sampling does not produce dark fringes along explored map borders.
+     */
+    public static void dilateTransparentEdgesAbgr(IntBuffer buf, int width, int height, int x0, int y0, int x1, int y1) {
+        if (width <= 0 || height <= 0 || x1 < x0 || y1 < y0) return;
+        int cx0 = Math.max(0, x0), cy0 = Math.max(0, y0);
+        int cx1 = Math.min(width - 1, x1), cy1 = Math.min(height - 1, y1);
+        for (int y = cy0; y <= cy1; y++) {
+            int row = y * width;
+            for (int x = cx0; x <= cx1; x++) {
+                int i = row + x;
+                int p = buf.get(i);
+                if ((p >>> 24) != 0) continue;
+                int r = 0, g = 0, b = 0, n = 0;
+                if (x > 0) {
+                    int nb = buf.get(i - 1);
+                    if ((nb >>> 24) != 0) { r += nb & 255; g += (nb >> 8) & 255; b += (nb >> 16) & 255; n++; }
+                }
+                if (x + 1 < width) {
+                    int nb = buf.get(i + 1);
+                    if ((nb >>> 24) != 0) { r += nb & 255; g += (nb >> 8) & 255; b += (nb >> 16) & 255; n++; }
+                }
+                if (y > 0) {
+                    int nb = buf.get(i - width);
+                    if ((nb >>> 24) != 0) { r += nb & 255; g += (nb >> 8) & 255; b += (nb >> 16) & 255; n++; }
+                }
+                if (y + 1 < height) {
+                    int nb = buf.get(i + width);
+                    if ((nb >>> 24) != 0) { r += nb & 255; g += (nb >> 8) & 255; b += (nb >> 16) & 255; n++; }
+                }
+                int dilated = n > 0 ? (((b / n) << 16) | ((g / n) << 8) | (r / n)) : 0;
+                if (dilated != p) buf.put(i, dilated);
+            }
+        }
+    }
+
     private static ByteBuffer uploadLevel0(CommandEncoder encoder, GpuTexture target, NativeImage pixels,
                                            int x0, int y0, int w, int h) {
         int bpp = pixels.format().components();
@@ -78,14 +141,7 @@ public final class DynamicMapTexture implements AutoCloseable {
 
         MipmappedMapTexture(Supplier<String> label, NativeImage pixels) {
             this.pixels = pixels;
-            int levels = 1;
-            int w = pixels.getWidth(), h = pixels.getHeight();
-            while (levels < MAX_MIP_LEVELS && (w & 1) == 0 && (h & 1) == 0 && w >= 2 && h >= 2) {
-                w >>= 1;
-                h >>= 1;
-                levels++;
-            }
-            this.mipLevels = levels;
+            this.mipLevels = computeMipLevels(pixels.getWidth(), pixels.getHeight());
             GpuDevice device = RenderSystem.getDevice();
             this.texture = device.createTexture(label, 5, GpuFormat.RGBA8_UNORM,
                     pixels.getWidth(), pixels.getHeight(), 1, mipLevels);
@@ -160,6 +216,7 @@ public final class DynamicMapTexture implements AutoCloseable {
                 }
                 int dstX = ax0 >> level;
                 int dstY = ay0 >> level;
+                dilateTransparentEdgesAbgr(dst.asIntBuffer(), mw, mh, 0, 0, mw - 1, mh - 1);
                 encoder.writeToTexture(texture, dst.slice(0, bytes), level, 0, dstX, dstY, mw, mh);
                 prevBuf = dst;
                 prevW = mw;
@@ -206,6 +263,7 @@ public final class DynamicMapTexture implements AutoCloseable {
             IntBuffer dst = image.getPixelBytes().order(ByteOrder.nativeOrder()).asIntBuffer();
             int total = width * height;
             for (int i = 0; i < total; i++) dst.put(i, argbToAbgr(argb[i]));
+            if (filterable) dilateTransparentEdgesAbgr(dst, width, height, 0, 0, width - 1, height - 1);
         } catch (Throwable t) {
             image.close();
             throw t;
@@ -266,6 +324,7 @@ public final class DynamicMapTexture implements AutoCloseable {
     public int[] updatePixelsDiff(int[] argb, int width, int height) {
         NativeImage image = pixels();
         if (image == null) return null;
+        boolean mipmapped = texture instanceof MipmappedMapTexture;
         IntBuffer dst = image.getPixelBytes().order(ByteOrder.nativeOrder()).asIntBuffer();
         int minX = width, minZ = height, maxX = -1, maxZ = -1;
         for (int z = 0; z < height; z++) {
@@ -273,7 +332,9 @@ public final class DynamicMapTexture implements AutoCloseable {
             for (int x = 0; x < width; x++) {
                 int i = row + x;
                 int abgr = argbToAbgr(argb[i]);
-                if (dst.get(i) == abgr) continue;
+                int prev = dst.get(i);
+                if (prev == abgr) continue;
+                if (mipmapped && (abgr >>> 24) == 0 && (prev >>> 24) == 0) continue;
                 dst.put(i, abgr);
                 if (x < minX) minX = x;
                 if (x > maxX) maxX = x;
@@ -282,6 +343,13 @@ public final class DynamicMapTexture implements AutoCloseable {
             }
         }
         if (maxX < minX) return null;
+        if (mipmapped) {
+            minX = Math.max(0, minX - 1);
+            minZ = Math.max(0, minZ - 1);
+            maxX = Math.min(width - 1, maxX + 1);
+            maxZ = Math.min(height - 1, maxZ + 1);
+            dilateTransparentEdgesAbgr(dst, width, height, minX, minZ, maxX, maxZ);
+        }
         uploadSubRect(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
         return new int[]{minX, minZ, maxX, maxZ};
     }

@@ -5,17 +5,30 @@ import dev.fallacy.lib.ui.render.UiRenderContext;
 import moe.liar.yangworldmap.core.MapProjection;
 import net.minecraft.resources.Identifier;
 
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 final class UnexploredMapBackground {
     private static final Identifier PAPER = Identifier.fromNamespaceAndPath("yangworldmap", "textures/gui/map_paper.png");
     private static final Identifier GRID_STROKES = Identifier.fromNamespaceAndPath("yangworldmap", "textures/gui/map_grid_strokes.png");
     private static final int STROKE_WIDTH = 64, STROKE_HEIGHT = STROKE_WIDTH / 2;
     private static final int PAPER_PERIOD = 768;
+    private static final double MIN_PAPER_PERIOD = 96.0, MAX_PAPER_PERIOD = 768.0;
     // Four by four corner-matched pixel art tiles, each with a one-texel gutter.
     private static final int PAPER_TILE = 96, PAPER_STRIDE = PAPER_TILE + 2, PAPER_ATLAS = 4 * PAPER_STRIDE;
     private static final int INK = 0x765735;
     private static final int MAJOR_ALPHA = 66;
     private static final int MINOR_ALPHA = 38;
     private UnexploredMapBackground() {}
+
+    static double effectivePaperPeriod(double zoom) {
+        if (!Double.isFinite(zoom) || zoom <= 0) return PAPER_TILE;
+        double period = PAPER_PERIOD * zoom;
+        while (period < MIN_PAPER_PERIOD) period *= 2.0;
+        while (period > MAX_PAPER_PERIOD) period *= 0.5;
+        return period;
+    }
 
     static void render(UiRenderContext render, PixelRect bounds, MapViewState view) {
         render(render, bounds, view, view.orientation);
@@ -25,6 +38,34 @@ final class UnexploredMapBackground {
         drawPaper(render, bounds, view, orientation);
         drawGrid(render, bounds, view, orientation);
         render.graphics().nextStratum();
+    }
+
+    private static final class StrokeBuffer {
+        float[] verts = new float[16 * 16];
+        int count;
+
+        void add(int x, int y, int w, int h, float u0, float v0, float u1, float v1) {
+            if ((count + 1) * 16 > verts.length) verts = Arrays.copyOf(verts, verts.length * 2);
+            int o = count * 16;
+            float x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+            verts[o] = x0;      verts[o + 1] = y0;  verts[o + 2] = u0;  verts[o + 3] = v0;
+            verts[o + 4] = x0;  verts[o + 5] = y1;  verts[o + 6] = u0;  verts[o + 7] = v1;
+            verts[o + 8] = x1;  verts[o + 9] = y1;  verts[o + 10] = u1; verts[o + 11] = v1;
+            verts[o + 12] = x1; verts[o + 13] = y0; verts[o + 14] = u1; verts[o + 15] = v0;
+            count++;
+        }
+
+        void submit(UiRenderContext render, Identifier texture, PixelRect bounds, int color) {
+            if (count == 0 || GuiQuadBatch.submitTexturedQuads(render, texture, bounds, verts, count, color)) return;
+            for (int i = 0; i < count; i++) {
+                int o = i * 16;
+                int x = (int) verts[o], y = (int) verts[o + 1];
+                int w = (int) verts[o + 8] - x, h = (int) verts[o + 5] - y;
+                PixelRect rect = new PixelRect(x, y, w, h);
+                if (color == 0xffffffff) render.texture(texture, rect, verts[o + 2], verts[o + 3], verts[o + 10], verts[o + 7]);
+                else render.textureTinted(texture, rect, verts[o + 2], verts[o + 3], verts[o + 10], verts[o + 7], color);
+            }
+        }
     }
 
     private static void drawGrid(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
@@ -39,16 +80,22 @@ final class UnexploredMapBackground {
         if (view.isometric) {
             // Inverting the isometric projection on Y=64 bounds both X and Z.
             double extent = (halfWidth / 2 + halfHeight) / 2;
-            drawAxis(render, bounds, view, orientation, true, spacing, extent, detail);
-            drawAxis(render, bounds, view, orientation, false, spacing, extent, detail);
+            Map<Integer, StrokeBuffer> strokes = new LinkedHashMap<>(4);
+            drawAxis(bounds, view, orientation, true, spacing, extent, detail, null, strokes);
+            drawAxis(bounds, view, orientation, false, spacing, extent, detail, null, strokes);
+            for (var entry : strokes.entrySet()) {
+                entry.getValue().submit(render, GRID_STROKES, bounds, entry.getKey());
+            }
         } else {
-            drawAxis(render, bounds, view, orientation, true, spacing, halfWidth, detail);
-            drawAxis(render, bounds, view, orientation, false, spacing, halfHeight, detail);
+            GuiQuadBatch batch = new GuiQuadBatch();
+            drawAxis(bounds, view, orientation, true, spacing, halfWidth, detail, batch, null);
+            drawAxis(bounds, view, orientation, false, spacing, halfHeight, detail, batch, null);
+            batch.flush(render);
         }
     }
 
     private static void drawPaper(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
-        double period = PAPER_PERIOD * view.zoom;
+        double period = effectivePaperPeriod(view.zoom);
         // The projected world origin gives the paper the same motion as the terrain.
         double[] origin = view.isometric ? MapWidgets.project(bounds, view, 0, 0, MapProjection.REFERENCE_Y, orientation)
                 : MapWidgets.point(bounds, view, 0, 0, MapProjection.REFERENCE_Y);
@@ -56,6 +103,7 @@ final class UnexploredMapBackground {
         long tileY = (long) Math.floor((bounds.y() - origin[1]) / period);
         double firstX = origin[0] + tileX * period;
         double firstY = origin[1] + tileY * period;
+        StrokeBuffer quads = new StrokeBuffer();
         // Snap shared edges before Minecraft computes its integer scissor bounds.
         int top = (int) Math.round(firstY);
         for (int row = 0; top < bounds.bottom(); row++) {
@@ -67,13 +115,14 @@ final class UnexploredMapBackground {
                 int variant = paperCorner(x, y) | paperCorner(x + 1, y) << 1
                         | paperCorner(x, y + 1) << 2 | paperCorner(x + 1, y + 1) << 3;
                 int u = (variant % 4) * PAPER_STRIDE + 1, v = (variant / 4) * PAPER_STRIDE + 1;
-                render.texture(PAPER, new PixelRect(left, top, right - left, bottom - top),
+                quads.add(left, top, right - left, bottom - top,
                         u / (float) PAPER_ATLAS, v / (float) PAPER_ATLAS,
                         (u + PAPER_TILE) / (float) PAPER_ATLAS, (v + PAPER_TILE) / (float) PAPER_ATLAS);
                 left = right;
             }
             top = bottom;
         }
+        quads.submit(render, PAPER, bounds, 0xffffffff);
     }
 
     private static int paperCorner(long x, long y) {
@@ -83,8 +132,9 @@ final class UnexploredMapBackground {
         return (int) (hash >>> 63);
     }
 
-    private static void drawAxis(UiRenderContext render, PixelRect bounds, MapViewState view,
-                                 int orientation, boolean constantX, double spacing, double extent, double detail) {
+    private static void drawAxis(PixelRect bounds, MapViewState view,
+                                 int orientation, boolean constantX, double spacing, double extent, double detail,
+                                 GuiQuadBatch flatBatch, Map<Integer, StrokeBuffer> isoStrokes) {
         double center = constantX ? view.centerX : view.centerZ;
         double first = Math.ceil((center - extent) / spacing);
         int count = (int) Math.ceil(2 * extent / spacing) + 1;
@@ -101,18 +151,18 @@ final class UnexploredMapBackground {
                         : MapWidgets.project(bounds, view, view.centerX - extent, coordinate, MapProjection.REFERENCE_Y, orientation);
                 double[] end = constantX ? MapWidgets.project(bounds, view, coordinate, view.centerZ + extent, MapProjection.REFERENCE_Y, orientation)
                         : MapWidgets.project(bounds, view, view.centerX + extent, coordinate, MapProjection.REFERENCE_Y, orientation);
-                drawProjectedLine(render, bounds, start, end, color);
+                drawProjectedLine(bounds, start, end, isoStrokes.computeIfAbsent(color, ignored -> new StrokeBuffer()));
             } else if (constantX) {
                 int x = (int) Math.round(bounds.x() + bounds.width() / 2.0 + (coordinate - center) * view.zoom);
-                render.fill(x, bounds.y(), 1, bounds.height(), color);
+                flatBatch.rect(x, bounds.y(), 1, bounds.height(), color);
             } else {
                 int y = (int) Math.round(bounds.y() + bounds.height() / 2.0 + (coordinate - center) * view.zoom);
-                render.fill(bounds.x(), y, bounds.width(), 1, color);
+                flatBatch.rect(bounds.x(), y, bounds.width(), 1, color);
             }
         }
     }
 
-    private static void drawProjectedLine(UiRenderContext render, PixelRect bounds, double[] start, double[] end, int color) {
+    private static void drawProjectedLine(PixelRect bounds, double[] start, double[] end, StrokeBuffer out) {
         // Both projected axes have a 2:1 slope. Snap the intercept once so neighbouring stamps
         // share the same two-pixels-across, one-pixel-up staircase at every zoom.
         boolean descends = (end[0] > start[0]) == (end[1] > start[1]);
@@ -125,7 +175,7 @@ final class UnexploredMapBackground {
         float v = descends ? 0 : .5f;
         for (; x < bounds.right(); x += STROKE_WIDTH, top += direction * STROKE_HEIGHT) {
             if (top < bounds.bottom() && top + STROKE_HEIGHT > bounds.y()) {
-                render.textureTinted(GRID_STROKES, new PixelRect(x, top, STROKE_WIDTH, STROKE_HEIGHT), 0, v, 1, v + .5f, color);
+                out.add(x, top, STROKE_WIDTH, STROKE_HEIGHT, 0, v, 1, v + .5f);
             }
         }
     }

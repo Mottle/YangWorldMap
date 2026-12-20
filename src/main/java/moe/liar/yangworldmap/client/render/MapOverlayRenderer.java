@@ -188,7 +188,10 @@ final class MapOverlayRenderer {
         int c = MapWidgets.withAlpha(w.color, alpha);
         if (w.icon == null || w.icon.isBlank()) {
             double half = size * 0.5;
-            batch.rect((float) MapWidgets.snapPixel(x - half), (float) MapWidgets.snapPixel(y - half), size, size, c);
+            float rx = (float) MapWidgets.snapPixel(x - half);
+            float ry = (float) MapWidgets.snapPixel(y - half);
+            batch.rect(rx - 1, ry - 1, size + 2, size + 2, MapWidgets.withAlpha(0x0b0d10, Math.min(200, alpha)));
+            batch.rect(rx, ry, size, size, c);
         } else {
             int tx = MapWidgets.ir(x) - Minecraft.getInstance().font.width(w.icon) / 2;
             int ty = MapWidgets.ir(y) - 4;
@@ -578,11 +581,25 @@ final class MapOverlayRenderer {
     private static void renderWaypoints(WidgetContext c, GuiQuadBatch batch, UiRenderContext r, PixelRect b,
                                         MapClient m, MapViewState s, String d, List<PixelRect> labels) {
         Waypoint target = MapWidgets.target(m, d);
+        boolean declutter = s.zoom < 0.25;
+        List<double[]> placedMarkers = declutter ? new ArrayList<>() : null;
         for (Waypoint w : shownPoints(m, s, d, false)) {
             double[] p = MapWidgets.point(b, s, w.x, w.z, w.y);
             if (!b.contains(p[0], p[1])) continue;
             boolean selected = s.selectedWaypoint != null && Objects.equals(w.id, s.selectedWaypoint.id);
             boolean hovered = Objects.equals(w.id, s.hoveredWaypointId);
+            boolean priority = w == target || selected || hovered;
+            if (declutter && !priority) {
+                boolean crowded = false;
+                for (double[] existing : placedMarkers) {
+                    if (Math.hypot(p[0] - existing[0], p[1] - existing[1]) < 6.0) {
+                        crowded = true;
+                        break;
+                    }
+                }
+                if (crowded) continue;
+            }
+            if (placedMarkers != null) placedMarkers.add(p);
             if (selected || hovered) {
                 batch.rectOutline(MapWidgets.ir(p[0]) - 8, MapWidgets.ir(p[1]) - 8, 17, 17, 1, selected ? 0xffffd45a : 0xff70dfff);
             }

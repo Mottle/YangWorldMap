@@ -255,7 +255,41 @@ public final class MapViewStateVerification {
         s.isometric = false;
         verifyMultiSpanIsometricRasterization();
         verifyMultiSpanPickingAndGuards();
+        verifyBackgroundTextureAndInertiaHelpers();
         System.out.println("Map view regression checks passed.");
+    }
+
+    private static void verifyBackgroundTextureAndInertiaHelpers() {
+        for (double z : new double[]{0.015625, 0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 32.0}) {
+            double p = UnexploredMapBackground.effectivePaperPeriod(z);
+            check(p >= 96.0 && p <= 768.0, "effectivePaperPeriod(" + z + ") stays within [96, 768], got " + p);
+        }
+        long mipBytes = moe.liar.yangworldmap.client.platform.DynamicMapTexture.estimatedGpuBytes(512, 512, true);
+        long baseBytes = moe.liar.yangworldmap.client.platform.DynamicMapTexture.estimatedGpuBytes(512, 512, false);
+        check(baseBytes == 512L * 512L * 4L && mipBytes > baseBytes,
+                "estimatedGpuBytes includes mipmap chain memory (" + mipBytes + " vs " + baseBytes + ")");
+
+        java.nio.IntBuffer buf = java.nio.ByteBuffer.allocateDirect(4 * 4 * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        // Opaque green pixel at (1, 1); all others transparent zero.
+        buf.put(1 * 4 + 1, 0xff22aa44);
+        moe.liar.yangworldmap.client.platform.DynamicMapTexture.dilateTransparentEdgesAbgr(buf, 4, 4, 0, 0, 3, 3);
+        int right = buf.get(1 * 4 + 2);
+        int corner = buf.get(3 * 4 + 3);
+        check((right >>> 24) == 0 && (right & 0xffffff) == 0x22aa44,
+                "dilateTransparentEdgesAbgr copies neighbor RGB while keeping alpha 0: " + Integer.toHexString(right));
+        check(corner == 0, "dilateTransparentEdgesAbgr leaves isolated transparent pixels zero");
+
+        MapViewState mv = new MapViewState();
+        mv.setZoom(1.0);
+        mv.center(0, 0);
+        mv.applyInertia(200, 0);
+        double before = mv.centerX;
+        mv.advanceMotion(0, 0);
+        check(mv.centerX > before, "applyInertia + advanceMotion glides map center smoothly");
+        mv.center(50, 50);
+        mv.advanceMotion(0, 0);
+        near(mv.centerX, 50);
+        near(mv.centerZ, 50);
     }
 
     private static void verifyMultiSpanPickingAndGuards() {

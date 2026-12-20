@@ -215,6 +215,14 @@ final class GuiQuadBatch {
         return true;
     }
 
+    /** Submits a pre-built batch of textured quads as one {@link GuiElementRenderState}. */
+    static boolean submitTexturedQuads(UiRenderContext r, Identifier textureId, PixelRect boundsRect,
+                                       float[] verts, int quadCount, int tint) {
+        return submitTextured(r, textureId,
+                boundsRect.x(), boundsRect.y(), boundsRect.width(), boundsRect.height(),
+                verts, quadCount, tint);
+    }
+
     /** Submits a single textured quad with exact float screen coordinates (no integer rounding jitter). */
     static boolean submitTexturedQuad(UiRenderContext r, Identifier textureId,
                                       float x0, float y0, float x1, float y1,

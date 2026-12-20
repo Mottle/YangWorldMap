@@ -34,6 +34,8 @@ public final class MapViewState {
     private double zoomStart, zoomTarget, zoomAnchorX, zoomAnchorZ, zoomScreenX, zoomScreenY;
     private long zoomAt;
     private boolean zoomActive;
+    private double panVelX, panVelZ;
+    private long lastMotionAt;
 
     public double heightScale = 1.0;
     public String minimapPreset = "corner";
@@ -95,9 +97,58 @@ public final class MapViewState {
     public final List<Route> routes = new ArrayList<>();
 
     public void center(double x, double z) {
-        if (Double.isFinite(x) && Double.isFinite(z)) { zoomActive = false; centerX = x; centerZ = z; following = false; }
+        if (Double.isFinite(x) && Double.isFinite(z)) { zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0; centerX = x; centerZ = z; following = false; }
     }
-    public void follow() { zoomActive = false; following = true; }
+    public void follow() { zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0; following = true; }
+    public void stopInertia() { panVelX = panVelZ = 0; lastMotionAt = 0; }
+    /** Starts post-drag inertial gliding in world blocks per second. */
+    public void applyInertia(double vx, double vz) {
+        if (!Double.isFinite(vx) || !Double.isFinite(vz)) return;
+        double maxSpeed = 4000.0 / Math.max(minZoom(), zoom);
+        double speed = Math.hypot(vx, vz);
+        if (speed < 20.0 / Math.max(minZoom(), zoom)) { stopInertia(); return; }
+        if (speed > maxSpeed) {
+            double s = maxSpeed / speed;
+            vx *= s; vz *= s;
+        }
+        panVelX = vx; panVelZ = vz; lastMotionAt = System.nanoTime(); following = false;
+    }
+    /** Advances held-key smooth panning (screen-space unit axes) and drag inertia decay. */
+    public void advanceMotion(double heldPanX, double heldPanY) {
+        long now = System.nanoTime();
+        double dt = lastMotionAt == 0 ? 1.0 / 60.0 : Math.min(0.05, Math.max(0.0, (now - lastMotionAt) / 1_000_000_000.0));
+        lastMotionAt = now;
+        if (heldPanX != 0 || heldPanY != 0) {
+            panVelX = panVelZ = 0;
+            double len = Math.hypot(heldPanX, heldPanY);
+            double speed = 360.0 / Math.max(minZoom(), zoom);
+            double sx = (heldPanX / len) * speed * dt;
+            double sy = (heldPanY / len) * speed * dt;
+            if (isometric) {
+                double[] p = MapProjection.unrotate((sy + sx / 2.0) / 2.0, (sy - sx / 2.0) / 2.0, orientation);
+                centerX += p[0]; centerZ += p[1];
+            } else {
+                centerX += sx; centerZ += sy;
+            }
+            following = false;
+            zoomActive = false;
+            return;
+        }
+        if (panVelX != 0 || panVelZ != 0) {
+            centerX += panVelX * dt;
+            centerZ += panVelZ * dt;
+            double decay = Math.exp(-8.0 * dt);
+            panVelX *= decay;
+            panVelZ *= decay;
+            double stopThreshold = 4.0 / Math.max(minZoom(), zoom);
+            if (Math.hypot(panVelX, panVelZ) < stopThreshold) {
+                panVelX = panVelZ = 0;
+                lastMotionAt = 0;
+            }
+        } else {
+            lastMotionAt = 0;
+        }
+    }
     /** Locate the camera on the isometric renderer's reference plane. */
     void followPosition(double x, Double y, double z) {
         double height = isometric && y != null && Double.isFinite(y) ? (y - MapProjection.REFERENCE_Y) * heightScale : 0;
@@ -119,6 +170,7 @@ public final class MapViewState {
     public double minZoom() { return isometric ? 0.125 : 0.015625; }
     public void zoomFollowing(double target, boolean smooth) {
         target=Math.max(minZoom(),Math.min(32,target));
+        panVelX = panVelZ = 0; lastMotionAt = 0;
         if(!smooth) { setZoom(target); return; }
         zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime(); zoomActive=true;
     }
@@ -148,7 +200,7 @@ public final class MapViewState {
             }
             following=false; layer=-1; mode="auto";
         }
-        zoomActive = false; synchronize(); setIsometric(isometric);
+        zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0; synchronize(); setIsometric(isometric);
     }
     static String constrainedMode(String requested, moe.liar.yangworldmap.config.MapSettings.Effective effective) {
         if (effective.locked() || (!effective.allowed().isEmpty() && !effective.allowed().contains(requested)))
@@ -208,7 +260,7 @@ public final class MapViewState {
     public void reset() {
         closeContextMenu();
         centerX = 0; centerZ = 0; zoom = 2.0; dimension = null; layer = -1; mode = "auto";
-        following = true; isometric = false; orientation = 0; zoomActive = false; showHelp = false;
+        following = true; isometric = false; orientation = 0; zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0; showHelp = false;
         dimensions.clear(); remoteModes.clear(); groupVisibility.clear(); canvasSelection = null;
         selectedWaypoint = null; hoveredWaypointId = null;
         clearChunkSelection(); menuChunkX = menuChunkZ = menuBlockX = menuBlockZ = null;
@@ -278,6 +330,7 @@ public final class MapViewState {
     }
     public void zoomAround(double target,double worldX,double worldZ,double screenX,double screenY,boolean smooth) {
         target=Math.max(minZoom(),Math.min(32,target));
+        panVelX = panVelZ = 0; lastMotionAt = 0;
         if(!smooth) { setZoom(target); center(worldX-screenX/zoom,worldZ-screenY/zoom); return; }
         zoomStart=zoom; zoomTarget=target; zoomAnchorX=worldX; zoomAnchorZ=worldZ;
         zoomScreenX=screenX; zoomScreenY=screenY; zoomAt=System.nanoTime(); zoomActive=true; following=false;

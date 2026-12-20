@@ -59,7 +59,8 @@ final class WorldMapCanvasWidget implements WidgetType {
     }
 
     private record Press(double x, double y, double lastX, double lastY, boolean doubleClick,
-                         boolean dragged, boolean selecting, int startChunkX, int startChunkZ) {}
+                         boolean dragged, boolean selecting, int startChunkX, int startChunkZ,
+                         long lastDragNanos, double velX, double velZ) {}
 
     private record MenuContext(MapClient client, TerrainEngine terrain, Object level, int generation,
                                String instance, String dimension, int layer, String mode, boolean isometric,
@@ -68,6 +69,35 @@ final class WorldMapCanvasWidget implements WidgetType {
                                String biome, String claimLabel, boolean multiSelection) {
         int chunkCount() {
             return (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1);
+        }
+
+        int activeLayer() {
+            return isometric || "surface".equals(mode) ? -1 : layer;
+        }
+
+        private MapColumn liveColumn() {
+            return terrain == null ? null : terrain.cachedColumn(dimension, activeLayer(), MapWidgets.floor(x), MapWidgets.floor(z));
+        }
+
+        Double liveY() {
+            if (y != null) return y;
+            MapColumn col = liveColumn();
+            return col == null ? null : Double.valueOf(col.height());
+        }
+
+        String liveBiome() {
+            if (biome != null && !biome.isBlank()) return biome;
+            MapColumn col = liveColumn();
+            return col != null && col.biome() != null && !col.biome().isBlank() ? UiLabels.biome(col.biome()) : "";
+        }
+    }
+
+    private static void panByScreenDelta(MapViewState s, double dx, double dy) {
+        if (s.isometric) {
+            double[] p = MapProjection.unrotate((dy / s.zoom + dx / (2 * s.zoom)) / 2, (dy / s.zoom - dx / (2 * s.zoom)) / 2, s.orientation);
+            s.center(s.centerX - p[0], s.centerZ - p[1]);
+        } else {
+            s.center(s.centerX - dx / s.zoom, s.centerZ - dy / s.zoom);
         }
     }
 
@@ -113,11 +143,24 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.cursorY = column == null ? null : Double.valueOf(p.length > 2 ? p[2] : (double) column.height());
         if (column != null) {
             s.cursorStatus = "recorded";
+            c.putState("map.hoverRegion", null);
+            c.putState("map.hoverSince", null);
         } else {
-            s.cursorStatus = m.terrain()
-                    .regionState(dimension, s.displayedLayer(), Math.floorDiv(MapWidgets.floor(p[0]), 512), Math.floorDiv(MapWidgets.floor(p[1]), 512))
-                    .name()
-                    .toLowerCase(Locale.ROOT);
+            int rx = Math.floorDiv(MapWidgets.floor(p[0]), 512);
+            int rz = Math.floorDiv(MapWidgets.floor(p[1]), 512);
+            TerrainEngine.RegionState state = m.terrain().regionState(dimension, s.displayedLayer(), rx, rz);
+            s.cursorStatus = state.name().toLowerCase(Locale.ROOT);
+            if ((state == TerrainEngine.RegionState.RECORDED || state == TerrainEngine.RegionState.UNKNOWN)
+                    && !(c.state("map.press") instanceof Press press && press.dragged())) {
+                long regionKey = ((long) rx << 32) | (rz & 0xffffffffL);
+                long now = System.nanoTime();
+                if (!Long.valueOf(regionKey).equals(c.state("map.hoverRegion"))) {
+                    c.putState("map.hoverRegion", regionKey);
+                    c.putState("map.hoverSince", now);
+                } else if (c.state("map.hoverSince") instanceof Long since && now - since >= 150_000_000L) {
+                    m.terrain().prefetchRegion(dimension, s.displayedLayer(), rx, rz);
+                }
+            }
         }
     }
 
@@ -181,7 +224,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         } else if (target != null) {
             list.add("create");
             list.add("navigate");
-            if (m != null && m.canTeleport(target.dimension(), target.x(), target.y(), target.z())) list.add("teleport");
+            if (m != null && m.canTeleport(target.dimension(), target.x(), 0.0, target.z())) list.add("teleport");
             if (hasTarget) list.add("cancel_navigation");
             list.add("-");
             list.add("copy_coordinates");
@@ -232,9 +275,10 @@ final class WorldMapCanvasWidget implements WidgetType {
             return Component.translatable("yangworldmap.ui.chunks_selected", target.chunkCount(), w, h).getString();
         }
         if (hideCoords) return Component.translatable("yangworldmap.ui.map_location").getString();
+        Double yVal = target.liveY();
         return String.format(Locale.ROOT, "%d %s %d · C[%d, %d]",
                 MapWidgets.floor(target.x()),
-                target.y() == null ? "?" : Integer.toString(MapWidgets.floor(target.y())),
+                yVal == null ? "?" : Integer.toString(MapWidgets.floor(yVal)),
                 MapWidgets.floor(target.z()),
                 target.minChunkX(),
                 target.minChunkZ());
@@ -243,7 +287,8 @@ final class WorldMapCanvasWidget implements WidgetType {
     private static String menuHeaderSecondary(MenuContext target) {
         if (target.waypoint() != null) return "";
         List<String> parts = new ArrayList<>();
-        if (target.biome() != null && !target.biome().isBlank()) parts.add(target.biome());
+        String biome = target.liveBiome();
+        if (!biome.isEmpty()) parts.add(biome);
         if (target.claimLabel() != null && !target.claimLabel().isBlank()) parts.add(target.claimLabel());
         boolean hideCoords = target.client() != null && MapWidgets.bool(target.client(), "privacy.hideCoordinates", target.dimension());
         if (parts.isEmpty() && !hideCoords) {
@@ -323,9 +368,11 @@ final class WorldMapCanvasWidget implements WidgetType {
                         continue;
                     }
                     PixelRect row = new PixelRect(menu.x() + 1, yPos, menu.width() - (maxScroll > 0 ? 6 : 2), MENU_ROW);
-                    if (insideBody && row.contains(mouseX, mouseY)) r.fill(row, 0x40f2b33d);
+                    boolean disabled = "teleport".equals(action) && target != null && target.waypoint() == null && target.liveY() == null;
+                    if (!disabled && insideBody && row.contains(mouseX, mouseY)) r.fill(row, 0x40f2b33d);
                     boolean danger = "delete".equals(action) || "confirm_rebuild_region".equals(action) || "confirm_clear_chunk".equals(action);
-                    r.text(r.ellipsize(menuLabel(action, target).getString(), textMaxWidth), menu.x() + 6, yPos + 3, danger ? 0xffff7070 : 0xffe9edf5, false);
+                    int textColor = disabled ? 0xff707885 : danger ? 0xffff7070 : 0xffe9edf5;
+                    r.text(r.ellipsize(menuLabel(action, target).getString(), textMaxWidth), menu.x() + 6, yPos + 3, textColor, false);
                     yPos += MENU_ROW;
                 }
                 r.popClip();
@@ -432,6 +479,15 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.synchronize();
         s.setIsometric(s.isometric);
         s.advanceZoom();
+        String focusedId = c.view() == null ? null : c.view().focusedNodeId();
+        boolean textFocus = "search".equals(focusedId) || "manager_path".equals(focusedId);
+        if (!textFocus && !s.contextMenuOpen() && !s.showHelp && !(c.state("map.press") instanceof Press press && press.dragged())) {
+            double panX = (MapKeys.isHeld("pan_right") ? 1 : 0) - (MapKeys.isHeld("pan_left") ? 1 : 0);
+            double panY = (MapKeys.isHeld("pan_down") ? 1 : 0) - (MapKeys.isHeld("pan_up") ? 1 : 0);
+            s.advanceMotion(panX, panY);
+        } else {
+            s.stopInertia();
+        }
         String disabledKey = s.disabledLayerKey(m, d, s.displayedLayer());
         if (disabledKey != null) {
             closeFlatPins(c);
@@ -613,7 +669,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         Waypoint selected = target.waypoint();
         String action = actions[item];
         boolean personal = target.personal();
-        int actLayer = target.isometric() || "surface".equals(target.mode()) ? -1 : target.layer();
+        int actLayer = target.activeLayer();
         switch (action) {
             case "edit" -> { if (personal) m.editWaypoint(selected); }
             case "navigate" -> {
@@ -627,14 +683,17 @@ final class WorldMapCanvasWidget implements WidgetType {
                 }
             }
             case "teleport" -> {
+                Double targetY = target.liveY();
                 if (selected != null) {
                     if (m.teleportTo(selected)) {
                         m.notify("yangworldmap.ui.exploration.teleported", selected.name, "success");
                         UiWindows.closeActive();
                     }
-                } else if (target.y() != null && m.teleportTo(target.dimension(), MapWidgets.floor(target.x()) + 0.5, target.y(), MapWidgets.floor(target.z()) + 0.5)) {
+                } else if (targetY == null) {
+                    return true;
+                } else if (m.teleportTo(target.dimension(), MapWidgets.floor(target.x()) + 0.5, targetY, MapWidgets.floor(target.z()) + 0.5)) {
                     String label = String.format(Locale.ROOT, "%d, %d, %d",
-                            MapWidgets.floor(target.x()), MapWidgets.floor(target.y()), MapWidgets.floor(target.z()));
+                            MapWidgets.floor(target.x()), MapWidgets.floor(targetY), MapWidgets.floor(target.z()));
                     m.notify("yangworldmap.ui.exploration.teleported", label, "success");
                     UiWindows.closeActive();
                 }
@@ -648,11 +707,18 @@ final class WorldMapCanvasWidget implements WidgetType {
                 }
             }
             case "delete" -> { if (personal) m.deleteWaypoint(selected); }
-            case "share" -> m.share(selected != null ? selected : m.newWaypoint(target.x(), target.y(), target.z(), target.dimension(), "map"));
-            case "create" -> m.createWaypoint(target.x(), target.y(), target.z(), target.dimension(), target.y() == null ? "unknown" : "map");
+            case "share" -> {
+                Double targetY = target.liveY();
+                m.share(selected != null ? selected : m.newWaypoint(target.x(), targetY, target.z(), target.dimension(), "map"));
+            }
+            case "create" -> {
+                Double targetY = target.liveY();
+                m.createWaypoint(target.x(), targetY, target.z(), target.dimension(), targetY == null ? "unknown" : "map");
+            }
             case "copy_coordinates" -> {
+                Double targetY = target.liveY();
                 Minecraft.getInstance().keyboardHandler.setClipboard(String.format(Locale.ROOT, "%d %s %d",
-                        MapWidgets.floor(target.x()), target.y() == null ? "?" : Integer.toString(MapWidgets.floor(target.y())), MapWidgets.floor(target.z())));
+                        MapWidgets.floor(target.x()), targetY == null ? "?" : Integer.toString(MapWidgets.floor(targetY)), MapWidgets.floor(target.z())));
                 m.notify("yangworldmap.ui.coordinates_copied", "", "info");
             }
             case "copy_chunk_coordinates" -> {
@@ -752,17 +818,18 @@ final class WorldMapCanvasWidget implements WidgetType {
         c.requestFocus();
         String d = MapWidgets.dim(s, m);
         if (e.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            s.stopInertia();
             if (e.hasShiftDown() && !s.isometric) {
                 double[] p = MapOverlayRenderer.pick(c, m, s, e.x(), e.y());
                 if (p != null) {
                     int cx = Math.floorDiv(MapWidgets.floor(p[0]), 16);
                     int cz = Math.floorDiv(MapWidgets.floor(p[1]), 16);
                     s.setChunkSelection(d, cx, cz, cx, cz);
-                    c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), false, false, true, cx, cz));
+                    c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), false, false, true, cx, cz, System.nanoTime(), 0, 0));
                     return true;
                 }
             }
-            c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), doubleClick, false, false, 0, 0));
+            c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), doubleClick, false, false, 0, 0, System.nanoTime(), 0, 0));
             return true;
         }
         if (e.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
@@ -791,6 +858,9 @@ final class WorldMapCanvasWidget implements WidgetType {
             int maxCz = multi ? s.selectionMaxChunkZ : cz;
             if (selected == null && !multi) s.clearChunkSelection();
             MapColumn col = m.terrain().cachedColumn(d, s.displayedLayer(), bx, bz);
+            if (col == null) {
+                m.terrain().prefetchRegion(d, s.displayedLayer(), Math.floorDiv(bx, 512), Math.floorDiv(bz, 512));
+            }
             Double contextY = resolveY(col == null ? null : col.height(), selected == null ? null : selected.y, p, s.isometric);
             String biome = col != null && col.biome() != null && !col.biome().isBlank() ? UiLabels.biome(col.biome()) : "";
             var claim = MapOverlayRenderer.claimAt(m, d, bx, bz);
@@ -817,8 +887,12 @@ final class WorldMapCanvasWidget implements WidgetType {
         c.putState("map.press", null);
         if (press.selecting()) return true;
         MapClient m = MapClient.get();
-        if (m == null || press.dragged() || !c.bounds().contains(e.x(), e.y())) return true;
         MapViewState s = MapWidgets.state(c);
+        if (m != null && press.dragged() && System.nanoTime() - press.lastDragNanos() <= 80_000_000L) {
+            s.applyInertia(press.velX(), press.velZ());
+            return true;
+        }
+        if (m == null || press.dragged() || !c.bounds().contains(e.x(), e.y())) return true;
         s.synchronize();
         s.setIsometric(s.isometric);
         if (!MapWidgets.bool(m, "worldmap.enabled", MapWidgets.dim(s, m))
@@ -848,6 +922,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         if (m == null || !MapWidgets.bool(m, "worldmap.enabled", MapWidgets.dim(s, m))) return false;
         double stepDx = dx;
         double stepDy = dy;
+        long nowNanos = System.nanoTime();
         if (c.state("map.press") instanceof Press press) {
             if (press.selecting()) {
                 double[] p = MapOverlayRenderer.pick(c, m, s, e.x(), e.y());
@@ -856,20 +931,23 @@ final class WorldMapCanvasWidget implements WidgetType {
                     int cz = Math.floorDiv(MapWidgets.floor(p[1]), 16);
                     s.setChunkSelection(MapWidgets.dim(s, m), press.startChunkX(), press.startChunkZ(), cx, cz);
                 }
-                c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), false, true, true, press.startChunkX(), press.startChunkZ()));
+                c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), false, true, true, press.startChunkX(), press.startChunkZ(), nowNanos, 0, 0));
                 return true;
             }
             if (!press.dragged() && Math.hypot(e.x() - press.x(), e.y() - press.y()) < 4.0) return true;
             stepDx = e.x() - press.lastX();
             stepDy = e.y() - press.lastY();
-            c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), press.doubleClick(), true, false, 0, 0));
+            double dt = Math.max(1e-3, (nowNanos - press.lastDragNanos()) / 1_000_000_000.0);
+            double prevX = s.centerX, prevZ = s.centerZ;
+            panByScreenDelta(s, stepDx, stepDy);
+            double instVx = (s.centerX - prevX) / dt;
+            double instVz = (s.centerZ - prevZ) / dt;
+            double velX = press.dragged() ? press.velX() * 0.45 + instVx * 0.55 : instVx;
+            double velZ = press.dragged() ? press.velZ() * 0.45 + instVz * 0.55 : instVz;
+            c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), press.doubleClick(), true, false, 0, 0, nowNanos, velX, velZ));
+            return true;
         }
-        if (s.isometric) {
-            double[] p = MapProjection.unrotate((stepDy / s.zoom + stepDx / (2 * s.zoom)) / 2, (stepDy / s.zoom - stepDx / (2 * s.zoom)) / 2, s.orientation);
-            s.center(s.centerX - p[0], s.centerZ - p[1]);
-        } else {
-            s.center(s.centerX - stepDx / s.zoom, s.centerZ - stepDy / s.zoom);
-        }
+        panByScreenDelta(s, stepDx, stepDy);
         return true;
     }
 
@@ -884,7 +962,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                 || s.disabledLayerKey(m, MapWidgets.dim(s, m), s.displayedLayer()) != null) {
             return false;
         }
-        if (s.following) {
+        if (s.following && (sy <= 0 || Math.hypot(x - MapWidgets.cx(c.bounds()), y - MapWidgets.cy(c.bounds())) <= 48.0)) {
             s.zoomFollowing(s.targetZoom() * Math.pow(1.2, sy), MapWidgets.bool(m, "worldmap.smoothZoom", MapWidgets.dim(s, m)));
             return true;
         }
@@ -921,19 +999,8 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.setIsometric(s.isometric);
         String d = MapWidgets.dim(s, m);
         if (!MapWidgets.bool(m, "worldmap.enabled", d)) return false;
-        double step = 32 / s.zoom;
-        double panDx = 0, panDy = 0;
-        if (MapKeys.matches("pan_right", e)) panDx = step;
-        else if (MapKeys.matches("pan_left", e)) panDx = -step;
-        else if (MapKeys.matches("pan_down", e)) panDy = step;
-        else if (MapKeys.matches("pan_up", e)) panDy = -step;
-        if (panDx != 0 || panDy != 0) {
-            if (s.isometric) {
-                double[] p = MapProjection.unrotate((panDy + panDx / 2.0) / 2.0, (panDy - panDx / 2.0) / 2.0, s.orientation);
-                s.center(s.centerX + p[0], s.centerZ + p[1]);
-            } else {
-                s.center(s.centerX + panDx, s.centerZ + panDy);
-            }
+        if (MapKeys.matches("pan_right", e) || MapKeys.matches("pan_left", e)
+                || MapKeys.matches("pan_down", e) || MapKeys.matches("pan_up", e)) {
             return true;
         }
         if (MapKeys.matches("zoom_in", e) || MapKeys.matches("zoom_out", e)) {
