@@ -123,7 +123,7 @@ final class ChunkSampler {
         if (!engine.recording || engine.memoryPaused) return;
         long deadline = System.nanoTime() + 500_000L;
         do {
-            if (pendingSnapshots.get() >= 1) break;
+            if (pendingSnapshots.get() >= 4) break;
             if (snapshotBuilder == null) {
                 Long pos;
                 // Nearest pending chunk first, so the map fills outward from the player.
@@ -206,7 +206,8 @@ final class ChunkSampler {
                 }
                 snapshotBuilder = new SnapshotBuilder(
                         cx, cz, chunk, engine.sampleLayer, engine.layer, engine.layerHeight,
-                        player.blockPosition().getY(), level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight());
+                        player.blockPosition().getY(), level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight(),
+                        level.dimensionType().hasSkyLight());
                 synchronized (engine.lock) { engine.samplingChunks.add(pos); }
             }
             SnapshotBuilder b = snapshotBuilder;
@@ -220,9 +221,15 @@ final class ChunkSampler {
                         || (b.layer >= 0 && i * 16L <= (b.layer + 2L) * b.height + 1 && (i + 1L) * 16 >= Math.max(0L, b.layer - 1L) * b.height)
                         || (b.browseLayer >= 0 && i * 16L <= (b.browseLayer + 1L) * b.height + 1 && (i + 1L) * 16 >= (long) b.browseLayer * b.height);
                 if (needBlockLight) {
-                    DataLayer data = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.BLOCK)
-                            .getDataLayerData(SectionPos.of(b.cx, Math.floorDiv(b.minY, 16) + i, b.cz));
-                    if (data != null) b.lights[i] = data.copy();
+                    SectionPos sectionPos = SectionPos.of(b.cx, Math.floorDiv(b.minY, 16) + i, b.cz);
+                    DataLayer blockData = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.BLOCK)
+                            .getDataLayerData(sectionPos);
+                    if (blockData != null) b.lights[i] = blockData.copy();
+                    if (b.hasSkyLight) {
+                        DataLayer skyData = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.SKY)
+                                .getDataLayerData(sectionPos);
+                        if (skyData != null) b.lights[b.sections.length + i] = skyData.copy();
+                    }
                 }
                 if (b.next == b.sections.length) {
                     snapshotBuilder = null;
@@ -234,7 +241,7 @@ final class ChunkSampler {
                             b.reference, System.currentTimeMillis(), b.hasCeiling, b.logicalHeight);
                     pendingSnapshots.incrementAndGet();
                     try {
-                        engine.worker.execute(() -> {
+                        engine.sampleWorker.execute(() -> {
                             boolean complete = false;
                             boolean programFailure = false;
                             try {
@@ -299,13 +306,13 @@ final class ChunkSampler {
 
     private static final class SnapshotBuilder {
         final int cx, cz, minY, layer, browseLayer, height, reference, logicalHeight;
-        final boolean hasCeiling;
+        final boolean hasCeiling, hasSkyLight;
         final LevelChunk chunk;
         final LevelChunkSection[] sections;
         final DataLayer[] lights;
         int next;
 
-        SnapshotBuilder(int cx, int cz, LevelChunk chunk, int layer, int browseLayer, int height, int reference, boolean hasCeiling, int logicalHeight) {
+        SnapshotBuilder(int cx, int cz, LevelChunk chunk, int layer, int browseLayer, int height, int reference, boolean hasCeiling, int logicalHeight, boolean hasSkyLight) {
             this.cx = cx;
             this.cz = cz;
             this.chunk = chunk;
@@ -315,9 +322,10 @@ final class ChunkSampler {
             this.height = height;
             this.reference = reference;
             this.hasCeiling = hasCeiling;
+            this.hasSkyLight = hasSkyLight;
             this.logicalHeight = logicalHeight;
             this.sections = new LevelChunkSection[chunk.getSections().length];
-            this.lights = new DataLayer[sections.length];
+            this.lights = new DataLayer[sections.length * 2];
         }
     }
 }

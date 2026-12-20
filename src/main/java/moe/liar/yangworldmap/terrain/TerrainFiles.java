@@ -113,7 +113,9 @@ final class TerrainFiles {
                     palette[i] = utfData.readUTF();
                 }
                 int count = data.readInt(); if (count < 0 || count > REGION * REGION) throw new IOException("invalid count");
-                long decodedBytes = temporary + 16384L + 1024L * 1100 + count * RegionColumns.COLUMN_BYTES;
+                long estimatedChunks = Math.min(1024L, Math.max(1L, (count + 255L) / 256L));
+                long decodedBytes = temporary + RegionColumns.REGION_OVERHEAD_BYTES
+                        + estimatedChunks * (RegionColumns.CHUNK_OVERHEAD_BYTES + RegionColumns.MATERIAL_BYTES * 2);
                 if (!gate.admit(decodedBytes)) return ReadResult.ABANDONED;
                 long lastReserved = decodedBytes;
                 for (int i = 0; i < count; i++) {

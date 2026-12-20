@@ -9,6 +9,36 @@ public record MapColumn(int x, int z, int height, String block, String biome,
                         String stateKey, int tintColor, int caveDepth, List<Span> spans) {
     /** Maximum vertical spans recorded for one surface column. */
     public static final int MAX_SPANS = 6;
+    /** Bit flag in {@link #light()} indicating bits 4..7 carry sky light (0..15). */
+    public static final int SKY_LIGHT_PRESENT = 0x100;
+
+    public static int packLight(int blockLight, int skyLight) {
+        if (blockLight < 0 && skyLight < 0) return -1;
+        int bl = blockLight < 0 ? 0 : Math.min(15, blockLight);
+        if (skyLight < 0) return bl;
+        return bl | SKY_LIGHT_PRESENT | (Math.min(15, skyLight) << 4);
+    }
+
+    public static int unpackBlockLight(int rawLight, boolean surface) {
+        return rawLight < 0 ? (surface ? 0 : 8) : (rawLight & 0x0f);
+    }
+
+    public static int unpackSkyLight(int rawLight) {
+        return rawLight >= 0 && (rawLight & SKY_LIGHT_PRESENT) != 0 ? ((rawLight >>> 4) & 0x0f) : 15;
+    }
+
+    /** Packs (localSkyLight << 4) | blockLight into one byte for relightable tile caches. */
+    public static byte packLightByte(int rawLight, boolean surface) {
+        return (byte) ((unpackSkyLight(rawLight) << 4) | unpackBlockLight(rawLight, surface));
+    }
+
+    public int blockLight() {
+        return light < 0 ? -1 : (light & 0x0f);
+    }
+
+    public int skyLight() {
+        return light >= 0 && (light & SKY_LIGHT_PRESENT) != 0 ? ((light >>> 4) & 0x0f) : -1;
+    }
 
     /** One contiguous vertical interval within a surface column, ordered top-to-bottom. */
     public record Span(int topY, int bottomY, String block, String stateKey,

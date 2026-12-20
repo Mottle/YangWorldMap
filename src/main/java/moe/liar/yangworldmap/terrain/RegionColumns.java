@@ -1,7 +1,9 @@
 package moe.liar.yangworldmap.terrain;
 
 import java.util.AbstractCollection;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -9,33 +11,266 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
-/** Sparse 16x16 chunks; strings are canonical only for the lifetime of this region. */
+/**
+ * Sparse 16x16 chunks stored as Structure-of-Arrays primitives with per-chunk material
+ * deduplication and region-scoped string interning.
+ */
 final class RegionColumns {
-    private static final int REGION = 512;
-    private final MapColumn[][] chunks = new MapColumn[1024][];
+    static final long REGION_OVERHEAD_BYTES = 16384L;
+    static final long CHUNK_OVERHEAD_BYTES = 2048L;
+    /** Retained incremental estimate per populated column (primitive SoA slot + amortized material share). */
+    static final long COLUMN_BYTES = 16L;
+    static final long MATERIAL_BYTES = 64L;
+    static final long PALETTE_ENTRY_BYTES = 64L;
+    static final long SPAN_BYTES = 56L;
+    static final long SPAN_LIST_OVERHEAD = 40L;
+
+    private final ChunkStorage[] chunks = new ChunkStorage[1024];
     private final Map<String, PaletteEntry> palette = new HashMap<>();
     private int size, allocated;
-    private long paletteBytes, spanBytes;
+    private long paletteBytes, spanBytes, materialBytes, extraArrayBytes;
     private int minHeight = Integer.MAX_VALUE, maxHeight = Integer.MIN_VALUE;
     private long lastRecordedAt;
     private boolean summaryDirty;
-    private static final class PaletteEntry { final String value; int refs; PaletteEntry(String value) { this.value = value; } }
+
+    private static final class PaletteEntry {
+        final String value;
+        int refs;
+        PaletteEntry(String value) { this.value = value; }
+    }
+
+    private record MaterialKey(String block, String biome, String underwater, String stateKey,
+                               int baseColor, int waterColor, int mapColor, int tintColor, int color) { }
+
+    private static final class Material {
+        final MaterialKey key;
+        int refs;
+        Material(MaterialKey key) { this.key = key; }
+
+        MapColumn toColumn(int x, int z, int h, int depth, int lightVal, long time, int caveDepthVal, List<MapColumn.Span> colSpans) {
+            return new MapColumn(x, z, h, key.block, key.biome, depth, lightVal, time, key.color,
+                    key.underwater, key.baseColor, key.waterColor, key.mapColor, key.stateKey, key.tintColor, caveDepthVal, colSpans);
+        }
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static boolean isPresent(long[] present, int si) {
+        return (present[si >>> 6] & (1L << (si & 63))) != 0;
+    }
+
+    private static void forEachPresent(long[] present, IntConsumer sink) {
+        for (int wi = 0; wi < 4; wi++) {
+            long word = present[wi];
+            while (word != 0) {
+                int bit = Long.numberOfTrailingZeros(word);
+                word &= word - 1;
+                sink.accept((wi << 6) | bit);
+            }
+        }
+    }
+
+    private static MapColumn buildColumn(int baseX, int baseZ, int si, Material m,
+                                         short[] height, short[] light, byte[] waterDepth,
+                                         short[] caveDepth, long chunkRecordedAt, long[] recordedAtOverrides,
+                                         Map<Integer, List<MapColumn.Span>> spans) {
+        long time = recordedAtOverrides != null ? recordedAtOverrides[si] : chunkRecordedAt;
+        int cd = caveDepth != null ? caveDepth[si] : 0;
+        List<MapColumn.Span> s = spans == null ? List.of() : spans.getOrDefault(si, List.of());
+        return m.toColumn(baseX + (si & 15), baseZ + (si >>> 4), height[si], waterDepth[si], light[si], time, cd, s);
+    }
+
+    private static final class ChunkStorage {
+        final int baseX, baseZ;
+        final long[] present = new long[4];
+        final short[] height = new short[256];
+        final short[] matIdx = new short[256];
+        final short[] light = new short[256];
+        final byte[] waterDepth = new byte[256];
+        short[] caveDepth;
+        long chunkRecordedAt;
+        long[] recordedAtOverrides;
+        Map<Integer, List<MapColumn.Span>> spans;
+        final ArrayList<Material> materials = new ArrayList<>(4);
+        final Map<MaterialKey, Integer> materialIndex = new HashMap<>(4);
+        final ArrayDeque<Integer> freeSlots = new ArrayDeque<>();
+        int count;
+        long extraBytes;
+
+        ChunkStorage(int baseX, int baseZ, long initialRecordedAt) {
+            this.baseX = baseX;
+            this.baseZ = baseZ;
+            this.chunkRecordedAt = initialRecordedAt;
+        }
+
+        long recordedAt(int si) {
+            return recordedAtOverrides != null ? recordedAtOverrides[si] : chunkRecordedAt;
+        }
+
+        List<MapColumn.Span> spansAt(int si) {
+            return spans == null ? List.of() : spans.getOrDefault(si, List.of());
+        }
+
+        MapColumn columnAt(int si) {
+            if (!isPresent(present, si)) return null;
+            return buildColumn(baseX, baseZ, si, materials.get(matIdx[si] & 0xffff),
+                    height, light, waterDepth, caveDepth, chunkRecordedAt, recordedAtOverrides, spans);
+        }
+
+        long recomputeExtraBytes() {
+            long b = 0;
+            if (caveDepth != null) b += 512L;
+            if (recordedAtOverrides != null) b += 2048L;
+            if (spans != null && !spans.isEmpty()) b += 64L + spans.size() * 48L;
+            return b;
+        }
+
+        ChunkSnapshot snapshot() {
+            return new ChunkSnapshot(
+                    baseX, baseZ,
+                    present.clone(),
+                    height.clone(),
+                    matIdx.clone(),
+                    light.clone(),
+                    waterDepth.clone(),
+                    caveDepth == null ? null : caveDepth.clone(),
+                    chunkRecordedAt,
+                    recordedAtOverrides == null ? null : recordedAtOverrides.clone(),
+                    spans == null || spans.isEmpty() ? null : new HashMap<>(spans),
+                    materials.toArray(new Material[0]));
+        }
+    }
+
+    /** Lightweight immutable chunk snapshot for off-lock rendering and saving. */
+    static final class ChunkSnapshot {
+        private final int baseX, baseZ;
+        private final long[] present;
+        private final short[] height;
+        private final short[] matIdx;
+        private final short[] light;
+        private final byte[] waterDepth;
+        private final short[] caveDepth;
+        private final long chunkRecordedAt;
+        private final long[] recordedAtOverrides;
+        private final Map<Integer, List<MapColumn.Span>> spans;
+        private final Material[] materials;
+
+        ChunkSnapshot(int baseX, int baseZ, long[] present, short[] height, short[] matIdx, short[] light,
+                      byte[] waterDepth, short[] caveDepth, long chunkRecordedAt, long[] recordedAtOverrides,
+                      Map<Integer, List<MapColumn.Span>> spans, Material[] materials) {
+            this.baseX = baseX;
+            this.baseZ = baseZ;
+            this.present = present;
+            this.height = height;
+            this.matIdx = matIdx;
+            this.light = light;
+            this.waterDepth = waterDepth;
+            this.caveDepth = caveDepth;
+            this.chunkRecordedAt = chunkRecordedAt;
+            this.recordedAtOverrides = recordedAtOverrides;
+            this.spans = spans;
+            this.materials = materials;
+        }
+
+        MapColumn columnAt(int si) {
+            if (!isPresent(present, si)) return null;
+            return buildColumn(baseX, baseZ, si, materials[matIdx[si] & 0xffff],
+                    height, light, waterDepth, caveDepth, chunkRecordedAt, recordedAtOverrides, spans);
+        }
+
+        void forEach(Consumer<MapColumn> sink) {
+            forEachPresent(present, si -> sink.accept(columnAt(si)));
+        }
+    }
+
     private static int chunk(int i) { return (i / 512 / 16) * 32 + (i % 512 / 16); }
     private static int slot(int i) { return (i / 512 % 16) * 16 + (i % 16); }
-    MapColumn get(int i) { MapColumn[] a = chunks[chunk(i)]; return a == null ? null : a[slot(i)]; }
-    boolean containsKey(int i) { return get(i) != null; }
-    int size() { return size; }
-    boolean isEmpty() { return size == 0; }
+
     static long stringBytes(String s) { return 112L + 2L * s.length(); }
-    /** Retained size of one column object; its strings are shared through the palette and counted there once. */
-    static final long COLUMN_BYTES = 96L, PALETTE_ENTRY_BYTES = 64L, SPAN_BYTES = 56L, SPAN_LIST_OVERHEAD = 40L;
     static long columnBytes(MapColumn c) { return COLUMN_BYTES + spansBytes(c.spans()); }
     static long spansBytes(List<MapColumn.Span> spans) { return spans.isEmpty() ? 0L : SPAN_LIST_OVERHEAD + spans.size() * SPAN_BYTES; }
-    long bytes() { return 16384L + allocated * 1100L + size * COLUMN_BYTES + paletteBytes + spanBytes; }
-    private String retain(String s) { PaletteEntry e = palette.get(s); if (e == null) { e = new PaletteEntry(s); palette.put(s, e); paletteBytes += stringBytes(s) + PALETTE_ENTRY_BYTES; } e.refs++; return e.value; }
-    private void release(String s) { PaletteEntry e = palette.get(s); if (--e.refs == 0) { palette.remove(s); paletteBytes -= stringBytes(s) + PALETTE_ENTRY_BYTES; } }
-    private String replaceString(String prev, String next) { if (prev.equals(next)) return prev; release(prev); return retain(next); }
+
+    long bytes() {
+        return REGION_OVERHEAD_BYTES + allocated * CHUNK_OVERHEAD_BYTES + materialBytes + extraArrayBytes + paletteBytes + spanBytes;
+    }
+
+    MapColumn get(int i) {
+        ChunkStorage c = chunks[chunk(i)];
+        return c == null ? null : c.columnAt(slot(i));
+    }
+
+    boolean containsKey(int i) {
+        ChunkStorage c = chunks[chunk(i)];
+        return c != null && isPresent(c.present, slot(i));
+    }
+
+    int size() { return size; }
+    boolean isEmpty() { return size == 0; }
+
+    private String retain(String s) {
+        PaletteEntry e = palette.get(s);
+        if (e == null) {
+            e = new PaletteEntry(s);
+            palette.put(s, e);
+            paletteBytes += stringBytes(s) + PALETTE_ENTRY_BYTES;
+        }
+        e.refs++;
+        return e.value;
+    }
+
+    private void release(String s) {
+        PaletteEntry e = palette.get(s);
+        if (--e.refs == 0) {
+            palette.remove(s);
+            paletteBytes -= stringBytes(s) + PALETTE_ENTRY_BYTES;
+        }
+    }
+
+    private int retainMaterial(ChunkStorage cs, MapColumn c) {
+        MaterialKey lookupKey = new MaterialKey(
+                c.block(), c.biome(), c.underwaterBlock(), c.stateKey(),
+                c.baseColor(), c.waterColor(), c.mapColor(), c.tintColor(), c.color());
+        Integer existing = cs.materialIndex.get(lookupKey);
+        if (existing != null) {
+            cs.materials.get(existing).refs++;
+            return existing;
+        }
+        MaterialKey canonical = new MaterialKey(
+                retain(c.block()), retain(c.biome()), retain(c.underwaterBlock()), retain(c.stateKey()),
+                c.baseColor(), c.waterColor(), c.mapColor(), c.tintColor(), c.color());
+        Material mat = new Material(canonical);
+        mat.refs = 1;
+        int idx;
+        if (!cs.freeSlots.isEmpty()) {
+            idx = cs.freeSlots.pop();
+            cs.materials.set(idx, mat);
+        } else {
+            idx = cs.materials.size();
+            cs.materials.add(mat);
+        }
+        cs.materialIndex.put(canonical, idx);
+        materialBytes += MATERIAL_BYTES;
+        return idx;
+    }
+
+    private void releaseMaterial(ChunkStorage cs, int idx) {
+        Material mat = cs.materials.get(idx);
+        if (--mat.refs == 0) {
+            cs.materialIndex.remove(mat.key);
+            cs.materials.set(idx, null);
+            cs.freeSlots.push(idx);
+            materialBytes -= MATERIAL_BYTES;
+            release(mat.key.block);
+            release(mat.key.biome);
+            release(mat.key.underwater);
+            release(mat.key.stateKey);
+        }
+    }
+
     private List<MapColumn.Span> retainSpans(List<MapColumn.Span> spans) {
         if (spans.isEmpty()) return List.of();
         List<MapColumn.Span> result = new ArrayList<>(spans.size());
@@ -45,123 +280,249 @@ final class RegionColumns {
         }
         return List.copyOf(result);
     }
+
     private void releaseSpans(List<MapColumn.Span> spans) {
         for (MapColumn.Span s : spans) {
             release(s.block());
             release(s.stateKey());
         }
     }
+
+    private void updateExtraBytes(ChunkStorage cs) {
+        long next = cs.recomputeExtraBytes();
+        extraArrayBytes += next - cs.extraBytes;
+        cs.extraBytes = next;
+    }
+
+    private void writeScalars(ChunkStorage cs, int si, MapColumn c) {
+        cs.height[si] = (short) clamp(c.height(), Short.MIN_VALUE, Short.MAX_VALUE);
+        cs.light[si] = (short) c.light();
+        cs.waterDepth[si] = (byte) clamp(c.waterDepth(), Byte.MIN_VALUE, Byte.MAX_VALUE);
+        int cd = clamp(c.caveDepth(), Short.MIN_VALUE, Short.MAX_VALUE);
+        if (cd != 0 || cs.caveDepth != null) {
+            if (cs.caveDepth == null) cs.caveDepth = new short[256];
+            cs.caveDepth[si] = (short) cd;
+        }
+        long t = c.recordedAt();
+        if (cs.recordedAtOverrides != null) {
+            cs.recordedAtOverrides[si] = t;
+        } else if (t != cs.chunkRecordedAt) {
+            cs.recordedAtOverrides = new long[256];
+            Arrays.fill(cs.recordedAtOverrides, cs.chunkRecordedAt);
+            cs.recordedAtOverrides[si] = t;
+        }
+    }
+
     void remove(int i) {
-        int ci = chunk(i), si = slot(i); MapColumn[] a = chunks[ci]; if (a == null || a[si] == null) return;
-        MapColumn c = a[si]; a[si] = null; size--;
-        release(c.block()); release(c.biome()); release(c.underwaterBlock()); release(c.stateKey());
-        releaseSpans(c.spans());
-        spanBytes -= spansBytes(c.spans());
-        if (size == 0) { minHeight = Integer.MAX_VALUE; maxHeight = Integer.MIN_VALUE; lastRecordedAt = 0; summaryDirty = false; }
-        else if (!summaryDirty && (c.lowestY() == minHeight || c.height() == maxHeight || c.recordedAt() == lastRecordedAt)) summaryDirty = true;
-        boolean empty = true; for (MapColumn value : a) if (value != null) { empty = false; break; }
-        if (empty) { chunks[ci] = null; allocated--; }
+        int ci = chunk(i), si = slot(i);
+        ChunkStorage cs = chunks[ci];
+        if (cs == null || !isPresent(cs.present, si)) return;
+        int prevLow = cs.height[si];
+        int prevHigh = prevLow;
+        List<MapColumn.Span> prevSpans = cs.spansAt(si);
+        if (!prevSpans.isEmpty()) prevLow = prevSpans.getLast().bottomY();
+        long prevTime = cs.recordedAt(si);
+
+        cs.present[si >>> 6] &= ~(1L << (si & 63));
+        cs.count--;
+        size--;
+        releaseMaterial(cs, cs.matIdx[si] & 0xffff);
+        if (cs.spans != null) {
+            List<MapColumn.Span> removedSpans = cs.spans.remove(si);
+            if (removedSpans != null) {
+                releaseSpans(removedSpans);
+                spanBytes -= spansBytes(removedSpans);
+            }
+            if (cs.spans.isEmpty()) cs.spans = null;
+        }
+        if (size == 0) {
+            minHeight = Integer.MAX_VALUE;
+            maxHeight = Integer.MIN_VALUE;
+            lastRecordedAt = 0;
+            summaryDirty = false;
+        } else if (!summaryDirty && (prevLow == minHeight || prevHigh == maxHeight || prevTime == lastRecordedAt)) {
+            summaryDirty = true;
+        }
+        if (cs.count == 0) {
+            extraArrayBytes -= cs.extraBytes;
+            chunks[ci] = null;
+            allocated--;
+        } else {
+            updateExtraBytes(cs);
+        }
     }
+
     void put(int i, MapColumn c) {
-        int ci = chunk(i), si = slot(i); MapColumn[] a = chunks[ci];
-        if (a == null) { chunks[ci] = a = new MapColumn[256]; allocated++; }
-        MapColumn prev = a[si];
-        if (prev == null) {
-            List<MapColumn.Span> newSpans = retainSpans(c.spans());
-            spanBytes += spansBytes(newSpans);
-            c = new MapColumn(c.x(), c.z(), c.height(), retain(c.block()), retain(c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), retain(c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), retain(c.stateKey()), c.tintColor(), c.caveDepth(), newSpans);
-            a[si] = c; size++;
-            if (!summaryDirty) {
-                if (c.lowestY() < minHeight) minHeight = c.lowestY();
-                if (c.height() > maxHeight) maxHeight = c.height();
-                if (c.recordedAt() > lastRecordedAt) lastRecordedAt = c.recordedAt();
-            }
-            return;
+        int ci = chunk(i), si = slot(i);
+        ChunkStorage cs = chunks[ci];
+        if (cs == null) {
+            cs = new ChunkStorage(c.x() - (si & 15), c.z() - (si >>> 4), c.recordedAt());
+            chunks[ci] = cs;
+            allocated++;
         }
-        // Retain new spans before releasing previous spans to avoid transient palette churn on identical updates.
+        boolean existed = isPresent(cs.present, si);
+        int prevLow = 0, prevHigh = 0, prevMat = 0;
+        long prevTime = 0;
+        List<MapColumn.Span> prevSpans = List.of();
+        if (existed) {
+            prevLow = prevHigh = cs.height[si];
+            prevSpans = cs.spansAt(si);
+            if (!prevSpans.isEmpty()) prevLow = prevSpans.getLast().bottomY();
+            prevTime = cs.recordedAt(si);
+            prevMat = cs.matIdx[si] & 0xffff;
+        }
+
+        // Retain new material and spans BEFORE releasing previous ones to avoid transient palette/byte churn.
         List<MapColumn.Span> newSpans = retainSpans(c.spans());
-        releaseSpans(prev.spans());
-        spanBytes += spansBytes(newSpans) - spansBytes(prev.spans());
-        c = new MapColumn(c.x(), c.z(), c.height(), replaceString(prev.block(), c.block()), replaceString(prev.biome(), c.biome()), c.waterDepth(), c.light(), c.recordedAt(), c.color(), replaceString(prev.underwaterBlock(), c.underwaterBlock()), c.baseColor(), c.waterColor(), c.mapColor(), replaceString(prev.stateKey(), c.stateKey()), c.tintColor(), c.caveDepth(), newSpans);
-        a[si] = c;
+        int newMat = retainMaterial(cs, c);
+        if (existed) {
+            if (!prevSpans.isEmpty()) {
+                releaseSpans(prevSpans);
+                spanBytes -= spansBytes(prevSpans);
+            }
+            releaseMaterial(cs, prevMat);
+        }
+        cs.matIdx[si] = (short) newMat;
+        writeScalars(cs, si, c);
+        if (!newSpans.isEmpty()) {
+            if (cs.spans == null) cs.spans = new HashMap<>(4);
+            cs.spans.put(si, newSpans);
+            spanBytes += spansBytes(newSpans);
+        } else if (cs.spans != null) {
+            cs.spans.remove(si);
+            if (cs.spans.isEmpty()) cs.spans = null;
+        }
+        if (!existed) {
+            cs.present[si >>> 6] |= (1L << (si & 63));
+            cs.count++;
+            size++;
+        }
+        updateExtraBytes(cs);
         if (!summaryDirty) {
-            if ((prev.lowestY() == minHeight && c.lowestY() > minHeight) || (prev.height() == maxHeight && c.height() < maxHeight) || (prev.recordedAt() == lastRecordedAt && c.recordedAt() < lastRecordedAt)) summaryDirty = true;
-            else {
-                if (c.lowestY() < minHeight) minHeight = c.lowestY();
+            int lo = c.lowestY();
+            if (existed && ((prevLow == minHeight && lo > minHeight)
+                    || (prevHigh == maxHeight && c.height() < maxHeight)
+                    || (prevTime == lastRecordedAt && c.recordedAt() < lastRecordedAt))) {
+                summaryDirty = true;
+            } else {
+                if (lo < minHeight) minHeight = lo;
                 if (c.height() > maxHeight) maxHeight = c.height();
                 if (c.recordedAt() > lastRecordedAt) lastRecordedAt = c.recordedAt();
             }
         }
     }
+
     TerrainFiles.Summary summary(long revision) {
         if (summaryDirty) {
-            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE; long last = 0;
-            for (MapColumn[] a : chunks) {
-                if (a == null) continue;
-                for (MapColumn c : a) {
-                    if (c == null) continue;
-                    if (c.lowestY() < min) min = c.lowestY();
-                    if (c.height() > max) max = c.height();
-                    if (c.recordedAt() > last) last = c.recordedAt();
-                }
+            int[] bounds = {Integer.MAX_VALUE, Integer.MIN_VALUE};
+            long[] last = {0};
+            for (ChunkStorage cs : chunks) {
+                if (cs == null) continue;
+                forEachPresent(cs.present, si -> {
+                    int h = cs.height[si];
+                    int lo = h;
+                    if (cs.spans != null) {
+                        List<MapColumn.Span> s = cs.spans.get(si);
+                        if (s != null && !s.isEmpty()) lo = s.getLast().bottomY();
+                    }
+                    if (lo < bounds[0]) bounds[0] = lo;
+                    if (h > bounds[1]) bounds[1] = h;
+                    long t = cs.recordedAt(si);
+                    if (t > last[0]) last[0] = t;
+                });
             }
-            minHeight = min; maxHeight = max; lastRecordedAt = last; summaryDirty = false;
+            minHeight = bounds[0];
+            maxHeight = bounds[1];
+            lastRecordedAt = last[0];
+            summaryDirty = false;
         }
         return new TerrainFiles.Summary(minHeight, maxHeight, lastRecordedAt, revision, size);
     }
-    /** Returns a shallow snapshot of one 16x16 chunk array (immutable columns), or null if empty. */
-    MapColumn[] copyChunk(int ci) {
-        MapColumn[] a = chunks[ci];
-        return a == null ? null : a.clone();
+
+    ChunkSnapshot copyChunkSnapshot(int ci) {
+        ChunkStorage cs = chunks[ci];
+        return cs == null ? null : cs.snapshot();
     }
-    /** Returns a shallow snapshot of all populated 16x16 chunk arrays (immutable columns). */
-    MapColumn[][] copyChunkArrays() {
-        MapColumn[][] copy = new MapColumn[chunks.length][];
+
+    ChunkSnapshot[] copyChunkSnapshots() {
+        ChunkSnapshot[] copy = new ChunkSnapshot[chunks.length];
         for (int ci = 0; ci < chunks.length; ci++) {
-            MapColumn[] a = chunks[ci];
-            if (a != null) copy[ci] = a.clone();
+            ChunkStorage cs = chunks[ci];
+            if (cs != null) copy[ci] = cs.snapshot();
         }
         return copy;
     }
+
     /** Visits non-null columns in chunks {@code [chunkStart, chunkEnd)}. */
     void forEachChunk(int chunkStart, int chunkEnd, Consumer<MapColumn> sink) {
         int end = Math.min(chunks.length, chunkEnd);
         for (int ci = Math.max(0, chunkStart); ci < end; ci++) {
-            MapColumn[] a = chunks[ci];
-            if (a == null) continue;
-            for (MapColumn c : a) if (c != null) sink.accept(c);
+            ChunkStorage cs = chunks[ci];
+            if (cs != null) forEachPresent(cs.present, si -> sink.accept(cs.columnAt(si)));
         }
     }
+
     /** Marks every populated 16x16 chunk revision slot without scanning columns. */
     void markNonEmptyChunks(long[] chunkRevisions, long value) {
-        for (int ci = 0; ci < chunks.length; ci++) if (chunks[ci] != null) chunkRevisions[ci] = value;
-    }
-    /** Visits columns inside the inclusive local rectangle, touching only the chunks it intersects. */
-    void collect(int lx0, int lz0, int lx1, int lz1, Consumer<MapColumn> sink) {
-        for (int cz = lz0 >> 4; cz <= lz1 >> 4; cz++) for (int cx = lx0 >> 4; cx <= lx1 >> 4; cx++) {
-            MapColumn[] a = chunks[cz * 32 + cx]; if (a == null) continue;
-            int x0 = Math.max(lx0, cx << 4) & 15, x1 = Math.min(lx1, (cx << 4) + 15) & 15;
-            int z0 = Math.max(lz0, cz << 4) & 15, z1 = Math.min(lz1, (cz << 4) + 15) & 15;
-            for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) { MapColumn c = a[z * 16 + x]; if (c != null) sink.accept(c); }
+        for (int ci = 0; ci < chunks.length; ci++) {
+            if (chunks[ci] != null) chunkRevisions[ci] = value;
         }
     }
-    Collection<MapColumn> values() {
-        return new AbstractCollection<>() {
-            public int size() { return RegionColumns.this.size; }
-            public Iterator<MapColumn> iterator() { return new Iterator<>() {
-                int ci, si; MapColumn next;
-                private void advance() {
-                    while (next == null && ci < chunks.length) {
-                        MapColumn[] a = chunks[ci];
-                        if (a == null) { ci++; si = 0; continue; }
-                        while (si < a.length && a[si] == null) si++;
-                        if (si < a.length) next = a[si++];
-                        else { ci++; si = 0; }
+
+    /** Visits columns inside the inclusive local rectangle, touching only the chunks it intersects. */
+    void collect(int lx0, int lz0, int lx1, int lz1, Consumer<MapColumn> sink) {
+        for (int cz = lz0 >> 4; cz <= lz1 >> 4; cz++) {
+            for (int cx = lx0 >> 4; cx <= lx1 >> 4; cx++) {
+                ChunkStorage cs = chunks[cz * 32 + cx];
+                if (cs == null) continue;
+                int x0 = Math.max(lx0, cx << 4) & 15, x1 = Math.min(lx1, (cx << 4) + 15) & 15;
+                int z0 = Math.max(lz0, cz << 4) & 15, z1 = Math.min(lz1, (cz << 4) + 15) & 15;
+                for (int z = z0; z <= z1; z++) {
+                    for (int x = x0; x <= x1; x++) {
+                        int si = z * 16 + x;
+                        if (isPresent(cs.present, si)) sink.accept(cs.columnAt(si));
                     }
                 }
-                public boolean hasNext() { advance(); return next != null; }
-                public MapColumn next() { advance(); if (next == null) throw new NoSuchElementException(); MapColumn value = next; next = null; return value; }
-            }; }
+            }
+        }
+    }
+
+    Collection<MapColumn> values() {
+        return new AbstractCollection<>() {
+            @Override public int size() { return RegionColumns.this.size; }
+
+            @Override public Iterator<MapColumn> iterator() {
+                return new Iterator<>() {
+                    int ci, wi;
+                    long word;
+                    MapColumn next;
+
+                    private void advance() {
+                        while (next == null && ci < chunks.length) {
+                            ChunkStorage cs = chunks[ci];
+                            if (cs == null) { ci++; wi = 0; word = 0; continue; }
+                            if (word == 0) {
+                                while (wi < 4 && (word = cs.present[wi]) == 0) wi++;
+                                if (wi >= 4) { ci++; wi = 0; continue; }
+                                wi++;
+                            }
+                            int bit = Long.numberOfTrailingZeros(word);
+                            word &= word - 1;
+                            next = cs.columnAt(((wi - 1) << 6) | bit);
+                        }
+                    }
+
+                    @Override public boolean hasNext() { advance(); return next != null; }
+
+                    @Override public MapColumn next() {
+                        advance();
+                        if (next == null) throw new NoSuchElementException();
+                        MapColumn value = next;
+                        next = null;
+                        return value;
+                    }
+                };
+            }
         };
     }
 }

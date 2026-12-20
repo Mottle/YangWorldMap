@@ -598,6 +598,7 @@ final class TerrainVerification {
             verifyAtomicFilesHelpers(root.resolve("atomic-helpers"));
             verifyBackfillBackpressure(root.resolve("backfill-backpressure"));
             verifyCoarseLodStreaming(root.resolve("coarse-lod"));
+            verifyXaeroParityEnhancements(root.resolve("xaero-parity"));
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
     }
@@ -806,7 +807,7 @@ final class TerrainVerification {
         String owner = "lod-inst", dim = "test:coarse_lod";
         Path dir = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface");
         Files.createDirectories(dir);
-        int chunksPerRegion = 48; // ~1.25 MiB retained per region; 4 regions ~= 5.0 MiB > pressure headroom.
+        int chunksPerRegion = 256; // ~557 KiB per compact SoA region; 4 regions ~= 2.23 MiB > pressure headroom.
         for (int rz = 0; rz <= 1; rz++) {
             for (int rx = 0; rx <= 1; rx++) {
                 Path file = dir.resolve(rx + "_" + rz + ".ywm");
@@ -840,7 +841,7 @@ final class TerrainVerification {
             engine.setCacheBudgets(64, 128);
             check(engine.activateResult(owner, dim).success(), "Activate engine for coarse LOD streaming check");
             long free = moe.liar.yangworldmap.cache.CpuBudget.limitBytes() - moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
-            long headroom = 4_600_000L; // Allows streaming 1 region + 2 neighbours, forbids keeping all 4 resident.
+            long headroom = 2_000_000L; // Allows streaming 1 region + 2 neighbours (~1.67 MiB), forbids keeping all 4 resident (~2.23 MiB).
             check(free > headroom && moe.liar.yangworldmap.cache.CpuBudget.reserve(pressure, free - headroom, null),
                     "Create tight CPU budget for coarse LOD streaming");
             long evictionsBefore = engine.renderDiagnostics().evictionCount();
@@ -1457,12 +1458,19 @@ final class TerrainVerification {
             int dayPixel = savedDay.pixels()[0 * 512 + 511];
             readyTiles.clear();
 
-            // Step 1: With textures empty, a night request first emits the fast canonical disk preview marked needsRefresh=true.
+            // Step 1: With textures & regions empty, a cold night request relights directly from the v5 .tile disk cache.
+            ((Map<?, ?>) field(engine, "regions")).clear();
+            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+            method(TerrainEngine.class, "publishTerrain").invoke(engine);
             requestTile.invoke(engine, cacheKey, nightReq, stamp);
             worker.submit(() -> {}).get();
-            Object previewTile = readyTiles.poll();
-            check(previewTile != null && (int) field(previewTile, "lightingLevel") == 15 && (boolean) field(previewTile, "needsRefresh"),
-                    "Cold night request first serves canonical daytime preview from disk for instant display");
+            Object directNightTile = readyTiles.poll();
+            check(directNightTile != null && (int) field(directNightTile, "lightingLevel") == 4 && !(boolean) field(directNightTile, "needsRefresh"),
+                    "Cold night request relights directly from v5 .tile cache with needsRefresh=false");
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+                    "Cold night v5 .tile relight does not reload raw .ywm regions");
+            int coldNightPixel = ((int[]) field(directNightTile, "pixels"))[0 * 512 + 511];
+            check((dayPixel & 255) > (coldNightPixel & 255), "Direct v5 disk night tile darkens unlit stone");
             readyTiles.clear();
 
             // Step 2: Once TextureEntry is resident, follow-up night request renders night colors in-place in the same cache slot.
@@ -1765,6 +1773,152 @@ final class TerrainVerification {
             engine.column(dim, -1, -32, 0);
             ((java.util.concurrent.ExecutorService) field(engine, "worker")).submit(() -> {}).get();
             check(engine.cachedHeight(dim, -1, -32, 0) != null, "Session-only clearChunks is discarded when disk writes re-enable");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void verifyXaeroParityEnhancements(Path root) throws Exception {
+        // 1. Compact SoA RegionColumns footprint & round-trip (packed skyLight/blockLight, spans, mixed recordedAt).
+        Class<?> colsType = Class.forName("moe.liar.yangworldmap.terrain.RegionColumns");
+        var colsCtor = colsType.getDeclaredConstructor(); colsCtor.setAccessible(true);
+        Object cols = colsCtor.newInstance();
+        var put = method(colsType, "put", int.class, moe.liar.yangworldmap.terrain.MapColumn.class);
+        var get = method(colsType, "get", int.class);
+        var bytesMethod = method(colsType, "bytes");
+        var idx = method(TerrainEngine.class, "index", int.class, int.class);
+        int packedLight = moe.liar.yangworldmap.terrain.MapColumn.packLight(9, 12);
+        var span = new moe.liar.yangworldmap.terrain.MapColumn.Span(72, 70, "minecraft:oak_leaves", "leaves", 0x2d8a2d, 0x2d8a2d, 0x4ca64c, 0, 0, false, 0xff2d8a2d);
+        for (int z = 0; z < 512; z++) {
+            for (int x = 0; x < 512; x++) {
+                var c = (x == 5 && z == 7)
+                        ? new moe.liar.yangworldmap.terrain.MapColumn(x, z, 72, "minecraft:oak_leaves", "minecraft:forest", 0, packedLight, 999L, 0xff2d8a2d, "minecraft:oak_leaves", 0x2d8a2d, 0, 0x2d8a2d, "leaves", 0x4ca64c, 3, List.of(span))
+                        : new moe.liar.yangworldmap.terrain.MapColumn(x, z, 64, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff808080, "minecraft:stone", 0x808080, 0x334455, 0x808080, "stone", 0xffffff, 0);
+                put.invoke(cols, (int) idx.invoke(null, x, z), c);
+            }
+        }
+        long retained = (long) bytesMethod.invoke(cols);
+        check(retained < 5L * 1024 * 1024, "Full 512x512 compact SoA region stays well under 5 MiB (got " + retained + " bytes)");
+        var rt = (moe.liar.yangworldmap.terrain.MapColumn) get.invoke(cols, (int) idx.invoke(null, 5, 7));
+        check(rt != null && rt.x() == 5 && rt.z() == 7 && rt.height() == 72
+                        && rt.blockLight() == 9 && rt.skyLight() == 12
+                        && rt.recordedAt() == 999L && rt.caveDepth() == 3 && rt.spans().equals(List.of(span)),
+                "Compact SoA round-trips packed light, caveDepth, mixed recordedAt, and spans accurately");
+
+        // 1b. Resetting caveDepth to 0 clears previous value cleanly.
+        Object caveCols = colsCtor.newInstance();
+        var caveEntry = new moe.liar.yangworldmap.terrain.MapColumn(1, 2, 64, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff808080, "minecraft:stone", 0x808080, 0, 0x808080, "stone", 0xffffff, 64);
+        var zeroEntry = new moe.liar.yangworldmap.terrain.MapColumn(1, 2, 64, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff808080, "minecraft:stone", 0x808080, 0, 0x808080, "stone", 0xffffff, 0);
+        put.invoke(caveCols, (int) idx.invoke(null, 1, 2), caveEntry);
+        check(((moe.liar.yangworldmap.terrain.MapColumn) get.invoke(caveCols, (int) idx.invoke(null, 1, 2))).caveDepth() == 64,
+                "caveDepth stores positive depth value");
+        put.invoke(caveCols, (int) idx.invoke(null, 1, 2), zeroEntry);
+        check(((moe.liar.yangworldmap.terrain.MapColumn) get.invoke(caveCols, (int) idx.invoke(null, 1, 2))).caveDepth() == 0,
+                "Overwriting caveDepth with 0 clears stored depth");
+
+        // 2. Real sky light shadow check & fast LUT relighting accuracy.
+        Class<?> bcType = Class.forName("moe.liar.yangworldmap.terrain.BlockColors");
+        var bcCtor = bcType.getDeclaredConstructor(); bcCtor.setAccessible(true);
+        Object bc = bcCtor.newInstance();
+        Class<?> neighborsType = Class.forName("moe.liar.yangworldmap.terrain.BlockColors$Neighbors");
+        Object noNeighbors = java.lang.reflect.Proxy.newProxyInstance(bcType.getClassLoader(), new Class<?>[]{neighborsType}, (proxy, m, args) -> null);
+        var colorMethod = bcType.getDeclaredMethod("color", moe.liar.yangworldmap.terrain.MapColumn.class, int.class, int.class, TerrainEngine.ViewRequest.class, neighborsType);
+        colorMethod.setAccessible(true);
+        var colorUnlitMethod = bcType.getDeclaredMethod("colorUnlit", moe.liar.yangworldmap.terrain.MapColumn.class, int.class, int.class, TerrainEngine.ViewRequest.class, neighborsType);
+        colorUnlitMethod.setAccessible(true);
+        var relightMethod = bcType.getDeclaredMethod("relightPixels", int[].class, byte[].class, boolean.class, int.class);
+        relightMethod.setAccessible(true);
+        int shadedLight = moe.liar.yangworldmap.terrain.MapColumn.packLight(0, 2);
+        int openLight = moe.liar.yangworldmap.terrain.MapColumn.packLight(0, 15);
+        var shadedCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 64, "minecraft:stone", "minecraft:plains", 0, shadedLight, 1L, 0xffa0a0a0, "minecraft:stone", 0xa0a0a0, 0, 0xa0a0a0, "stone", 0xffffff, 0);
+        var openCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 64, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xffa0a0a0, "minecraft:stone", 0xa0a0a0, 0, 0xa0a0a0, "stone", 0xffffff, 0);
+        var noonReq = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, 15);
+        int shadedColor = (int) colorMethod.invoke(bc, shadedCol, -1, 16, noonReq, noNeighbors);
+        int openColor = (int) colorMethod.invoke(bc, openCol, -1, 16, noonReq, noNeighbors);
+        check((openColor & 255) > (shadedColor & 255) + 40, "Low local sky light darkens shadowed surface even at noon");
+        int unlit = (int) colorUnlitMethod.invoke(bc, shadedCol, -1, 16, noonReq, noNeighbors);
+        int[] relit = (int[]) relightMethod.invoke(null, new int[]{unlit}, new byte[]{moe.liar.yangworldmap.terrain.MapColumn.packLightByte(shadedLight, true)}, true, 15);
+        check(Math.abs((relit[0] & 255) - (shadedColor & 255)) <= 1, "relightPixels LUT matches BlockColors.color within rounding tolerance");
+
+        // 2b. BlockColors lazyMissCount increments once per unseen stateKey when complete == true.
+        var completeField = bcType.getDeclaredField("complete");
+        completeField.setAccessible(true);
+        completeField.setBoolean(bc, true);
+        var lazyMissMethod = method(bcType, "lazyMissCount");
+        long missesBefore = (long) lazyMissMethod.invoke(bc);
+        var texReq = new TerrainEngine.ViewRequest("texture", "color", false, false, false, false, 15);
+        var lazyCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 64, "test:mod_block", "minecraft:plains", 0, openLight, 1L, 0xffa0a0a0, "test:mod_block", 0xa0a0a0, 0, 0xa0a0a0, "Block{test:mod_block}", 0xffffff, 0);
+        colorMethod.invoke(bc, lazyCol, -1, 16, texReq, noNeighbors);
+        colorMethod.invoke(bc, lazyCol, -1, 16, texReq, noNeighbors);
+        check((long) lazyMissMethod.invoke(bc) == missesBefore + 1, "BlockColors.lazyMissCount increments once per unseen stateKey");
+
+        // 3. Continuous cave downward floor scan.
+        Class<?> csType = Class.forName("moe.liar.yangworldmap.terrain.ColumnScanner");
+        var caveFloor = method(csType, "findContinuousCaveFloor", int.class, int.class, java.util.function.IntPredicate.class, java.util.function.IntPredicate.class);
+        int foundFloor = (int) caveFloor.invoke(null, 40, -64, (java.util.function.IntPredicate) y -> y <= 20, (java.util.function.IntPredicate) y -> y > 20);
+        check(foundFloor == 20, "Continuous cave scan finds floor 20 blocks below band bottom (got " + foundFloor + ")");
+        int missingFloor = (int) caveFloor.invoke(null, 40, -64, (java.util.function.IntPredicate) y -> y <= -30, (java.util.function.IntPredicate) y -> y > -30);
+        check(missingFloor == Integer.MIN_VALUE, "Continuous cave scan respects MAX_CAVE_FLOOR_SCAN bound");
+
+        // 4. Disk-backed bottom-up LOD 1 & LOD 2 pyramid without reloading .ywm files.
+        String owner = "pyramid-inst", dim = "minecraft:overworld";
+        Path dir = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface");
+        Files.createDirectories(dir);
+        for (int rx = 0; rx <= 1; rx++) {
+            Path file = dir.resolve(rx + "_0.ywm");
+            int rgb = rx == 0 ? 0x4080c0 : 0xc08040;
+            try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(file)))) {
+                out.writeInt(0x59574d54); out.writeInt(2);
+                try (var data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out)))) {
+                    data.writeInt(3);
+                    for (String v : List.of("minecraft:stone", "minecraft:plains", "stone-state")) data.writeUTF(v);
+                    data.writeInt(256);
+                    for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                        data.writeInt(rx * 512 + lx); data.writeInt(lz); data.writeInt(64);
+                        data.writeInt(0); data.writeInt(0); data.writeInt(0); data.writeInt(openLight); data.writeLong(100L);
+                        data.writeInt(0); data.writeInt(rgb); data.writeInt(0x334455); data.writeInt(rgb);
+                        data.writeInt(2); data.writeInt(0xffffff); data.writeInt(0);
+                    }
+                }
+            }
+        }
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            var worker = (java.util.concurrent.ExecutorService) field(engine, "worker");
+            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
+            var requestTile = method(TerrainEngine.class, "requestTile", tileKeyType, TerrainEngine.ViewRequest.class, long.class);
+            var tileStamp = method(TerrainEngine.class, "tileStamp", tileKeyType);
+            Queue<Object> readyTiles = (Queue<Object>) field(engine, "readyTiles");
+            var nightReq = new TerrainEngine.ViewRequest("map", "color", false, false, false, true, 4);
+            for (int rx = 0; rx <= 1; rx++) {
+                Object ck = construct(tileKeyType, dim, -1, 0, rx, 0, nightReq.cacheKey());
+                requestTile.invoke(engine, ck, nightReq, (long) tileStamp.invoke(engine, ck));
+            }
+            worker.submit(() -> {}).get();
+            engine.flushResult(); // Persist v5 LOD 0 tiles written even at night!
+            readyTiles.clear();
+            ((Map<?, ?>) field(engine, "regions")).clear();
+            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+            method(TerrainEngine.class, "publishTerrain").invoke(engine);
+            // Keep raw .ywm files for stamp verification, and assert regions stays EMPTY while LOD 1 & LOD 2 read purely from disk .tile v5.
+            Object lod1Key = construct(tileKeyType, dim, -1, 1, 0, 0, nightReq.cacheKey());
+            requestTile.invoke(engine, lod1Key, nightReq, (long) tileStamp.invoke(engine, lod1Key));
+            worker.submit(() -> {}).get();
+            engine.flushResult();
+            Object lod1Tile = readyTiles.poll();
+            check(lod1Tile != null && (boolean) field(lod1Tile, "any") && (int) field(lod1Tile, "lightingLevel") == 4,
+                    "Disk-backed LOD 1 pyramid builds cleanly from v5 LOD 0 night tiles");
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+                    "LOD 1 pyramid never decodes raw .ywm regions when v5 child tiles exist on disk");
+            readyTiles.clear();
+            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+            Object lod2Key = construct(tileKeyType, dim, -1, 2, 0, 0, nightReq.cacheKey());
+            requestTile.invoke(engine, lod2Key, nightReq, (long) tileStamp.invoke(engine, lod2Key));
+            worker.submit(() -> {}).get();
+            Object lod2Tile = readyTiles.poll();
+            check(lod2Tile != null && (boolean) field(lod2Tile, "any") && (int) field(lod2Tile, "lightingLevel") == 4,
+                    "Disk-backed LOD 2 pyramid builds cleanly from v5 LOD 1 tile");
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+                    "LOD 2 pyramid never decodes raw .ywm regions when v5 child tile exists on disk");
         }
     }
 }

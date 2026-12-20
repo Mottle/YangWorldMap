@@ -53,6 +53,18 @@ public final class TerrainLayout {
         return dimDir.resolve(layer == -1 ? "surface" : "layer_" + layer + "_h" + height);
     }
 
+    public static int[] parseRegionFileName(String fileName) {
+        if (fileName == null || !fileName.endsWith(".ywm")) return null;
+        int dot = fileName.length() - 4;
+        int sep = fileName.indexOf('_');
+        if (sep <= 0 || dot <= sep + 1) return null;
+        try {
+            return new int[]{Integer.parseInt(fileName.substring(0, sep)), Integer.parseInt(fileName.substring(sep + 1, dot))};
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
     public static Path regionFile(Path root, String ownerId, String dimension, int layer, int height, int rx, int rz) {
         return layerDir(dimensionDir(root, ownerId, dimension), layer, height).resolve(rx + "_" + rz + ".ywm");
     }

@@ -29,6 +29,7 @@ import java.util.function.Supplier;
 /** Turns a copied chunk snapshot into map columns. Pure: safe to call off the client thread. */
 final class ColumnScanner {
     static final int MAX_OVERHANG_SCAN = 48;
+    static final int MAX_CAVE_FLOOR_SCAN = 48;
     private static final Supplier<MapColumn.Span> NULL_SPAN = () -> null;
 
     record ProbeCell(boolean solid, boolean occludesSide, boolean water, Object blockKey, Supplier<MapColumn.Span> template) { }
@@ -121,20 +122,87 @@ final class ColumnScanner {
         return z < 15 && !occludesSide(state(s, x, y, z + 1));
     }
 
+    private static boolean usesGrassTint(net.minecraft.world.level.block.Block b) {
+        return b == Blocks.GRASS_BLOCK || b == Blocks.SHORT_GRASS || b == Blocks.FERN
+                || b == Blocks.TALL_GRASS || b == Blocks.LARGE_FERN || b == Blocks.BUSH || b == Blocks.SUGAR_CANE;
+    }
+
+    private static boolean usesFoliageTint(net.minecraft.world.level.block.Block b) {
+        return b == Blocks.OAK_LEAVES || b == Blocks.JUNGLE_LEAVES || b == Blocks.ACACIA_LEAVES
+                || b == Blocks.DARK_OAK_LEAVES || b == Blocks.MANGROVE_LEAVES || b == Blocks.VINE;
+    }
+
     private static void blockColorsFor(BlockState bottom, Holder<Biome> holder, int wx, int wz, int[] out) {
         int base = bottom.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col;
         int mapColor = base;
         int tint = 0xffffff;
         var b = bottom.getBlock();
-        if (b == Blocks.GRASS_BLOCK || b == Blocks.SHORT_GRASS || b == Blocks.FERN || b == Blocks.TALL_GRASS || b == Blocks.LARGE_FERN || b == Blocks.BUSH || b == Blocks.SUGAR_CANE)
+        if (usesGrassTint(b))
             tint = base = holder.value().getGrassColor(wx, wz);
         else if (b == Blocks.SPRUCE_LEAVES || b == Blocks.BIRCH_LEAVES)
             tint = base = b == Blocks.SPRUCE_LEAVES ? BlockColors.spruceLeafTint() : BlockColors.birchLeafTint();
-        else if (b == Blocks.OAK_LEAVES || b == Blocks.JUNGLE_LEAVES || b == Blocks.ACACIA_LEAVES || b == Blocks.DARK_OAK_LEAVES || b == Blocks.MANGROVE_LEAVES || b == Blocks.VINE)
+        else if (usesFoliageTint(b))
             tint = base = holder.value().getFoliageColor();
         out[0] = base;
         out[1] = mapColor;
         out[2] = tint;
+    }
+
+    private static int blendedBiomeColors(Snapshot s, int si, int x, int y, int z, BlockState bottom,
+                                          boolean hasWater, int wx, int wz, int[] out) {
+        var section = s.sections[si];
+        int qy = ((y - s.minY) & 15) >> 2;
+        Holder<Biome> center = section.getNoiseBiome(x >> 2, qy, z >> 2);
+        var b = bottom.getBlock();
+        boolean blendGrass = usesGrassTint(b);
+        boolean blendFoliage = usesFoliageTint(b);
+        if (!blendGrass && !blendFoliage && !hasWater) {
+            blockColorsFor(bottom, center, wx, wz, out);
+            return center.value().getWaterColor();
+        }
+        int x0 = Math.max(0, x - 2) >> 2, x1 = x >> 2, x2 = Math.min(15, x + 2) >> 2;
+        int z0 = Math.max(0, z - 2) >> 2, z1 = z >> 2, z2 = Math.min(15, z + 2) >> 2;
+        if (x0 == x2 && z0 == z2) {
+            blockColorsFor(bottom, center, wx, wz, out);
+            return center.value().getWaterColor();
+        }
+        int tr = 0, tg = 0, tb = 0, wr = 0, wg = 0, wb = 0;
+        for (int zi = 0; zi < 3; zi++) {
+            int cz = zi == 0 ? z0 : zi == 1 ? z1 : z2;
+            for (int xi = 0; xi < 3; xi++) {
+                int cx = xi == 0 ? x0 : xi == 1 ? x1 : x2;
+                Holder<Biome> h = (cx == x1 && cz == z1) ? center : section.getNoiseBiome(cx, qy, cz);
+                if (blendGrass) {
+                    int c = h.value().getGrassColor(wx, wz);
+                    tr += (c >> 16) & 255; tg += (c >> 8) & 255; tb += c & 255;
+                } else if (blendFoliage) {
+                    int c = h.value().getFoliageColor();
+                    tr += (c >> 16) & 255; tg += (c >> 8) & 255; tb += c & 255;
+                }
+                if (hasWater) {
+                    int wc = h.value().getWaterColor();
+                    wr += (wc >> 16) & 255; wg += (wc >> 8) & 255; wb += wc & 255;
+                }
+            }
+        }
+        if (blendGrass || blendFoliage) {
+            int mapColor = bottom.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col;
+            int blended = ((tr / 9) << 16) | ((tg / 9) << 8) | (tb / 9);
+            out[0] = blended;
+            out[1] = mapColor;
+            out[2] = blended;
+        } else {
+            blockColorsFor(bottom, center, wx, wz, out);
+        }
+        return hasWater ? (((wr / 9) << 16) | ((wg / 9) << 8) | (wb / 9)) : center.value().getWaterColor();
+    }
+
+    static int findContinuousCaveFloor(int low, int minY, IntPredicate isFloor, IntPredicate isPassable) {
+        int limit = Math.max(minY, low - MAX_CAVE_FLOOR_SCAN);
+        for (int y = low - 1; y >= limit; y--) {
+            if (isFloor.test(y) && isPassable.test(y + 1)) return y;
+        }
+        return Integer.MIN_VALUE;
     }
 
     private static MapColumn.Span spanWithBounds(MapColumn.Span t, int topY, int bottomY, boolean grounded) {
@@ -225,7 +293,7 @@ final class ColumnScanner {
         int depth = 0;
         BlockState bottom = top;
         if (isWater(top)) {
-            for (int wy = startY; wy >= s.minY && depth < 16; wy--) {
+            for (int wy = startY; wy >= s.minY && depth < 32; wy--) {
                 BlockState wb = state(s, x, wy, z);
                 if (wb == null) break;
                 if (!isWater(wb)) {
@@ -297,7 +365,7 @@ final class ColumnScanner {
                 double[] overlay = translucentOverlay(b);
                 if (overlay != null) {
                     if (firstOverlayBlock == null) { firstOverlayY = y; firstOverlayBlock = b; }
-                    if (overlayCount < 2) {
+                    if (overlayCount < 3) {
                         double srcA = overlay[1] * (1.0 - overlayAlpha);
                         double nextA = Math.min(0.85, overlayAlpha + srcA);
                         overlayRgb = compositeOverlay(overlayRgb, overlayAlpha, (int) overlay[0], srcA, nextA);
@@ -326,8 +394,20 @@ final class ColumnScanner {
             if (layer < 0) return null;
             boolean solid = true;
             for (int y = low; y <= high; y++) if (passable(state(s, x, y, z))) { solid = false; break; }
-            int legend = solid ? 0x303030 : 0x505050;
-            return new MapColumn(wx, wz, low, solid ? "yangworldmap:solid" : "yangworldmap:no_floor", "", 0, -1, s.time, 0xff000000 | legend, "", legend, 0, legend, "", 0xffffff, 0);
+            if (!solid && low > s.minY) {
+                int floorY = findContinuousCaveFloor(low, s.minY, y -> {
+                    BlockState fb = state(s, x, y, z);
+                    return fb != null && (blocksMotion(fb) || isWater(fb) || !fb.getFluidState().isEmpty());
+                }, y -> passable(state(s, x, y, z)));
+                if (floorY != Integer.MIN_VALUE) {
+                    best = floorY;
+                    top = state(s, x, floorY, z);
+                }
+            }
+            if (top == null) {
+                int legend = solid ? 0x303030 : 0x505050;
+                return new MapColumn(wx, wz, low, solid ? "yangworldmap:solid" : "yangworldmap:no_floor", "", 0, -1, s.time, 0xff000000 | legend, "", legend, 0, legend, "", 0xffffff, 0);
+            }
         }
         int depth = 0;
         BlockState bottom = top;
@@ -339,11 +419,10 @@ final class ColumnScanner {
         int si = Math.max(0, Math.min(s.sections.length - 1, (best - s.minY) / 16));
         Holder<Biome> holder = s.sections[si].getNoiseBiome(x >> 2, ((best - s.minY) & 15) >> 2, z >> 2);
         String biome = biomes.computeIfAbsent(holder, h -> h.unwrapKey().map(k -> k.identifier().toString()).orElse("minecraft:plains"));
-        blockColorsFor(bottom, holder, wx, wz, colorBuf);
+        int waterColor = blendedBiomeColors(s, si, x, best, z, bottom, isWater(top), wx, wz, colorBuf);
         int base = colorBuf[0];
         int mapColor = colorBuf[1];
         int tint = colorBuf[2];
-        int waterColor = holder.value().getWaterColor();
         if (overlayAlpha > 0) {
             if (depth > 0) {
                 waterColor = blendRgb(waterColor, overlayRgb, overlayAlpha);
@@ -355,9 +434,15 @@ final class ColumnScanner {
         String block = states.computeIfAbsent(top, b -> new String[]{BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString(), b.toString()})[0];
         String[] bottomStrings = states.computeIfAbsent(bottom, b -> new String[]{BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString(), b.toString()});
         String under = bottomStrings[0];
-        int light = -1, lightY = best + 1, lightSection = Math.floorDiv(lightY - s.minY, 16);
-        if (lightSection >= 0 && lightSection < s.lights.length && s.lights[lightSection] != null)
-            light = s.lights[lightSection].get(x, Math.floorMod(lightY - s.minY, 16), z);
+        int blockLight = -1, skyLight = -1, lightY = best + 1, lightSection = Math.floorDiv(lightY - s.minY, 16);
+        int localLightY = Math.floorMod(lightY - s.minY, 16);
+        if (lightSection >= 0 && lightSection < s.sections.length) {
+            if (lightSection < s.lights.length && s.lights[lightSection] != null)
+                blockLight = s.lights[lightSection].get(x, localLightY, z);
+            if (s.lights.length >= s.sections.length * 2 && s.lights[s.sections.length + lightSection] != null)
+                skyLight = s.lights[s.sections.length + lightSection].get(x, localLightY, z);
+        }
+        int light = MapColumn.packLight(blockLight, skyLight);
         List<MapColumn.Span> spans = List.of();
         if (layer < 0 && !isWater(top)) {
             int minScanY = Math.max(s.minY, best - MAX_OVERHANG_SCAN);

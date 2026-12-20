@@ -77,24 +77,19 @@ final class TerrainExporter {
             if (dir != null && Files.isDirectory(dir)) {
                 try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.ywm")) {
                     for (Path file : files) {
-                        String name = file.getFileName().toString();
-                        int dot = name.lastIndexOf('.');
-                        int sep = name.indexOf('_');
-                        if (sep <= 0 || dot <= sep + 1) continue;
+                        int[] coords = TerrainLayout.parseRegionFileName(file.getFileName().toString());
+                        if (coords == null) continue;
+                        int rx = coords[0], rz = coords[1];
+                        if (emptyInMemory.contains(TerrainEngine.pack(rx, rz))) continue;
                         try {
-                            int rx = Integer.parseInt(name.substring(0, sep));
-                            int rz = Integer.parseInt(name.substring(sep + 1, dot));
-                            if (emptyInMemory.contains(TerrainEngine.pack(rx, rz))) continue;
-                            try {
-                                Summary summary = engine.readCurrentSummary(
-                                        new Key(inst, dim, layer, height, rx, rz), TerrainEngine.fileVersion(file));
-                                if (summary != null && summary.count() == 0) continue;
-                            } catch (IOException ignored) { }
-                            minRx = Math.min(minRx, rx);
-                            maxRx = Math.max(maxRx, rx);
-                            minRz = Math.min(minRz, rz);
-                            maxRz = Math.max(maxRz, rz);
-                        } catch (NumberFormatException ignored) { }
+                            Summary summary = engine.readCurrentSummary(
+                                    new Key(inst, dim, layer, height, rx, rz), TerrainEngine.fileVersion(file));
+                            if (summary != null && summary.count() == 0) continue;
+                        } catch (IOException ignored) { }
+                        minRx = Math.min(minRx, rx);
+                        maxRx = Math.max(maxRx, rx);
+                        minRz = Math.min(minRz, rz);
+                        maxRz = Math.max(maxRz, rz);
                     }
                 } catch (IOException ignored) { }
             }
