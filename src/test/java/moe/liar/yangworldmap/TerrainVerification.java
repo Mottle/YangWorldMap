@@ -597,6 +597,7 @@ final class TerrainVerification {
             verifyMultiSpanPersistenceAndColoring(root.resolve("multispan"), region);
             verifyAtomicFilesHelpers(root.resolve("atomic-helpers"));
             verifyBackfillBackpressure(root.resolve("backfill-backpressure"));
+            verifyCoarseLodStreaming(root.resolve("coarse-lod"));
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
     }
@@ -799,6 +800,74 @@ final class TerrainVerification {
                 check(!regionsMap.containsKey(pinKey), "Clearing samplingRegion allows eviction");
             }
         } finally { engine.close(); }
+    }
+
+    private static void verifyCoarseLodStreaming(Path root) throws Exception {
+        String owner = "lod-inst", dim = "test:coarse_lod";
+        Path dir = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface");
+        Files.createDirectories(dir);
+        int chunksPerRegion = 48; // ~1.25 MiB retained per region; 4 regions ~= 5.0 MiB > pressure headroom.
+        for (int rz = 0; rz <= 1; rz++) {
+            for (int rx = 0; rx <= 1; rx++) {
+                Path file = dir.resolve(rx + "_" + rz + ".ywm");
+                int baseX = rx * 512, baseZ = rz * 512;
+                int rgb = 0x506070 + (rx * 0x200000) + (rz * 0x002000);
+                try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(file)))) {
+                    out.writeInt(0x59574d54); out.writeInt(2);
+                    try (var data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out)))) {
+                        data.writeInt(3);
+                        for (String value : List.of("minecraft:stone", "minecraft:plains", "stone-state")) data.writeUTF(value);
+                        data.writeInt(chunksPerRegion * 256);
+                        for (int ci = 0; ci < chunksPerRegion; ci++) {
+                            int cx = ci % 32, cz = ci / 32;
+                            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                                data.writeInt(baseX + cx * 16 + lx);
+                                data.writeInt(baseZ + cz * 16 + lz);
+                                data.writeInt(64);
+                                data.writeInt(0); data.writeInt(0); // block, biome
+                                data.writeInt(0); data.writeInt(15); data.writeLong(100L); data.writeInt(0);
+                                data.writeInt(rgb); data.writeInt(0x334455); data.writeInt(rgb);
+                                data.writeInt(2); data.writeInt(0xffffff); data.writeInt(0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TerrainEngine engine = new TerrainEngine(root);
+        Object pressure = new Object();
+        try {
+            engine.setCacheBudgets(64, 128);
+            check(engine.activateResult(owner, dim).success(), "Activate engine for coarse LOD streaming check");
+            long free = moe.liar.yangworldmap.cache.CpuBudget.limitBytes() - moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
+            long headroom = 4_600_000L; // Allows streaming 1 region + 2 neighbours, forbids keeping all 4 resident.
+            check(free > headroom && moe.liar.yangworldmap.cache.CpuBudget.reserve(pressure, free - headroom, null),
+                    "Create tight CPU budget for coarse LOD streaming");
+            long evictionsBefore = engine.renderDiagnostics().evictionCount();
+            var view = new TerrainEngine.ViewRequest("vanilla", "color", true, false, false);
+            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
+            Object lod1Key = construct(tileKeyType, dim, -1, 1, 0, 0, view);
+            method(TerrainEngine.class, "requestTile", tileKeyType, TerrainEngine.ViewRequest.class, long.class)
+                    .invoke(engine, lod1Key, view, 0L);
+            ((java.util.concurrent.ExecutorService) field(engine, "worker")).submit(() -> {}).get();
+            Queue<?> ready = (Queue<?>) field(engine, "readyTiles");
+            Object tile = ready.poll();
+            check(tile != null && (boolean) field(tile, "any"), "Coarse lod=1 tile completes under tight CPU budget");
+            int[] pixels = (int[]) field(tile, "pixels");
+            for (int qz = 0; qz <= 1; qz++) for (int qx = 0; qx <= 1; qx++) {
+                int p = pixels[(qz * 256) * 512 + (qx * 256)];
+                check((p >>> 24) != 0, "Coarse lod=1 quadrant (" + qx + "," + qz + ") rendered under budget pressure");
+            }
+            check(engine.renderDiagnostics().evictionCount() > evictionsBefore,
+                    "Coarse lod=1 streaming evicted finished regions to fit remaining ones");
+            check(field(engine, "pinnedTileRegion") == null
+                    && field(engine, "pinnedTileNorth") == null
+                    && field(engine, "pinnedTileWest") == null,
+                    "Tile streaming pins are cleared after requestTile finishes");
+        } finally {
+            moe.liar.yangworldmap.cache.CpuBudget.release(pressure);
+            engine.close();
+        }
     }
 
     private static void verifyAtomicFilesHelpers(Path root) throws Exception {
@@ -1417,6 +1486,24 @@ final class TerrainVerification {
                 var persistedAfterNight = engine.readRenderTile(source);
                 check(persistedAfterNight != null && persistedAfterNight.pixels()[0 * 512 + 511] == dayPixel,
                         "Non-canonical night pass does not overwrite canonical daytime disk tile");
+
+                // Step 2b: Night -> Day transition restores canonical daytime disk tile even with regions evicted.
+                var lightingField = texEntryType.getDeclaredField("lightingLevel");
+                lightingField.setAccessible(true);
+                lightingField.setInt(residentEntry, 4);
+                ((Map<?, ?>) field(engine, "regions")).clear();
+                method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+                method(TerrainEngine.class, "publishTerrain").invoke(engine);
+                requestTile.invoke(engine, cacheKey, dayReq, stamp);
+                worker.submit(() -> {}).get();
+                Object restoredDay = readyTiles.poll();
+                check(restoredDay != null && (int) field(restoredDay, "lightingLevel") == 15
+                        && !(boolean) field(restoredDay, "needsRefresh"),
+                        "Night->Day transition restores canonical daytime tile from disk");
+                check(((int[]) field(restoredDay, "pixels"))[0 * 512 + 511] == dayPixel,
+                        "Restored daytime tile matches original daytime pixel");
+                check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+                        "Night->Day canonical disk restore does not reload raw .ywm regions");
 
                 // Step 3: Multi-bucket transition across 4 regions (0,0)..(1,1), stale readyTiles non-blocking, and lod=1 downsample.
                 var regionsMap = (Map<Object, Object>) field(engine, "regions");
