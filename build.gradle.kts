@@ -20,7 +20,7 @@ version = mod_version
 group = mod_group_id
 
 base {
-    archivesName.set(mod_id)
+    archivesName.set("$mod_id-$minecraft_version")
 }
 
 val javaLanguageVersion = JavaLanguageVersion.of(25)
