@@ -136,6 +136,19 @@ public final class MapWidgets {
     static double cx(PixelRect b) { return b.x() + b.width() / 2.0; }
     static double cy(PixelRect b) { return b.y() + b.height() / 2.0; }
     static int ir(double n) { return (int) Math.round(n); }
+    static float partialTick(WidgetContext c) {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(false) : c.delta();
+    }
+    static double snapPixel(double v) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getWindow() == null) return v;
+        return snapPixel(v, mc.getWindow().getGuiScale());
+    }
+    static double snapPixel(double v, int guiScale) {
+        if (!Double.isFinite(v) || guiScale <= 0) return v;
+        return guiScale > 1 ? Math.round(v * guiScale) / (double) guiScale : Math.round(v);
+    }
     static int floor(double n) { return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, Math.floor(n))); }
     static int color(int c) { return (c & 0xff000000) == 0 ? c | 0xff000000 : c; }
     static int withAlpha(int c, int alpha) { return (Math.max(0, Math.min(255, alpha)) << 24) | (c & 0xffffff); }

@@ -165,5 +165,32 @@ public final class MinimapPlanningVerification {
         if (batch.quadCount() != 8 || !Float.isFinite(batch.minX()) || !Float.isFinite(batch.maxX())
                 || !Float.isFinite(batch.minY()) || !Float.isFinite(batch.maxY()))
             throw new AssertionError("Non-finite line must be ignored without poisoning bounds");
+
+        // Triangle: transparent and non-finite skipped; CCW and CW both emit 1 quad with exact bounds.
+        batch.triangle(0, 0, 4, 8, -4, 8, 0x00ff0000);
+        batch.triangle(Float.NaN, 0, 4, 8, -4, 8, 0xffffffff);
+        batch.triangle(0, 0, 4, Float.POSITIVE_INFINITY, -4, 8, 0xffffffff);
+        if (batch.quadCount() != 8)
+            throw new AssertionError("Transparent or non-finite triangle must be skipped");
+
+        GuiQuadBatch triBatch = new GuiQuadBatch();
+        triBatch.triangle(10, 10, 6, 17, 14, 17, 0xffff5555);
+        triBatch.triangle(30, 10, 34, 17, 26, 17, 0xff55ff55); // opposite winding
+        if (triBatch.quadCount() != 2)
+            throw new AssertionError("Triangles must emit 1 quad each regardless of winding");
+        if (triBatch.minX() != 6f || triBatch.maxX() != 34f || triBatch.minY() != 10f || triBatch.maxY() != 17f)
+            throw new AssertionError("Triangle bounds mismatch: " + triBatch.minX() + "," + triBatch.minY() + ".." + triBatch.maxX() + "," + triBatch.maxY());
+
+        if (MapWidgets.snapPixel(10.4, 1) != 10.0 || MapWidgets.snapPixel(10.6, 1) != 11.0)
+            throw new AssertionError("snapPixel(guiScale=1) must round to integer GUI pixels");
+        double snapped3 = MapWidgets.snapPixel(10.35, 3);
+        if (Math.abs(snapped3 - (31.0 / 3.0)) > 1e-9)
+            throw new AssertionError("snapPixel(guiScale=3) must snap to 1/3 GUI-pixel grid: " + snapped3);
+        double oddTopLeft3 = MapWidgets.snapPixel(10.35 - 2.5, 3);
+        double oddScaled3 = oddTopLeft3 * 3.0;
+        if (Math.abs(oddScaled3 - Math.rint(oddScaled3)) > 1e-9)
+            throw new AssertionError("Odd-size top-left must land on exact physical pixel boundary: " + oddTopLeft3);
+        if (MapWidgets.snapPixel(10.35, 0) != 10.35 || !Double.isNaN(MapWidgets.snapPixel(Double.NaN, 3)))
+            throw new AssertionError("snapPixel must preserve input for invalid scale or non-finite values");
     }
 }

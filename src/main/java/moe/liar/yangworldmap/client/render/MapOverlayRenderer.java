@@ -193,7 +193,8 @@ final class MapOverlayRenderer {
         if (alpha <= 0) return;
         int c = MapWidgets.withAlpha(w.color, alpha);
         if (w.icon == null || w.icon.isBlank()) {
-            batch.rect(MapWidgets.ir(x) - size / 2, MapWidgets.ir(y) - size / 2, size, size, c);
+            double half = size * 0.5;
+            batch.rect((float) MapWidgets.snapPixel(x - half), (float) MapWidgets.snapPixel(y - half), size, size, c);
         } else {
             int tx = MapWidgets.ir(x) - Minecraft.getInstance().font.width(w.icon) / 2;
             int ty = MapWidgets.ir(y) - 4;
@@ -201,15 +202,20 @@ final class MapOverlayRenderer {
         }
     }
 
-    static void radarMarker(GuiQuadBatch batch, PixelRect clip, UiRenderContext r,
-                            MapClient m, RadarContact contact, double x, double y, String dimension, int hudAlpha) {
+    static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
+                            MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension, int hudAlpha) {
         if (hudAlpha <= 0) return;
-        var position = m.currentPosition();
-        Double py = position == null ? null : position.y();
+        Double py = playerY;
+        if (py == null) {
+            var position = m.currentPosition();
+            py = position == null ? null : position.y();
+        }
         double difference = py == null ? 0 : contact.y() - py;
         int elevAlpha = (int) Math.max(90, 255 - Math.min(165, Math.abs(difference) * 3));
         int alpha = Math.max(1, (int) Math.round(elevAlpha * (hudAlpha / 255.0)));
         int markerColor = (alpha << 24) | (contact.color() & 0xffffff);
+        double sx = MapWidgets.snapPixel(x);
+        double sy = MapWidgets.snapPixel(y);
         boolean avatar = false;
         if (MapWidgets.bool(m, "radar.showAvatars", dimension)
                 && "player".equals(contact.category())
@@ -219,7 +225,7 @@ final class MapOverlayRenderer {
                     try {
                         var texture = player.getSkin().body().texturePath();
                         if (texture != null) {
-                            var rect = new PixelRect(MapWidgets.ir(x) - 4, MapWidgets.ir(y) - 4, 8, 8);
+                            var rect = new PixelRect(MapWidgets.ir(sx) - 4, MapWidgets.ir(sy) - 4, 8, 8);
                             int tint = (alpha << 24) | 0xffffff;
                             batch.defer(() -> {
                                 try {
@@ -236,21 +242,18 @@ final class MapOverlayRenderer {
         }
         if (!avatar) {
             if (difference > 4) {
-                batch.line(clip, x, y - 4, x - 4, y + 3, markerColor);
-                batch.line(clip, x, y - 4, x + 4, y + 3, markerColor);
-                batch.line(clip, x - 4, y + 3, x + 4, y + 3, markerColor);
+                batch.triangle((float) sx, (float) (sy - 4.0), (float) (sx - 4.0), (float) (sy + 3.0), (float) (sx + 4.0), (float) (sy + 3.0), markerColor);
             } else if (difference < -4) {
-                batch.line(clip, x, y + 4, x - 4, y - 3, markerColor);
-                batch.line(clip, x, y + 4, x + 4, y - 3, markerColor);
-                batch.line(clip, x - 4, y - 3, x + 4, y - 3, markerColor);
+                batch.triangle((float) sx, (float) (sy + 4.0), (float) (sx - 4.0), (float) (sy - 3.0), (float) (sx + 4.0), (float) (sy - 3.0), markerColor);
             } else {
                 int s = "player".equals(contact.category()) ? 5 : 4;
-                batch.rect(MapWidgets.ir(x) - 2, MapWidgets.ir(y) - 2, s, s, markerColor);
+                double half = s * 0.5;
+                batch.rect((float) MapWidgets.snapPixel(x - half), (float) MapWidgets.snapPixel(y - half), s, s, markerColor);
             }
         }
         if (MapWidgets.bool(m, "radar.showHeightDifference", dimension) && py != null && Math.abs(contact.y() - py) > 4) {
             String arrow = contact.y() > py ? "↑" : "↓";
-            int tx = MapWidgets.ir(x) + 3, ty = MapWidgets.ir(y) - 6;
+            int tx = MapWidgets.ir(sx) + 3, ty = MapWidgets.ir(sy) - 6;
             batch.defer(() -> r.text(arrow, tx, ty, markerColor, true));
         }
     }
@@ -360,7 +363,7 @@ final class MapOverlayRenderer {
         if (!s.showRadar || !Objects.equals(MapWidgets.dim(s, m), m.dimension())) return null;
         RadarContact best = null;
         double bestDist = 7.0001;
-        for (RadarContact contact : m.radar(c.delta())) {
+        for (RadarContact contact : m.radar(MapWidgets.partialTick(c))) {
             double[] p = MapWidgets.point(c.bounds(), s, contact.x(), contact.z(), contact.y());
             double dist = Math.hypot(x - p[0], y - p[1]);
             if (dist <= bestDist) {
@@ -633,16 +636,22 @@ final class MapOverlayRenderer {
                                        MapClient m, MapViewState s, String d) {
         if (!Objects.equals(d, m.dimension())) return;
         if (s.showRadar) {
-            for (RadarContact contact : m.radar(c.delta())) {
+            float pt = MapWidgets.partialTick(c);
+            var localPlayer = Minecraft.getInstance().player;
+            var interpolatedPlayer = localPlayer != null ? localPlayer.getPosition(pt) : null;
+            var playerPos = m.currentPosition();
+            Double playerY = interpolatedPlayer != null ? interpolatedPlayer.y : (playerPos == null ? null : playerPos.y());
+            for (RadarContact contact : m.radar(pt)) {
                 double[] p = MapWidgets.point(b, s, contact.x(), contact.z(), contact.y());
                 if (!b.contains(p[0], p[1])) continue;
-                radarMarker(batch, b, r, m, contact, p[0], p[1], d, 255);
+                radarMarker(batch, r, m, contact, p[0], p[1], playerY, d, 255);
                 if (Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 7) {
-                    var player = m.currentPosition();
                     String label = (MapWidgets.radarNames(m, d, contact.category()) ? contact.name() + "  " : "") + contact.type();
-                    if (player != null) {
-                        label += "  " + Math.round(Math.hypot(contact.x() - player.x(), contact.z() - player.z())) + "m"
-                                + (player.y() == null ? "" : String.format(Locale.ROOT, "  %+.0f", contact.y() - player.y()));
+                    if (playerPos != null) {
+                        double px = interpolatedPlayer != null ? interpolatedPlayer.x : playerPos.x();
+                        double pz = interpolatedPlayer != null ? interpolatedPlayer.z : playerPos.z();
+                        label += "  " + Math.round(Math.hypot(contact.x() - px, contact.z() - pz)) + "m"
+                                + (playerY == null ? "" : String.format(Locale.ROOT, "  %+.0f", contact.y() - playerY));
                     }
                     double lx = p[0], ly = p[1];
                     String finalLabel = label;
@@ -672,8 +681,14 @@ final class MapOverlayRenderer {
         if (!Objects.equals(d, m.dimension())) return;
         Coordinates.Position pos = m.currentPosition();
         if (pos != null && MapWidgets.bool(m, "worldmap.showPlayer", d)) {
+            float pt = MapWidgets.partialTick(c);
+            var localPlayer = Minecraft.getInstance().player;
+            if (localPlayer != null) {
+                var interpolated = localPlayer.getPosition(pt);
+                pos = new Coordinates.Position(interpolated.x, interpolated.y, interpolated.z, d);
+            }
             double[] p = MapWidgets.point(b, s, pos.x(), pos.z(), pos.y());
-            double yaw = Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(c.delta());
+            double yaw = localPlayer == null ? 0 : localPlayer.getViewYRot(pt);
             if (s.isometric) {
                 double a = Math.toRadians(yaw);
                 double[] v = MapProjection.rotate(-Math.sin(a), Math.cos(a), s.orientation);

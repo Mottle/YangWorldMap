@@ -69,8 +69,28 @@ final class GuiQuadBatch {
         }
     }
 
+    void triangle(float x0, float y0, float x1, float y1, float x2, float y2, int argb) {
+        if ((argb >>> 24) == 0
+                || !Float.isFinite(x0) || !Float.isFinite(y0)
+                || !Float.isFinite(x1) || !Float.isFinite(y1)
+                || !Float.isFinite(x2) || !Float.isFinite(y2)) {
+            return;
+        }
+        // Match rect() screen-space winding (negative cross product in Y-down coordinates).
+        float cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if (cross > 0) {
+            float tx = x1, ty = y1;
+            x1 = x2; y1 = y2;
+            x2 = tx; y2 = ty;
+        }
+        quad(x0, y0, x1, y1, x2, y2, x2, y2, argb);
+    }
+
     void dot(double x, double y, int size, int argb) {
-        rect(MapWidgets.ir(x) - size / 2, MapWidgets.ir(y) - size / 2, size, size, MapWidgets.color(argb));
+        if (!Double.isFinite(x) || !Double.isFinite(y)) return;
+        double half = size * 0.5;
+        rect((float) MapWidgets.snapPixel(x - half), (float) MapWidgets.snapPixel(y - half),
+                size, size, MapWidgets.color(argb));
     }
 
     void defer(Runnable task) {

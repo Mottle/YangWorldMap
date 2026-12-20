@@ -135,9 +135,10 @@ final class MinimapWidgets {
                         MapWidgets.ir(MapWidgets.cy(b)) - r.fontHeight() / 2, MapWidgets.withAlpha(0xd0d6e0, alpha), true);
                 return;
             }
+            float partialTick = MapWidgets.partialTick(c);
             Coordinates.Position pos = m.currentPosition();
             if (Minecraft.getInstance().player != null) {
-                var interpolated = Minecraft.getInstance().player.getPosition(c.delta());
+                var interpolated = Minecraft.getInstance().player.getPosition(partialTick);
                 pos = new Coordinates.Position(interpolated.x, interpolated.y, interpolated.z, d);
             }
             String coverageKey = usePreset ? preset + "coverage" : "minimap.coverage";
@@ -164,7 +165,7 @@ final class MinimapWidgets {
                 }
             }
             float angle = rotating && Minecraft.getInstance().player != null
-                    ? (float) Math.toRadians(180 - Minecraft.getInstance().player.getViewYRot(c.delta()))
+                    ? (float) Math.toRadians(180 - Minecraft.getInstance().player.getViewYRot(partialTick))
                     : 0;
             MinimapCache cache;
             if (liveHud) {
@@ -285,14 +286,14 @@ final class MinimapWidgets {
                 }
             }
             if (view.showRadar) {
-                for (RadarContact contact : m.radar(c.delta())) {
+                for (RadarContact contact : m.radar(partialTick)) {
                     double dx = (contact.x() - pos.x()) * zoom;
                     double dz = (contact.z() - pos.z()) * zoom;
                     double px = dx * Math.cos(angle) - dz * Math.sin(angle);
                     double py = dx * Math.sin(angle) + dz * Math.cos(angle);
                     double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
                     if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
-                        MapOverlayRenderer.radarMarker(overlayBatch, b, r, m, contact, cxCenter + px, cyCenter + py, d, alpha);
+                        MapOverlayRenderer.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha);
                     }
                 }
             }
@@ -311,7 +312,7 @@ final class MinimapWidgets {
                 }
             }
             overlayBatch.flushAll(r);
-            double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(c.delta());
+            double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(partialTick);
             MapOverlayRenderer.playerArrow(overlayBatch, b, cxCenter, cyCenter, playerYaw, alpha);
             overlayBatch.flush(r);
             r.popClip();
