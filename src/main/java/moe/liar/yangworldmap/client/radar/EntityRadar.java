@@ -124,14 +124,22 @@ public final class EntityRadar {
     /** Latest complete snapshot, retained for existing callers. */
     public List<RadarContact> contacts() { return contacts; }
 
-    /** Interpolate between the last two snapshots, one snapshot interval behind live positions. */
+    /** Interpolate tracked entities in phase with Minecraft's render tick, falling back to snapshot interpolation. */
     public List<RadarContact> contacts(float partialTick) {
         float partial = Float.isFinite(partialTick) ? Math.max(0, Math.min(1, partialTick)) : 0;
-        float t = Math.min(1, (age + partial) / SNAPSHOT_TICKS);
         List<RadarContact> result = new ArrayList<>(contacts.size());
         for (RadarContact current : contacts) {
+            Entity entity = tracked.get(current.id());
+            if (entity != null && !entity.isRemoved() && entity.isAlive()
+                    && entity.level() == snapshotLevel && snapshotLevel.getEntity(entity.getId()) == entity) {
+                var pos = entity.getPosition(partial);
+                float yaw = current.hasFacing() ? entity.getViewYRot(partial) : Float.NaN;
+                result.add(new RadarContact(current.id(), current.name(), current.type(), current.category(),
+                        pos.x, pos.y, pos.z, yaw, current.color()));
+                continue;
+            }
             RadarContact prior = previous.get(current.id());
-            result.add(prior == null ? current : current.interpolateFrom(prior, t));
+            result.add(prior == null ? current : current.interpolateFrom(prior, Math.min(1, (age + partial) / SNAPSHOT_TICKS)));
         }
         return List.copyOf(result);
     }
