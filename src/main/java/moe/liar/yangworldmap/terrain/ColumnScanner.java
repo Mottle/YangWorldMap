@@ -3,6 +3,7 @@ package moe.liar.yangworldmap.terrain;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
@@ -127,9 +128,16 @@ final class ColumnScanner {
                 || b == Blocks.TALL_GRASS || b == Blocks.LARGE_FERN || b == Blocks.BUSH || b == Blocks.SUGAR_CANE;
     }
 
-    private static boolean usesFoliageTint(net.minecraft.world.level.block.Block b) {
-        return b == Blocks.OAK_LEAVES || b == Blocks.JUNGLE_LEAVES || b == Blocks.ACACIA_LEAVES
-                || b == Blocks.DARK_OAK_LEAVES || b == Blocks.MANGROVE_LEAVES || b == Blocks.VINE;
+    private static boolean usesFoliageTint(BlockState state) {
+        var b = state.getBlock();
+        if (b == Blocks.OAK_LEAVES || b == Blocks.JUNGLE_LEAVES || b == Blocks.ACACIA_LEAVES
+                || b == Blocks.DARK_OAK_LEAVES || b == Blocks.MANGROVE_LEAVES || b == Blocks.VINE) {
+            return true;
+        }
+        return state.is(BlockTags.LEAVES)
+                && b != Blocks.SPRUCE_LEAVES && b != Blocks.BIRCH_LEAVES
+                && b != Blocks.CHERRY_LEAVES && b != Blocks.AZALEA_LEAVES
+                && b != Blocks.FLOWERING_AZALEA_LEAVES && b != Blocks.PALE_OAK_LEAVES;
     }
 
     private static void blockColorsFor(BlockState bottom, Holder<Biome> holder, int wx, int wz, int[] out) {
@@ -141,7 +149,7 @@ final class ColumnScanner {
             tint = base = holder.value().getGrassColor(wx, wz);
         else if (b == Blocks.SPRUCE_LEAVES || b == Blocks.BIRCH_LEAVES)
             tint = base = b == Blocks.SPRUCE_LEAVES ? BlockColors.spruceLeafTint() : BlockColors.birchLeafTint();
-        else if (usesFoliageTint(b))
+        else if (usesFoliageTint(bottom))
             tint = base = holder.value().getFoliageColor();
         out[0] = base;
         out[1] = mapColor;
@@ -155,7 +163,7 @@ final class ColumnScanner {
         Holder<Biome> center = section.getNoiseBiome(x >> 2, qy, z >> 2);
         var b = bottom.getBlock();
         boolean blendGrass = usesGrassTint(b);
-        boolean blendFoliage = usesFoliageTint(b);
+        boolean blendFoliage = usesFoliageTint(bottom);
         if (!blendGrass && !blendFoliage && !hasWater) {
             blockColorsFor(bottom, center, wx, wz, out);
             return center.value().getWaterColor();

@@ -185,6 +185,43 @@ final class RegionColumns {
         void forEach(Consumer<MapColumn> sink) {
             forEachPresent(present, si -> sink.accept(columnAt(si)));
         }
+
+        void collectPalette(Map<String, Integer> palette) {
+            for (Material m : materials) {
+                if (m == null) continue;
+                palette.computeIfAbsent(m.key.block, ignored -> palette.size());
+                palette.computeIfAbsent(m.key.biome, ignored -> palette.size());
+                palette.computeIfAbsent(m.key.underwater, ignored -> palette.size());
+                palette.computeIfAbsent(m.key.stateKey, ignored -> palette.size());
+            }
+            if (spans != null) {
+                for (List<MapColumn.Span> colSpans : spans.values()) {
+                    for (MapColumn.Span s : colSpans) {
+                        palette.computeIfAbsent(s.block(), ignored -> palette.size());
+                        palette.computeIfAbsent(s.stateKey(), ignored -> palette.size());
+                    }
+                }
+            }
+        }
+
+        void writeColumns(java.io.DataOutputStream data, Map<String, Integer> palette) throws java.io.IOException {
+            for (int wi = 0; wi < 4; wi++) {
+                long word = present[wi];
+                while (word != 0) {
+                    int bit = Long.numberOfTrailingZeros(word);
+                    word &= word - 1;
+                    int si = (wi << 6) | bit;
+                    Material m = materials[matIdx[si] & 0xffff];
+                    long time = recordedAtOverrides != null ? recordedAtOverrides[si] : chunkRecordedAt;
+                    int cd = caveDepth != null ? caveDepth[si] : 0;
+                    List<MapColumn.Span> colSpans = spans == null ? List.of() : spans.getOrDefault(si, List.of());
+                    TerrainFiles.writeColumnRecord(data, palette,
+                            baseX + (si & 15), baseZ + (si >>> 4), height[si],
+                            m.key.block, m.key.biome, waterDepth[si], light[si], time, m.key.underwater,
+                            m.key.baseColor, m.key.waterColor, m.key.mapColor, m.key.stateKey, m.key.tintColor, cd, colSpans);
+                }
+            }
+        }
     }
 
     private static int chunk(int i) { return (i / 512 / 16) * 32 + (i % 512 / 16); }

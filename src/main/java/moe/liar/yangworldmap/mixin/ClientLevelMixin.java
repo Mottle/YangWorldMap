@@ -16,6 +16,14 @@ public abstract class ClientLevelMixin {
         if (oldState == newState) return;
         if ((Object) this != net.minecraft.client.Minecraft.getInstance().level) return;
         MapClient client = MapClient.getIfInitialized();
-        if (client != null && client.terrain().canRecord()) client.terrain().markDirty(pos.getX() >> 4, pos.getZ() >> 4);
+        if (client != null && client.terrain().canRecord()) {
+            int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
+            int lx = pos.getX() & 15, lz = pos.getZ() & 15;
+            client.terrain().markDirty(cx, cz);
+            if (lx == 0) client.terrain().markLoadedDirty(cx - 1, cz);
+            else if (lx == 15) client.terrain().markLoadedDirty(cx + 1, cz);
+            if (lz == 0) client.terrain().markLoadedDirty(cx, cz - 1);
+            else if (lz == 15) client.terrain().markLoadedDirty(cx, cz + 1);
+        }
     }
 }

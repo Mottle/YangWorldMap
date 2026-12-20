@@ -341,13 +341,15 @@ public final class AnvilBackfill {
                             continue;
                         }
                         LevelChunkSection[] sections = new LevelChunkSection[level.getSectionsCount()];
-                        DataLayer[] lights = new DataLayer[sections.length];
+                        boolean hasSkyLight = level.dimensionType().hasSkyLight();
+                        DataLayer[] lights = new DataLayer[hasSkyLight ? sections.length * 2 : sections.length];
                         for (int i = 0; i < sections.length; i++) sections[i] = new LevelChunkSection(level.palettedContainerFactory());
                         for (SerializableChunkData.SectionData section : data.sectionData()) {
                             int i = section.y() - level.getMinSectionY();
                             if (i >= 0 && i < sections.length) {
                                 if (section.chunkSection() != null) sections[i] = section.chunkSection();
                                 lights[i] = section.blockLight();
+                                if (hasSkyLight) lights[sections.length + i] = section.skyLight();
                             }
                         }
                         ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(pos.x(), pos.z(), level.getMinY(), sections, lights,

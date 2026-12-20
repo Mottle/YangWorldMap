@@ -9,6 +9,7 @@ import java.util.List;
 import moe.liar.yangworldmap.core.AtomicFiles;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.zip.Deflater;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -43,6 +44,64 @@ final class TerrainFiles {
         }
     }
 
+    private static GZIPOutputStream fastGzip(OutputStream out) throws IOException {
+        return new GZIPOutputStream(out, IO_BUFFER_BYTES) {
+            { def.setLevel(Deflater.BEST_SPEED); }
+        };
+    }
+
+    @FunctionalInterface
+    private interface ColumnWriter {
+        void write(DataOutputStream data, Map<String, Integer> palette) throws IOException;
+    }
+
+    private static void writeRegionStream(DataOutputStream out, Map<String, Integer> palette, int count, ColumnWriter writer) throws IOException {
+        out.writeInt(MAGIC); out.writeInt(VERSION);
+        try (DataOutputStream data = new DataOutputStream(new BufferedOutputStream(fastGzip(out), IO_BUFFER_BYTES))) {
+            data.writeInt(palette.size()); for (String value : palette.keySet()) data.writeUTF(value);
+            data.writeInt(count);
+            writer.write(data, palette);
+        }
+    }
+
+    static void writeColumnRecord(DataOutputStream data, Map<String, Integer> palette,
+                                  int x, int z, int height, String block, String biome,
+                                  int waterDepth, int light, long recordedAt, String underwaterBlock,
+                                  int baseColor, int waterColor, int mapColor, String stateKey,
+                                  int tintColor, int caveDepth, List<MapColumn.Span> spans) throws IOException {
+        data.writeInt(x); data.writeInt(z); data.writeInt(height);
+        data.writeInt(palette.get(block)); data.writeInt(palette.get(biome));
+        data.writeInt(waterDepth); data.writeInt(light); data.writeLong(recordedAt);
+        data.writeInt(palette.get(underwaterBlock));
+        data.writeInt(baseColor); data.writeInt(waterColor); data.writeInt(mapColor);
+        data.writeInt(palette.get(stateKey)); data.writeInt(tintColor); data.writeInt(caveDepth);
+        data.writeByte(spans.size());
+        for (MapColumn.Span s : spans) {
+            data.writeInt(s.topY());
+            data.writeInt(s.bottomY());
+            data.writeInt(palette.get(s.block()));
+            data.writeInt(palette.get(s.stateKey()));
+            data.writeInt(s.baseColor());
+            data.writeInt(s.mapColor());
+            data.writeInt(s.tintColor());
+            data.writeInt(s.waterDepth());
+            data.writeInt(s.waterColor());
+            data.writeByte(s.grounded() ? 1 : 0);
+        }
+    }
+
+    static void writeRegionSnapshots(DataOutputStream out, RegionColumns.ChunkSnapshot[] snapshots, int count) throws IOException {
+        Map<String, Integer> palette = new LinkedHashMap<>();
+        for (RegionColumns.ChunkSnapshot chunk : snapshots) {
+            if (chunk != null) chunk.collectPalette(palette);
+        }
+        writeRegionStream(out, palette, count, (data, pal) -> {
+            for (RegionColumns.ChunkSnapshot chunk : snapshots) {
+                if (chunk != null) chunk.writeColumns(data, pal);
+            }
+        });
+    }
+
     static void writeRegion(DataOutputStream out, Collection<MapColumn> columns) throws IOException {
         Map<String, Integer> palette = new LinkedHashMap<>();
         for (MapColumn c : columns) {
@@ -55,31 +114,14 @@ final class TerrainFiles {
                 palette.computeIfAbsent(s.stateKey(), ignored -> palette.size());
             }
         }
-        out.writeInt(MAGIC); out.writeInt(VERSION);
-        try (DataOutputStream data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out, IO_BUFFER_BYTES), IO_BUFFER_BYTES))) {
-            data.writeInt(palette.size()); for (String value : palette.keySet()) data.writeUTF(value);
-            data.writeInt(columns.size());
+        writeRegionStream(out, palette, columns.size(), (data, pal) -> {
             for (MapColumn c : columns) {
-                data.writeInt(c.x()); data.writeInt(c.z()); data.writeInt(c.height()); data.writeInt(palette.get(c.block())); data.writeInt(palette.get(c.biome()));
-                data.writeInt(c.waterDepth()); data.writeInt(c.light()); data.writeLong(c.recordedAt()); data.writeInt(palette.get(c.underwaterBlock()));
-                data.writeInt(c.baseColor()); data.writeInt(c.waterColor()); data.writeInt(c.mapColor()); data.writeInt(palette.get(c.stateKey()));
-                data.writeInt(c.tintColor()); data.writeInt(c.caveDepth());
-                List<MapColumn.Span> spans = c.spans();
-                data.writeByte(spans.size());
-                for (MapColumn.Span s : spans) {
-                    data.writeInt(s.topY());
-                    data.writeInt(s.bottomY());
-                    data.writeInt(palette.get(s.block()));
-                    data.writeInt(palette.get(s.stateKey()));
-                    data.writeInt(s.baseColor());
-                    data.writeInt(s.mapColor());
-                    data.writeInt(s.tintColor());
-                    data.writeInt(s.waterDepth());
-                    data.writeInt(s.waterColor());
-                    data.writeByte(s.grounded() ? 1 : 0);
-                }
+                writeColumnRecord(data, pal, c.x(), c.z(), c.height(), c.block(), c.biome(),
+                        c.waterDepth(), c.light(), c.recordedAt(), c.underwaterBlock(),
+                        c.baseColor(), c.waterColor(), c.mapColor(), c.stateKey(),
+                        c.tintColor(), c.caveDepth(), c.spans());
             }
-        }
+        });
     }
 
     /** Thrown by a {@link LoadGate} when a region does not fit the memory budget. */

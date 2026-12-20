@@ -47,6 +47,11 @@ final class BlockColors {
     private static final int[] RELIGHT_SCALE_CAVE = new int[256];
     private static final int[] RELIGHT_WARM_CAVE = new int[256];
 
+    private static double lightCurve(int light) {
+        double norm = light / 15.0;
+        return 0.5 * norm + 0.5 * (norm / (3.0 - 2.0 * norm));
+    }
+
     static {
         for (int lightingLevel = 0; lightingLevel <= 15; lightingLevel++) {
             int base = lightingLevel * 256;
@@ -55,7 +60,7 @@ final class BlockColors {
                 int blockLight = lb & 0x0f;
                 int skyLight = Math.min(15, (localSky * lightingLevel + 7) / 15);
                 int effectiveLight = Math.max(skyLight, blockLight);
-                double lightFactor = SURFACE_MIN_LIGHT + (1.0 - SURFACE_MIN_LIGHT) * (effectiveLight / 15.0);
+                double lightFactor = SURFACE_MIN_LIGHT + (1.0 - SURFACE_MIN_LIGHT) * lightCurve(effectiveLight);
                 RELIGHT_SCALE_LUT[base + lb] = (int) Math.round(lightFactor * 256.0);
                 RELIGHT_WARM_LUT[base + lb] = blockLight > skyLight
                         ? (int) Math.round(((blockLight - skyLight) / 15.0) * WARMTH_STRENGTH * 256.0)
@@ -64,7 +69,7 @@ final class BlockColors {
         }
         for (int lb = 0; lb < 256; lb++) {
             int blockLight = lb & 0x0f;
-            double lightFactor = CAVE_MIN_LIGHT + (1.0 - CAVE_MIN_LIGHT) * (blockLight / 15.0);
+            double lightFactor = CAVE_MIN_LIGHT + (1.0 - CAVE_MIN_LIGHT) * lightCurve(blockLight);
             RELIGHT_SCALE_CAVE[lb] = (int) Math.round(lightFactor * 256.0);
             RELIGHT_WARM_CAVE[lb] = blockLight > 0
                     ? (int) Math.round((blockLight / 15.0) * WARMTH_STRENGTH * 256.0)
@@ -78,8 +83,10 @@ final class BlockColors {
     private final ArrayDeque<BlockState> queue = new ArrayDeque<>();
     private final ConcurrentLinkedQueue<String> lazyKeys = new ConcurrentLinkedQueue<>();
     private final Set<String> seenKeys = ConcurrentHashMap.newKeySet();
+    private final Set<String> pendingLazy = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean dirty = new AtomicBoolean();
     private final AtomicLong lazyMisses = new AtomicLong();
+    private final AtomicLong pendingHits = new AtomicLong();
     private boolean initialized;
     private volatile boolean complete;
     private volatile long paletteVersion;
@@ -92,6 +99,7 @@ final class BlockColors {
     long paletteVersion() { return paletteVersion; }
     boolean consumeDirty() { return dirty.getAndSet(false); }
     long lazyMissCount() { return lazyMisses.get(); }
+    long pendingHitCount() { return pendingHits.get(); }
     static int spruceLeafTint() { return spruceLeafTint; }
     static int birchLeafTint() { return birchLeafTint; }
 
@@ -107,12 +115,14 @@ final class BlockColors {
         }
         beginFingerprint(sources);
         textures.clear(); defaultTints.clear(); spriteTotals.clear(); queue.clear();
-        lazyKeys.clear(); seenKeys.clear(); dirty.set(false); lazyMisses.set(0);
+        lazyKeys.clear(); seenKeys.clear(); pendingLazy.clear(); dirty.set(false); lazyMisses.set(0); pendingHits.set(0);
         Block[] probeBlocks = {
                 Blocks.STONE, Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.SAND,
                 Blocks.OAK_LOG, Blocks.OAK_LEAVES, Blocks.SPRUCE_LEAVES, Blocks.BIRCH_LEAVES,
-                Blocks.WATER, Blocks.BEDROCK, Blocks.NETHERRACK, Blocks.END_STONE,
-                Blocks.SNOW_BLOCK, Blocks.ICE, Blocks.GRAVEL, Blocks.DEEPSLATE
+                Blocks.CHERRY_LEAVES, Blocks.WATER, Blocks.BEDROCK, Blocks.NETHERRACK,
+                Blocks.END_STONE, Blocks.SNOW_BLOCK, Blocks.ICE, Blocks.PACKED_ICE,
+                Blocks.GRAVEL, Blocks.DEEPSLATE, Blocks.COBBLESTONE, Blocks.OAK_PLANKS,
+                Blocks.BRICKS, Blocks.SANDSTONE, Blocks.TERRACOTTA, Blocks.GLASS
         };
         for (Block block : probeBlocks) {
             BlockState state = block.defaultBlockState();
@@ -141,10 +151,11 @@ final class BlockColors {
         while (System.nanoTime() < deadline) {
             String key = lazyKeys.poll();
             if (key == null) break;
-            if (textures.containsKey(key)) continue;
+            if (textures.containsKey(key)) { pendingLazy.remove(key); continue; }
             BlockState state = parseStateKey(key);
-            if (state == null) continue;
+            if (state == null) { pendingLazy.remove(key); continue; }
             TextureColor color = sample(state);
+            pendingLazy.remove(key);
             if (color != null) {
                 textures.put(key, color);
                 dirty.set(true);
@@ -274,15 +285,24 @@ final class BlockColors {
                                int waterDepth, int waterColor, String biome, int light, int heightY,
                                TerrainEngine.ViewRequest request) {
         TextureColor texture = textures.get(stateKey);
-        if (texture == null && complete && stateKey != null && !stateKey.isEmpty()
-                && seenKeys.size() < MAX_LAZY_KEYS && seenKeys.add(stateKey)) {
-            lazyKeys.offer(stateKey);
-            lazyMisses.incrementAndGet();
+        boolean textureStyle = "color".equals(request.mode())
+                && !"map".equalsIgnoreCase(request.style())
+                && !"vanilla".equalsIgnoreCase(request.style());
+        if (texture == null && textureStyle && complete && stateKey != null && !stateKey.isEmpty()) {
+            if (seenKeys.size() < MAX_LAZY_KEYS && seenKeys.add(stateKey)) {
+                pendingLazy.add(stateKey);
+                lazyKeys.offer(stateKey);
+                lazyMisses.incrementAndGet();
+                pendingHits.incrementAndGet();
+            } else if (pendingLazy.contains(stateKey)) {
+                pendingHits.incrementAndGet();
+            }
         }
         int tint = rawTint;
         if (block.equals("minecraft:spruce_leaves")) tint = spruceLeafTint;
         else if (block.equals("minecraft:birch_leaves")) tint = birchLeafTint;
-        else if (block.equals("minecraft:cherry_leaves") || block.equals("minecraft:azalea_leaves") || block.equals("minecraft:flowering_azalea_leaves")) tint = 0xffffff;
+        else if (block.equals("minecraft:cherry_leaves") || block.equals("minecraft:azalea_leaves")
+                || block.equals("minecraft:flowering_azalea_leaves") || block.equals("minecraft:pale_oak_leaves")) tint = 0xffffff;
         else if (tint == 0xffffff && stateKey != null) {
             Integer cachedTint = defaultTints.get(stateKey);
             if (cachedTint != null) tint = cachedTint;
@@ -324,7 +344,7 @@ final class BlockColors {
             MapColumn north = neighbors.at(c.x(), c.z() - 1), west = neighbors.at(c.x() - 1, c.z());
             if (shade) {
                 int delta = (north == null ? 0 : c.height() - north.height()) + (west == null ? 0 : c.height() - west.height());
-                rgb = scale(rgb, Math.max(.7, Math.min(1.25, 1 + delta * .055)));
+                rgb = scale(rgb, 1.0 + Math.tanh(delta * 0.18) * 0.28);
             }
             if (request.contours()) {
                 boolean major = crosses(c, north, 64) || crosses(c, west, 64);

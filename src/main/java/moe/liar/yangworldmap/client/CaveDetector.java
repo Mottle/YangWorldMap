@@ -87,7 +87,7 @@ final class CaveDetector {
             if (isNaturalCaveRoof(state)) naturalRoof++;
         }
         if (depthBelowSurface < 14) {
-            if (naturalRoof < 2) return false;
+            if (naturalRoof < 2 && solidRoof < 4) return false;
             int openNeighbors = 0;
             int[][] offsets = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}};
             for (int[] off : offsets) {

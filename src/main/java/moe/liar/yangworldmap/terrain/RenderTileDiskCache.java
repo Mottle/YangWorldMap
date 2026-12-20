@@ -37,7 +37,12 @@ final class RenderTileDiskCache {
 
     private final TerrainEngine engine;
     private final Map<Path, PendingTileWrite> pendingTileWrites = new LinkedHashMap<>();
-    private final Map<Path, DirIndex> dirIndices = Collections.synchronizedMap(new HashMap<>());
+    private final Map<Path, DirIndex> dirIndices = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<Path, DirIndex> eldest) {
+                    return size() > 512;
+                }
+            });
     private final AtomicLong dirIndexVersion = new AtomicLong();
     private final Map<Key, SummaryCacheEntry> summaryCache = Collections.synchronizedMap(
             new LinkedHashMap<>(256, 0.75f, true) {
@@ -111,7 +116,6 @@ final class RenderTileDiskCache {
         }
         DirIndex fresh = new DirIndex(modified, regions);
         if (dirIndexVersion.get() == ver) {
-            if (dirIndices.size() > 512) dirIndices.clear();
             dirIndices.put(dir, fresh);
         }
         return fresh;
@@ -366,11 +370,13 @@ final class RenderTileDiskCache {
         TileStamp stamp = renderTileSourceStamp(item.source());
         try {
             RenderTileFiles.write(engine.renderCacheRoot(), item.source().file(), stamp.revision(), stamp.palette(), item.pixels(), item.lightMap(), move -> {
-                synchronized (engine.lock) {
-                    if (engine.diskWrites && !engine.closed && item.source().epoch() == engine.renderEpoch
-                            && item.buildRevision() == engine.tileStamp(item.key())) {
-                        move.run();
+                synchronized (engine.diskIoLock) {
+                    boolean allowed;
+                    synchronized (engine.lock) {
+                        allowed = engine.diskWrites && !engine.closed && item.source().epoch() == engine.renderEpoch
+                                && item.buildRevision() == engine.tileStamp(item.key());
                     }
+                    if (allowed) move.run();
                 }
             });
         } catch (IOException ex) {

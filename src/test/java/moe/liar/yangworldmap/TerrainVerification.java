@@ -1839,17 +1839,55 @@ final class TerrainVerification {
         int[] relit = (int[]) relightMethod.invoke(null, new int[]{unlit}, new byte[]{moe.liar.yangworldmap.terrain.MapColumn.packLightByte(shadedLight, true)}, true, 15);
         check(Math.abs((relit[0] & 255) - (shadedColor & 255)) <= 1, "relightPixels LUT matches BlockColors.color within rounding tolerance");
 
-        // 2b. BlockColors lazyMissCount increments once per unseen stateKey when complete == true.
+        // 2b. BlockColors lazyMissCount increments once per unseen stateKey; pendingHitCount tracks every hit until resolved.
         var completeField = bcType.getDeclaredField("complete");
         completeField.setAccessible(true);
         completeField.setBoolean(bc, true);
         var lazyMissMethod = method(bcType, "lazyMissCount");
+        var pendingHitMethod = method(bcType, "pendingHitCount");
+        var pendingLazyField = bcType.getDeclaredField("pendingLazy");
+        pendingLazyField.setAccessible(true);
         long missesBefore = (long) lazyMissMethod.invoke(bc);
+        long pendingBefore = (long) pendingHitMethod.invoke(bc);
         var texReq = new TerrainEngine.ViewRequest("texture", "color", false, false, false, false, 15);
         var lazyCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 64, "test:mod_block", "minecraft:plains", 0, openLight, 1L, 0xffa0a0a0, "test:mod_block", 0xa0a0a0, 0, 0xa0a0a0, "Block{test:mod_block}", 0xffffff, 0);
         colorMethod.invoke(bc, lazyCol, -1, 16, texReq, noNeighbors);
         colorMethod.invoke(bc, lazyCol, -1, 16, texReq, noNeighbors);
         check((long) lazyMissMethod.invoke(bc) == missesBefore + 1, "BlockColors.lazyMissCount increments once per unseen stateKey");
+        check((long) pendingHitMethod.invoke(bc) == pendingBefore + 2, "BlockColors.pendingHitCount increments for subsequent tiles hitting an unresolved stateKey");
+        ((Set<String>) pendingLazyField.get(bc)).remove("Block{test:mod_block}");
+        colorMethod.invoke(bc, lazyCol, -1, 16, texReq, noNeighbors);
+        check((long) pendingHitMethod.invoke(bc) == pendingBefore + 2, "BlockColors.pendingHitCount stops incrementing once stateKey finishes sampling");
+
+        // 2c. ViewRequest.cacheKey(lod) shares opaqueCoverage at LOD 0 and distinguishes it at LOD >= 1.
+        var reqOpaque = new TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 12);
+        var reqCutout = new TerrainEngine.ViewRequest("texture", "color", true, false, false, false, 4);
+        check(reqOpaque.cacheKey(0).equals(reqCutout.cacheKey(0)), "LOD 0 cacheKey shares slot across opaqueCoverage and lighting levels");
+        check(!reqOpaque.cacheKey(1).equals(reqCutout.cacheKey(1)), "LOD >= 1 cacheKey keeps opaqueCoverage distinct");
+
+        // 2d. Zero-allocation writeRegionSnapshots produces a v3 file identical in content to writeRegion.
+        Files.createDirectories(root);
+        Path snapFile = root.resolve("snap_0_0.ywm");
+        var snapChunks = (Object[]) method(colsType, "copyChunkSnapshots").invoke(cols);
+        var summaryObj = method(colsType, "summary", long.class).invoke(cols, 1L);
+        int snapCount = (int) field(summaryObj, "count");
+        var tfType = Class.forName("moe.liar.yangworldmap.terrain.TerrainFiles");
+        var writeSnap = method(tfType, "writeRegionSnapshots", DataOutputStream.class, snapChunks.getClass(), int.class);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(snapFile)))) {
+            writeSnap.invoke(null, out, snapChunks, snapCount);
+        }
+        Object readBack = colsCtor.newInstance();
+        Class<?> gateType = Class.forName("moe.liar.yangworldmap.terrain.TerrainFiles$LoadGate");
+        Object openGate = java.lang.reflect.Proxy.newProxyInstance(gateType.getClassLoader(), new Class<?>[]{gateType},
+                (proxy, m, args) -> m.getName().equals("admit") ? Boolean.TRUE : null);
+        var readRegion = method(tfType, "readRegion", Path.class, int.class, int.class, long.class, gateType, colsType, java.util.function.IntBinaryOperator.class);
+        java.util.function.IntBinaryOperator idxOp = (x, z) -> Math.floorMod(z, 512) * 512 + Math.floorMod(x, 512);
+        check("OK".equals(readRegion.invoke(null, snapFile, 0, 0, 10000L, openGate, readBack, idxOp).toString()),
+                "writeRegionSnapshots output parses cleanly with readRegion");
+        var snapRt = (moe.liar.yangworldmap.terrain.MapColumn) get.invoke(readBack, (int) idx.invoke(null, 5, 7));
+        check(snapRt != null && snapRt.blockLight() == 9 && snapRt.skyLight() == 12
+                        && snapRt.recordedAt() == 999L && snapRt.caveDepth() == 3 && snapRt.spans().equals(List.of(span)),
+                "writeRegionSnapshots preserves packed light, caveDepth, mixed recordedAt, and spans");
 
         // 3. Continuous cave downward floor scan.
         Class<?> csType = Class.forName("moe.liar.yangworldmap.terrain.ColumnScanner");
@@ -1890,7 +1928,7 @@ final class TerrainVerification {
             Queue<Object> readyTiles = (Queue<Object>) field(engine, "readyTiles");
             var nightReq = new TerrainEngine.ViewRequest("map", "color", false, false, false, true, 4);
             for (int rx = 0; rx <= 1; rx++) {
-                Object ck = construct(tileKeyType, dim, -1, 0, rx, 0, nightReq.cacheKey());
+                Object ck = construct(tileKeyType, dim, -1, 0, rx, 0, nightReq.cacheKey(0));
                 requestTile.invoke(engine, ck, nightReq, (long) tileStamp.invoke(engine, ck));
             }
             worker.submit(() -> {}).get();
@@ -1919,6 +1957,21 @@ final class TerrainVerification {
                     "Disk-backed LOD 2 pyramid builds cleanly from v5 LOD 1 tile");
             check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
                     "LOD 2 pyramid never decodes raw .ywm regions when v5 child tile exists on disk");
+
+            // 5. Cooperative pyramid yields cleanly (returns partial empty sentinel instead of null) when a non-empty child needs a cold build and coldBudget == 0.
+            Files.copy(dir.resolve("0_0.ywm"), dir.resolve("4_0.ywm"));
+            method(TerrainEngine.class, "clearPendingTileWrites").invoke(engine); // clears DirIndex so 4_0.ywm is discovered
+            var buildPyramid = method(TerrainEngine.class, "buildPyramidFlatTile",
+                    tileKeyType, TerrainEngine.ViewRequest.class, String.class, int.class,
+                    long.class, long.class, long.class, boolean.class, boolean.class, boolean.class, int[].class);
+            long gen = ((java.util.concurrent.atomic.AtomicLong) field(engine, "generation")).get();
+            long epoch = engine.terrainEpoch();
+            long cStamp = (long) field(engine, "colorStamp");
+            Object coldLod2 = construct(tileKeyType, dim, -1, 2, 1, 0, nightReq.cacheKey(2));
+            Object yielded = buildPyramid.invoke(engine, coldLod2, nightReq, owner, 16, gen, epoch, cStamp, false, true, false, new int[]{0});
+            check(yielded != null && (boolean) field(yielded, "partial") && !(boolean) field(yielded, "any"),
+                    "Cooperative LOD >= 2 pyramid yields partial empty sentinel instead of discarding sibling quadrants");
+            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Cooperative yield did not decode raw .ywm region when coldBudget == 0");
         }
     }
 }
