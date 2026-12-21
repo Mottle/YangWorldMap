@@ -28,6 +28,26 @@ public final class MapProjection {
         };
     }
 
+    public static double isometricDepthDouble(double dx, double dz, int orientation) {
+        return switch (Math.floorMod(orientation, 4)) {
+            case 1 -> dx - dz;
+            case 2 -> -dx - dz;
+            case 3 -> dz - dx;
+            default -> dx + dz;
+        };
+    }
+
+    /** Returns whether any corner of {@code [x0..x1] x [z0..z1]} overlaps the isometric depth interval {@code [firstDepth, lastDepth]}. */
+    public static boolean depthBandIntersects(int x0, int z0, int x1, int z1, int orientation, long firstDepth, long lastDepth) {
+        long d00 = isometricDepth(x0, z0, orientation);
+        long d10 = isometricDepth(x1, z0, orientation);
+        long d01 = isometricDepth(x0, z1, orientation);
+        long d11 = isometricDepth(x1, z1, orientation);
+        long minDepth = Math.min(Math.min(d00, d10), Math.min(d01, d11));
+        long maxDepth = Math.max(Math.max(d00, d10), Math.max(d01, d11));
+        return !(maxDepth < firstDepth || minDepth > lastDepth);
+    }
+
     public static double[] projectIso(double screenCenterX, double screenCenterY,
                                       double centerX, double centerZ,
                                       double zoom, double heightScale,

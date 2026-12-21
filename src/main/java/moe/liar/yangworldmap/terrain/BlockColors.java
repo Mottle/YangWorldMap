@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * Average top-face texture colors per block state, plus the per-column color pipeline.
  * {@link #reset()} and {@link #step()} run on the client thread; {@link #color} is safe from any thread.
  */
-final class BlockColors {
+public final class BlockColors {
     /** Looks up a recorded column at world coordinates, or null when unknown. */
     @FunctionalInterface interface Neighbors { MapColumn at(int x, int z); }
 
@@ -460,7 +460,7 @@ final class BlockColors {
     }
 
     /** Fast 256-entry integer LUT relighting for cached unlit base pixels + packed lightMap bytes. */
-    static int[] relightPixels(int[] basePixels, byte[] lightMap, boolean surface, int lightingLevel) {
+    public static int[] relightPixels(int[] basePixels, byte[] lightMap, boolean surface, int lightingLevel) {
         if (basePixels.length == 0 || lightMap == null || lightMap.length != basePixels.length) return basePixels;
         int levelBase = Math.max(0, Math.min(15, lightingLevel)) * 256;
         int[] out = new int[basePixels.length];
@@ -471,6 +471,41 @@ final class BlockColors {
             out[i] = a | applyLightingLut(p, lightMap[i] & 0xff, surface, levelBase);
         }
         return out;
+    }
+
+    /** Downsamples one {@code size x size} child tile (and optional packed lightMap) into one quadrant of a parent tile. */
+    public static boolean downsampleQuadrant(int[] srcPx, byte[] srcLight, int[] dstPx, byte[] dstLight,
+                                             int size, int dstBaseX, int dstBaseY, boolean opaque) {
+        int half = size / 2;
+        boolean copyLights = dstLight != null && srcLight != null && srcLight.length == size * size;
+        boolean any = false;
+        for (int y = 0; y < half; y++) {
+            int dstRow = (dstBaseY + y) * size + dstBaseX;
+            int r0 = (y * 2) * size, r1 = r0 + size;
+            for (int x = 0; x < half; x++) {
+                int sx = x * 2;
+                int p0 = srcPx[r0 + sx], p1 = srcPx[r0 + sx + 1];
+                int p2 = srcPx[r1 + sx], p3 = srcPx[r1 + sx + 1];
+                int a0 = p0 >>> 24, a1 = p1 >>> 24, a2 = p2 >>> 24, a3 = p3 >>> 24;
+                int sumA = a0 + a1 + a2 + a3;
+                if (sumA == 0) continue;
+                int r = ((p0 >> 16 & 255) * a0 + (p1 >> 16 & 255) * a1 + (p2 >> 16 & 255) * a2 + (p3 >> 16 & 255) * a3 + sumA / 2) / sumA;
+                int g = ((p0 >> 8 & 255) * a0 + (p1 >> 8 & 255) * a1 + (p2 >> 8 & 255) * a2 + (p3 >> 8 & 255) * a3 + sumA / 2) / sumA;
+                int b = ((p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3 + sumA / 2) / sumA;
+                int alpha = opaque ? 255 : Math.max(1, (sumA + 2) / 4);
+                dstPx[dstRow + x] = (alpha << 24) | (r << 16) | (g << 8) | b;
+                if (copyLights) {
+                    int skySum = 0, popCount = 0, maxBlock = 0;
+                    if (a0 != 0) { int lb = srcLight[r0 + sx] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
+                    if (a1 != 0) { int lb = srcLight[r0 + sx + 1] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
+                    if (a2 != 0) { int lb = srcLight[r1 + sx] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
+                    if (a3 != 0) { int lb = srcLight[r1 + sx + 1] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
+                    dstLight[dstRow + x] = (byte) ((((skySum + popCount / 2) / popCount) << 4) | maxBlock);
+                }
+                any = true;
+            }
+        }
+        return any;
     }
 
     private static boolean crosses(MapColumn a, MapColumn b, int interval) { return b != null && Math.floorDiv(a.height(), interval) != Math.floorDiv(b.height(), interval); }

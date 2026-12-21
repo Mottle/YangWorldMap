@@ -2,6 +2,7 @@ package moe.liar.yangworldmap.terrain;
 
 import moe.liar.yangworldmap.terrain.TerrainEngine.FileVersion;
 import moe.liar.yangworldmap.terrain.TerrainEngine.Key;
+import moe.liar.yangworldmap.terrain.TerrainEngine.RawRenderTile;
 import moe.liar.yangworldmap.terrain.TerrainEngine.RegionData;
 import moe.liar.yangworldmap.terrain.TerrainEngine.RenderTile;
 import moe.liar.yangworldmap.terrain.TerrainEngine.TileArea;
@@ -42,7 +43,7 @@ final class RenderTileDiskCache {
     private static final long FNV_OFFSET = 0xcbf29ce484222325L;
     private static final long FNV_PRIME = 0x100000001b3L;
 
-    private record PendingTileWrite(TileKey key, long buildRevision, TileSource source, int[] pixels, byte[] lightMap) { }
+    private record PendingTileWrite(TileKey key, int lod, long buildRevision, TileSource source, int[] pixels, byte[] lightMap) { }
     private static final class DirIndex {
         volatile FileTime dirModified;
         final Set<Long> existingRegions;
@@ -252,8 +253,6 @@ final class RenderTileDiskCache {
                 .resolve(Integer.toString(lod)).resolve(x + "_" + z + ".tile");
         return new TileSource(owner, dim, layer, height, minX, minZ, maxX, maxZ, file, epoch, usesPalette);
     }
-
-    record RawRenderTile(int[] pixels, byte[] lightMap, boolean current) { }
 
     RawRenderTile readRenderTileRaw(TileSource source, boolean allowStale) {
         if (source.instance().isEmpty() || source.epoch() != engine.renderEpoch) return null;
@@ -479,6 +478,14 @@ final class RenderTileDiskCache {
     }
 
     void queueWrite(TileKey key, long buildRevision, TileSource source, int[] pixels, byte[] lightMap, boolean current) {
+        queueWriteInternal(key, key.lod(), buildRevision, source, pixels, lightMap, current);
+    }
+
+    void queueSourceWrite(int lod, long buildRevision, TileSource source, int[] pixels, byte[] lightMap, boolean current) {
+        queueWriteInternal(null, lod, buildRevision, source, pixels, lightMap, current);
+    }
+
+    private void queueWriteInternal(TileKey key, int entryLod, long buildRevision, TileSource source, int[] pixels, byte[] lightMap, boolean current) {
         if (!current || !engine.diskWrites || engine.closed || source.instance().isEmpty() || source.epoch() != engine.renderEpoch) {
             return;
         }
@@ -488,7 +495,7 @@ final class RenderTileDiskCache {
                 Path victim = null;
                 int lowestLod = Integer.MAX_VALUE;
                 for (var entry : pendingTileWrites.entrySet()) {
-                    int lod = entry.getValue().key().lod();
+                    int lod = entry.getValue().lod();
                     if (lod < lowestLod) {
                         lowestLod = lod;
                         victim = entry.getKey();
@@ -497,7 +504,7 @@ final class RenderTileDiskCache {
                 }
                 if (victim != null) pendingTileWrites.remove(victim);
             }
-            pendingTileWrites.put(source.file(), new PendingTileWrite(key, buildRevision, source, pixels, lightMap));
+            pendingTileWrites.put(source.file(), new PendingTileWrite(key, entryLod, buildRevision, source, pixels, lightMap));
             if (!tileWriteScheduled) {
                 tileWriteScheduled = true;
                 shouldSubmit = true;
@@ -555,9 +562,15 @@ final class RenderTileDiskCache {
         }
     }
 
+    private boolean isWriteCurrent(PendingTileWrite item) {
+        return item.key() != null
+                ? item.buildRevision() == engine.tileStamp(item.key())
+                : item.buildRevision() == renderTileRevision(item.source());
+    }
+
     private void writePendingTile(PendingTileWrite item) {
         synchronized (engine.lock) {
-            if (!engine.diskWrites || engine.closed || item.source().epoch() != engine.renderEpoch || item.buildRevision() != engine.tileStamp(item.key())) {
+            if (!engine.diskWrites || engine.closed || item.source().epoch() != engine.renderEpoch || !isWriteCurrent(item)) {
                 return;
             }
         }
@@ -568,7 +581,7 @@ final class RenderTileDiskCache {
                     boolean allowed;
                     synchronized (engine.lock) {
                         allowed = engine.diskWrites && !engine.closed && item.source().epoch() == engine.renderEpoch
-                                && item.buildRevision() == engine.tileStamp(item.key());
+                                && isWriteCurrent(item);
                     }
                     if (allowed) move.run();
                 }

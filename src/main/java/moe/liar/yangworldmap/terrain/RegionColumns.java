@@ -662,6 +662,33 @@ final class RegionColumns {
         }
     }
 
+    /** Visits columns inside the inclusive local rectangle whose rotated isometric depth falls within {@code [firstDepth, lastDepth]}. */
+    void collectDepthBand(int lx0, int lz0, int lx1, int lz1, int regionBaseX, int regionBaseZ,
+                          int orientation, long firstDepth, long lastDepth, Consumer<MapColumn> sink) {
+        for (int cz = lz0 >> 4; cz <= lz1 >> 4; cz++) {
+            int wz0 = regionBaseZ + (cz << 4);
+            int wz1 = wz0 + 15;
+            for (int cx = lx0 >> 4; cx <= lx1 >> 4; cx++) {
+                ChunkStorage cs = chunks[cz * 32 + cx];
+                if (cs == null) continue;
+                int wx0 = regionBaseX + (cx << 4);
+                int wx1 = wx0 + 15;
+                if (!moe.liar.yangworldmap.core.MapProjection.depthBandIntersects(wx0, wz0, wx1, wz1, orientation, firstDepth, lastDepth)) continue;
+                int x0 = Math.max(lx0, cx << 4) & 15, x1 = Math.min(lx1, (cx << 4) + 15) & 15;
+                int z0 = Math.max(lz0, cz << 4) & 15, z1 = Math.min(lz1, (cz << 4) + 15) & 15;
+                for (int z = z0; z <= z1; z++) {
+                    int wz = wz0 + z;
+                    for (int x = x0; x <= x1; x++) {
+                        int si = z * 16 + x;
+                        if (!isPresent(cs.present, si)) continue;
+                        long depth = moe.liar.yangworldmap.core.MapProjection.isometricDepth(wx0 + x, wz, orientation);
+                        if (depth >= firstDepth && depth <= lastDepth) sink.accept(cs.columnAt(si));
+                    }
+                }
+            }
+        }
+    }
+
     Collection<MapColumn> values() {
         return new AbstractCollection<>() {
             @Override public int size() { return RegionColumns.this.size; }

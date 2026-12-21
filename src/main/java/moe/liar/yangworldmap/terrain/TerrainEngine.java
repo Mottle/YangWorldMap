@@ -892,10 +892,16 @@ public final class TerrainEngine implements AutoCloseable {
     public record TileSource(String instance, String dimension, int layer, int height,
                              int minX, int minZ, int maxX, int maxZ, Path file, long epoch, boolean usesPalette) {}
     public record RenderTile(int[] pixels, boolean current) {}
+    public record RawRenderTile(int[] pixels, byte[] lightMap, boolean current) {}
     public record TileStamp(long revision, long palette) {}
 
     public boolean renderColorsReady(ViewRequest request) {
         return !RenderTileDiskCache.usesPalette(request) || blockColors.complete();
+    }
+
+    public boolean hasAnyRecordedRegion(String dim, int layer, int minX, int minZ, int maxX, int maxZ) {
+        if (closed || instance.isEmpty() || dim == null || maxX < minX || maxZ < minZ) return false;
+        return renderTileCache.hasAnyRegionInFootprint(instance, dim, layer, layerHeight, minX, minZ, maxX, maxZ);
     }
 
     public TileSource renderTileSource(String kind, String dim, int layer, String variant, ViewRequest request, int lod, int x, int z,
@@ -914,8 +920,16 @@ public final class TerrainEngine implements AutoCloseable {
         return renderTileCache.readRenderTile(source, allowStale);
     }
 
+    public RawRenderTile readRenderTileRaw(TileSource source, boolean allowStale) {
+        return renderTileCache.readRenderTileRaw(source, allowStale);
+    }
+
     public void writeRenderTile(TileSource source, TileStamp stamp, int[] pixels, boolean current) {
         renderTileCache.writeRenderTile(source, stamp, pixels, null, current);
+    }
+
+    public void queueRenderTileWrite(TileSource source, int lod, long buildRevision, int[] pixels, byte[] lightMap, boolean current) {
+        renderTileCache.queueSourceWrite(lod, buildRevision, source, pixels, lightMap, current);
     }
 
     /** A file's saved summary uses the same revision as its in-memory data. Reading a cached tile need not load its columns. */
@@ -972,6 +986,67 @@ public final class TerrainEngine implements AutoCloseable {
         requestDimensionBounds(dim);
         return null;
     }
+    @FunctionalInterface
+    public interface IsometricColumnTester {
+        double test(int wx, int wz, MapColumn col, java.util.function.BiFunction<Integer, Integer, MapColumn> neighborLookup);
+    }
+
+    /** Single-lock top-to-bottom isometric ray pick with region lookup caching and depth-order early exit. */
+    public double[] pickIsometric(String dim, int minY, int maxY, double centerX, double centerZ,
+                                  double dx, double dy, int orientation, double heightScale,
+                                  IsometricColumnTester tester) {
+        if (closed || instance.isEmpty() || dim == null) return null;
+        double bestDepth = Double.NEGATIVE_INFINITY;
+        double bestY = Double.NEGATIVE_INFINITY;
+        double[] best = null;
+        synchronized (lock) {
+            final int height = layerHeight;
+            final String inst = instance;
+            final int[] lastRx = {Integer.MIN_VALUE};
+            final int[] lastRz = {Integer.MIN_VALUE};
+            final RegionData[] lastRegion = {null};
+            java.util.function.BiFunction<Integer, Integer, MapColumn> lookup = (x, z) -> {
+                int rx = Math.floorDiv(x, REGION);
+                int rz = Math.floorDiv(z, REGION);
+                RegionData r;
+                if (rx == lastRx[0] && rz == lastRz[0]) {
+                    r = lastRegion[0];
+                } else {
+                    r = regions.get(new Key(inst, dim, -1, height, rx, rz));
+                    lastRx[0] = rx;
+                    lastRz[0] = rz;
+                    lastRegion[0] = r;
+                }
+                return r == null ? null : r.columns.get(index(x, z));
+            };
+            int minH = minY - 4;
+            for (int h = maxY; h >= minH; h--) {
+                double sum = dy + (h - MapProjection.REFERENCE_Y) * 2.0 * heightScale;
+                if (best != null && sum + 4.5 < bestDepth) break;
+                double[] v = MapProjection.unrotate((sum + dx) / 2.0, (sum - dx) / 2.0, orientation);
+                int baseX = (int) Math.floor(centerX + v[0]);
+                int baseZ = (int) Math.floor(centerZ + v[1]);
+                for (int ox = -1; ox <= 1; ox++) {
+                    for (int oz = -1; oz <= 1; oz++) {
+                        int wx = baseX + ox;
+                        int wz = baseZ + oz;
+                        MapColumn col = lookup.apply(wx, wz);
+                        if (col == null) continue;
+                        double order = MapProjection.isometricDepthDouble(wx - centerX, wz - centerZ, orientation);
+                        if (order < bestDepth) continue;
+                        double hitY = tester.test(wx, wz, col, lookup);
+                        if (hitY != Double.NEGATIVE_INFINITY && (order > bestDepth || hitY > bestY)) {
+                            bestDepth = order;
+                            bestY = hitY;
+                            best = new double[]{wx, wz, hitY};
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     /** Lightweight cached column lookup without triggering async loads or color evaluation. */
     public MapColumn cachedColumn(String dim, int layer, int x, int z) {
         if (instance.isEmpty() || closed || dim == null) return null;
@@ -1075,10 +1150,8 @@ public final class TerrainEngine implements AutoCloseable {
                 Key key=new Key(instance,dim,layer,layerHeight,rx,rz); RegionData region=regions.get(key);
                 if(region==null) continue;
                 int bx=rx*REGION, bz=rz*REGION, from=result.size();
-                region.columns.collect(Math.max(minX,bx)-bx, Math.max(minZ,bz)-bz, Math.min(maxX,bx+REGION-1)-bx, Math.min(maxZ,bz+REGION-1)-bz, c -> {
-                    long depth=renderDepth(c,orientation);
-                    if(depth>=firstDepth && depth<=lastDepth) result.add(c);
-                });
+                region.columns.collectDepthBand(Math.max(minX,bx)-bx, Math.max(minZ,bz)-bz, Math.min(maxX,bx+REGION-1)-bx, Math.min(maxZ,bz+REGION-1)-bz,
+                        bx, bz, orientation, firstDepth, lastDepth, result::add);
                 for(int i=from;i<result.size();i++) keys.add(key);
             }
         }
@@ -1086,6 +1159,109 @@ public final class TerrainEngine implements AutoCloseable {
         for(MapColumn c:result) spanBytes+=RegionColumns.spansBytes(c.spans());
         long bytes=Math.addExact(Math.addExact(fixedBytes,Math.multiplyExact((long)result.size(),256L)),spanBytes);
         if(!reserveRenderWorkspace(workspace,bytes,dim,layer,minX,minZ,maxX,maxZ)) throw new RenderWorkspaceException("workspace reservation failed: "+bytes+" "+CpuBudget.usage());
+        colorRenderColumns(result, keys, request);
+        return result;
+    }
+
+    /**
+     * Streaming isometric depth-band reader: visits only regions intersecting both the footprint and depth band,
+     * leasing and loading at most one region at a time so large saves never deadlock waiting for all regions in RAM.
+     */
+    public List<MapColumn> renderIsoDepthBatch(String dim, int layer, int minX, int minZ, int maxX, int maxZ,
+                                               ViewRequest request, Object workspace, long fixedBytes,
+                                               int orientation, long firstDepth, long lastDepth,
+                                               long expectedEpoch, java.util.function.BooleanSupplier cancelled) {
+        if (maxX < minX || maxZ < minZ) return List.of();
+        int rx0 = Math.floorDiv(minX, REGION), rx1 = Math.floorDiv(maxX, REGION);
+        int rz0 = Math.floorDiv(minZ, REGION), rz1 = Math.floorDiv(maxZ, REGION);
+        if (((long) rx1 - rx0 + 1) * ((long) rz1 - rz0 + 1) > 1024) throw new IllegalArgumentException("invalid render region");
+        List<MapColumn> result = new ArrayList<>();
+        long totalSpanBytes = 0;
+        String inst;
+        int height;
+        long gen;
+        synchronized (lock) {
+            if (closed || instance.isEmpty() || expectedEpoch != renderEpoch) throw new java.util.concurrent.CancellationException();
+            inst = instance;
+            height = layerHeight;
+            gen = generation.get();
+        }
+        for (int rz = rz0; rz <= rz1; rz++) {
+            for (int rx = rx0; rx <= rx1; rx++) {
+                if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+                int bx = rx * REGION, bz = rz * REGION;
+                int x0 = Math.max(minX, bx), z0 = Math.max(minZ, bz);
+                int x1 = Math.min(maxX, bx + REGION - 1), z1 = Math.min(maxZ, bz + REGION - 1);
+                if (!MapProjection.depthBandIntersects(x0, z0, x1, z1, orientation, firstDepth, lastDepth)) continue;
+
+                Key key = new Key(inst, dim, layer, height, rx, rz);
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    RegionData region;
+                    Availability state;
+                    synchronized (lock) {
+                        if (closed || !active(key, gen) || expectedEpoch != renderEpoch) throw new java.util.concurrent.CancellationException();
+                        region = regions.get(key);
+                        AvailabilityStamp stamp = availability.get(key);
+                        state = stamp == null ? null : stamp.state();
+                    }
+                    if (region == null) {
+                        if (attempt == 0) {
+                            if (state == Availability.EMPTY || state == Availability.READONLY || state == Availability.FAILED) break;
+                            if (!renderTileCache.hasAnyRegionInFootprint(inst, dim, layer, height, bx, bz, bx + REGION - 1, bz + REGION - 1)) break;
+                        }
+                        if (loadRegionForIsoBatch(key, gen, cancelled) == null) break;
+                    }
+                    leaseRenderRegions(workspace, dim, layer, bx, bz, bx + REGION - 1, bz + REGION - 1, true);
+                    try {
+                        List<MapColumn> slice = null;
+                        synchronized (lock) {
+                            RegionData current = regions.get(key);
+                            if (current != null) {
+                                List<MapColumn> captured = new ArrayList<>();
+                                current.columns.collectDepthBand(x0 - bx, z0 - bz, x1 - bx, z1 - bz,
+                                        bx, bz, orientation, firstDepth, lastDepth, captured::add);
+                                slice = captured;
+                            }
+                        }
+                        if (slice == null) {
+                            if (attempt == 1) throw new RegionUnavailableException("region evicted before lease: " + rx + "," + rz);
+                            continue;
+                        }
+                        if (slice.isEmpty()) break;
+                        long sliceSpanBytes = 0;
+                        for (MapColumn c : slice) sliceSpanBytes += RegionColumns.spansBytes(c.spans());
+                        totalSpanBytes = Math.addExact(totalSpanBytes, sliceSpanBytes);
+                        long bytes = Math.addExact(Math.addExact(fixedBytes, Math.multiplyExact((long) result.size() + slice.size(), 256L)), totalSpanBytes);
+                        if (!reserveRenderWorkspace(workspace, bytes, dim, layer, bx, bz, bx + REGION - 1, bz + REGION - 1)) {
+                            throw new RenderWorkspaceException("workspace reservation failed: " + bytes + " " + CpuBudget.usage());
+                        }
+                        colorRenderColumns(slice, Collections.nCopies(slice.size(), key), request);
+                        result.addAll(slice);
+                        break;
+                    } finally {
+                        releaseRenderRegions(workspace);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private RegionData loadRegionForIsoBatch(Key key, long gen, java.util.function.BooleanSupplier cancelled) {
+        RegionData loaded = loadNow(key, gen);
+        if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+        if (loaded == null) {
+            synchronized (lock) {
+                AvailabilityStamp stamp = availability.get(key);
+                if (stamp != null && stamp.state() == Availability.BUDGET) {
+                    throw new RegionUnavailableException("region budget unavailable: " + key.rx + "," + key.rz);
+                }
+            }
+        }
+        return loaded;
+    }
+
+    private void colorRenderColumns(List<MapColumn> result, List<Key> keys, ViewRequest request) {
         for(int from=0;from<result.size();from+=RENDER_COLOR_BATCH) synchronized (lock) {
             Key lastKey=null; RegionData lastRegion=null; int[] yRange=null; boolean openSky=true;
             for(int i=from, end=Math.min(result.size(),from+RENDER_COLOR_BATCH);i<end;i++) {
@@ -1103,7 +1279,7 @@ public final class TerrainEngine implements AutoCloseable {
                 MapColumn litCol = withEffectiveLight(c, k.layer, openSky);
                 int topColor=blockColors.color(litCol,k.layer,k.height,request,(x,z)->nearby(k,region,x,z),yRange[0],yRange[1]);
                 if (!c.hasSpans()) {
-                    result.set(i,c.withColor(topColor));
+                    result.set(i,litCol.withColor(topColor));
                 } else {
                     List<MapColumn.Span> rawSpans=c.spans();
                     List<MapColumn.Span> coloredSpans=new ArrayList<>(rawSpans.size());
@@ -1116,14 +1292,10 @@ public final class TerrainEngine implements AutoCloseable {
                             coloredSpans.add(span.withColor(blockColors.colorSpan(litCol,span,underOverhang,k.layer,k.height,request,yRange[0],yRange[1])));
                         }
                     }
-                    result.set(i,c.withColor(topColor,coloredSpans));
+                    result.set(i,litCol.withColor(topColor,coloredSpans));
                 }
             }
         }
-        return result;
-    }
-    private static long renderDepth(MapColumn c,int orientation) {
-        return MapProjection.isometricDepth(c.x(), c.z(), orientation);
     }
     public record BackfillProgress(boolean running, int completed, int total, int imported, int errors) { }
 
@@ -2060,34 +2232,9 @@ public final class TerrainEngine implements AutoCloseable {
                     pixels = new int[TILE * TILE];
                     if (relightable) lightMap = new byte[TILE * TILE];
                 }
-                int dstBaseX = cx * 256, dstBaseZ = cz * 256;
-                boolean copyLights = relightable && childLights != null && childLights.length == TILE * TILE;
-                for (int lz = 0; lz < 256; lz++) {
-                    int dstRow = (dstBaseZ + lz) * TILE + dstBaseX;
-                    int r0 = (lz * 2) * TILE, r1 = r0 + TILE;
-                    for (int lx = 0; lx < 256; lx++) {
-                        int sx = lx * 2;
-                        int p0 = childPixels[r0 + sx], p1 = childPixels[r0 + sx + 1];
-                        int p2 = childPixels[r1 + sx], p3 = childPixels[r1 + sx + 1];
-                        int a0 = p0 >>> 24, a1 = p1 >>> 24, a2 = p2 >>> 24, a3 = p3 >>> 24;
-                        int sumA = a0 + a1 + a2 + a3;
-                        if (sumA == 0) continue;
-                        int r = ((p0 >> 16 & 255) * a0 + (p1 >> 16 & 255) * a1 + (p2 >> 16 & 255) * a2 + (p3 >> 16 & 255) * a3 + sumA / 2) / sumA;
-                        int g = ((p0 >> 8 & 255) * a0 + (p1 >> 8 & 255) * a1 + (p2 >> 8 & 255) * a2 + (p3 >> 8 & 255) * a3 + sumA / 2) / sumA;
-                        int b = ((p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3 + sumA / 2) / sumA;
-                        int alpha = opaque ? 255 : Math.max(1, (sumA + 2) / 4);
-                        pixels[dstRow + lx] = alpha << 24 | r << 16 | g << 8 | b;
-                        if (copyLights) {
-                            int skySum = 0, popCount = 0, maxBlock = 0;
-                            if (a0 != 0) { int lb = childLights[r0 + sx] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
-                            if (a1 != 0) { int lb = childLights[r0 + sx + 1] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
-                            if (a2 != 0) { int lb = childLights[r1 + sx] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
-                            if (a3 != 0) { int lb = childLights[r1 + sx + 1] & 0xff; skySum += lb >>> 4; maxBlock = Math.max(maxBlock, lb & 0x0f); popCount++; }
-                            int avgSky = (skySum + popCount / 2) / popCount;
-                            lightMap[dstRow + lx] = (byte) ((avgSky << 4) | maxBlock);
-                        }
-                        any = true;
-                    }
+                if (BlockColors.downsampleQuadrant(childPixels, relightable ? childLights : null,
+                        pixels, relightable ? lightMap : null, TILE, cx * 256, cz * 256, opaque)) {
+                    any = true;
                 }
             }
         }
