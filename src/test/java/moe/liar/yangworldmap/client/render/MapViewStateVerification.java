@@ -172,6 +172,14 @@ public final class MapViewStateVerification {
                 && IsometricCache.useLinearFilter(0.75, 0)
                 && IsometricCache.useLinearFilter(0.25, 1),
                 "Isometric texture filter follows effective pixel-to-texel scale across LODs");
+        check(!MapWidgets.useLinearFilter(0.5, 512, 2)
+                && !MapWidgets.useMipmaps(0.75, 512, 1)
+                && MapWidgets.useMipmaps(0.4, 512, 1),
+                "Flat HiDPI zoom sharpness and mipmap cutoff behave properly");
+        check(!IsometricCache.useLinearFilter(0.5, 0, 2)
+                && !IsometricCache.useMipmaps(0.75, 0, 1)
+                && IsometricCache.useMipmaps(0.4, 0, 1),
+                "Isometric HiDPI zoom sharpness and mipmap cutoff behave properly");
         check(WorldMapCanvasWidget.resolveY(null, null, new double[]{10, 20}, false) == null
                 && Double.valueOf(72.0).equals(WorldMapCanvasWidget.resolveY(null, 72.0, new double[]{10, 20}, false))
                 && Double.valueOf(64.0).equals(WorldMapCanvasWidget.resolveY(64, null, new double[]{10, 20}, false))

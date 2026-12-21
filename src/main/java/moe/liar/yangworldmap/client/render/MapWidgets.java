@@ -65,8 +65,21 @@ public final class MapWidgets {
                 lighting);
     }
 
+    static int guiScale() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null && mc.getWindow() != null ? Math.max(1, mc.getWindow().getGuiScale()) : 1;
+    }
+
     static boolean useLinearFilter(double zoom, int sourceSize) {
-        return zoom * (sourceSize / 512.0) < 0.99;
+        return useLinearFilter(zoom, sourceSize, 1);
+    }
+
+    static boolean useLinearFilter(double zoom, int sourceSize, int guiScale) {
+        return zoom * Math.max(1, guiScale) * (sourceSize / 512.0) < 0.99;
+    }
+
+    static boolean useMipmaps(double zoom, int sourceSize, int guiScale) {
+        return zoom * Math.max(1, guiScale) * (sourceSize / 512.0) < 0.5;
     }
 
     /** Intersection with the projection's reference plane, used only as a zoom anchor. */

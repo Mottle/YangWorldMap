@@ -294,7 +294,8 @@ final class MapOverlayRenderer {
         double dMaxX = x + b.width() / 2.0 / zoom;
         double dMaxZ = z + b.height() / 2.0 / zoom;
         pins.nextFrame();
-        List<MapTile> tiles = m.terrain().tiles(dimension, dMinX, dMinZ, dMaxX, dMaxZ, zoom, layer, MapWidgets.viewRequest(m, s, dimension, false));
+        int guiScale = MapWidgets.guiScale();
+        List<MapTile> tiles = m.terrain().tiles(dimension, dMinX, dMinZ, dMaxX, dMaxZ, zoom * guiScale, layer, MapWidgets.viewRequest(m, s, dimension, false));
         pins.hold(m.terrain(), tiles);
         if (layer < 0) UnexploredMapBackground.render(r, b, s);
         else r.fill(b, 0xff22252a);
@@ -304,8 +305,11 @@ final class MapOverlayRenderer {
     static void drawTiles(UiRenderContext r, PixelRect b, List<MapTile> tiles, double x, double z, double zoom) {
         double cx = MapWidgets.cx(b);
         double cy = MapWidgets.cy(b);
+        int guiScale = MapWidgets.guiScale();
         for (MapTile t : tiles) {
-            DynamicMapTexture.setLinearFilter(t.texture(), MapWidgets.useLinearFilter(zoom, t.sourceSize()));
+            DynamicMapTexture.setFilter(t.texture(),
+                    MapWidgets.useLinearFilter(zoom, t.sourceSize(), guiScale),
+                    MapWidgets.useMipmaps(zoom, t.sourceSize(), guiScale));
             float left = (float) (cx + (t.x() - x) * zoom);
             float top = (float) (cy + (t.z() - z) * zoom);
             float right = (float) (cx + (t.x() + (double) t.size() - x) * zoom);

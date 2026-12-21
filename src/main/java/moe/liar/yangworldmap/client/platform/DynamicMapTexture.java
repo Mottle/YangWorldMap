@@ -138,6 +138,7 @@ public final class DynamicMapTexture implements AutoCloseable {
         private final NativeImage pixels;
         private final int mipLevels;
         private boolean linear;
+        private boolean mipmap;
 
         MipmappedMapTexture(Supplier<String> label, NativeImage pixels) {
             this.pixels = pixels;
@@ -152,10 +153,11 @@ public final class DynamicMapTexture implements AutoCloseable {
 
         NativeImage getPixels() { return pixels; }
 
-        void setLinearFilter(boolean linear) {
-            if (this.linear == linear && this.sampler != null) return;
+        void setFilter(boolean linear, boolean mipmap) {
+            if (this.linear == linear && this.mipmap == mipmap && this.sampler != null) return;
             this.linear = linear;
-            this.sampler = RenderSystem.getSamplerCache().getClampToEdge(linear ? FilterMode.LINEAR : FilterMode.NEAREST, linear);
+            this.mipmap = mipmap;
+            this.sampler = RenderSystem.getSamplerCache().getClampToEdge(linear ? FilterMode.LINEAR : FilterMode.NEAREST, linear && mipmap);
         }
 
         void uploadSubRect(int x, int y, int width, int height) {
@@ -286,11 +288,15 @@ public final class DynamicMapTexture implements AutoCloseable {
         }
     }
 
-    public static void setLinearFilter(Identifier id, boolean linear) {
+    public static void setFilter(Identifier id, boolean linear, boolean mipmap) {
         var mc = Minecraft.getInstance();
         if (mc != null && mc.getTextureManager().getTexture(id) instanceof MipmappedMapTexture mipmapped) {
-            mipmapped.setLinearFilter(linear);
+            mipmapped.setFilter(linear, mipmap);
         }
+    }
+
+    public static void setLinearFilter(Identifier id, boolean linear) {
+        setFilter(id, linear, linear);
     }
 
     public static NativeImage pixelsOf(Identifier id) {

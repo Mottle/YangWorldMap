@@ -17,7 +17,7 @@ import net.minecraft.resources.Identifier;
 
 /** Screen-space tiles. All texture operations and cache bookkeeping run on the render thread. */
 final class IsometricCache implements AutoCloseable {
-    private static final int SIZE=512, MAX_PENDING=16, UPLOADS_PER_FRAME=4, SUSPENDED_MAX_TILES=24;
+    private static final int SIZE=512, MAX_LOD=4, MAX_PENDING=16, UPLOADS_PER_FRAME=4, SUSPENDED_MAX_TILES=24;
     static int suspendedMaxTiles() { return SUSPENDED_MAX_TILES; }
     private static final long BYTES=(long)SIZE*SIZE*4;
     private static final AtomicLong IDS=new AtomicLong();
@@ -182,7 +182,8 @@ final class IsometricCache implements AutoCloseable {
     void render(UiRenderContext out,PixelRect bounds,TerrainEngine terrain,String instance,String dimension,MapViewState s,TerrainEngine.ViewRequest request) {
         if(closed || terrain==null || dimension==null) return;
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
-        int lod=Math.max(0,Math.min(4,(int)Math.floor(-Math.log(Math.min(1,s.zoom))/Math.log(2))));
+        double physZoom=s.zoom*MapWidgets.guiScale();
+        int lod=Math.max(0,Math.min(MAX_LOD,(int)Math.floor(-Math.log(Math.min(1,physZoom))/Math.log(2))));
         int[] heights=terrain.recordedHeightBounds(dimension,-1);
         if(heights==null) {
             var level=Minecraft.getInstance().level;
@@ -519,7 +520,7 @@ final class IsometricCache implements AutoCloseable {
         if(positions.put(p,key)==null) adjustAncestors(key,1);
     }
     private void adjustAncestors(Key key,int delta) {
-        for(int lod=key.view.lod+1;lod<=3;lod++) {
+        for(int lod=key.view.lod+1;lod<=MAX_LOD;lod++) {
             int factor=1<<(lod-key.view.lod);
             Position p=position(key.view,lod,Math.floorDiv(key.x,factor),Math.floorDiv(key.y,factor));
             int count=descendants.getOrDefault(p,0)+delta;
@@ -575,7 +576,7 @@ final class IsometricCache implements AutoCloseable {
             }
             return;
         }
-        for(int parent=lod;parent<=3;parent++) {
+        for(int parent=lod;parent<=MAX_LOD;parent++) {
             int factor=1<<(parent-lod);
             Key coarse=selectable(v,parent,Math.floorDiv(x,factor),Math.floorDiv(y,factor));
             if(coarse!=null) { addSelection(result,coarse,lod,x,y); return; }
@@ -620,13 +621,18 @@ final class IsometricCache implements AutoCloseable {
         for(Selection selection:plan) if(coveredBy(selection,center)) return true;
         return false;
     }
-    static boolean useLinearFilter(double zoom,int sourceLod) { return zoom*(1<<sourceLod)<0.99; }
+    static boolean useLinearFilter(double zoom,int sourceLod) { return useLinearFilter(zoom,sourceLod,1); }
+    static boolean useLinearFilter(double zoom,int sourceLod,int guiScale) { return zoom*Math.max(1,guiScale)*(1<<sourceLod)<0.99; }
+    static boolean useMipmaps(double zoom,int sourceLod,int guiScale) { return zoom*Math.max(1,guiScale)*(1<<sourceLod)<0.5; }
     private void drawView(UiRenderContext out,PixelRect b,MapViewState s,View v,List<Selection> plan) {
         double[] center=project(s.centerX,s.centerZ,64,v.orientation,v.heightScale);
         double originX=b.x()+b.width()/2.0-center[0]*s.zoom, originY=b.y()+b.height()/2.0-center[1]*s.zoom;
+        int guiScale=MapWidgets.guiScale();
         for(Selection selection:plan) {
             GpuBudget.touch(selection.tile.account);
-            DynamicMapTexture.setLinearFilter(selection.tile.id, useLinearFilter(s.zoom, selection.source.view.lod));
+            DynamicMapTexture.setFilter(selection.tile.id,
+                    useLinearFilter(s.zoom, selection.source.view.lod, guiScale),
+                    useMipmaps(s.zoom, selection.source.view.lod, guiScale));
             double size=SIZE*s.zoom*(1<<selection.lod);
             float x0=(float)(originX+selection.x*size), x1=(float)(originX+((double)selection.x+1)*size);
             float y0=(float)(originY+selection.y*size), y1=(float)(originY+((double)selection.y+1)*size);
