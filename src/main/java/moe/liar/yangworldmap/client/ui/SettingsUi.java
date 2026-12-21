@@ -14,8 +14,39 @@ import net.minecraft.core.registries.BuiltInRegistries;
 final class SettingsUi {
     private static final String ID="yangworldmap:settings", TARGET="yangworldmap:settings_values", CATEGORIES="setting_categories";
     private static final String PREVIEW="yangworldmap:settings_preset_preview", PREVIEW_ROWS="preset_rows";
+    private static final List<String> DISPLAY_CATEGORIES = List.of("minimap", "worldmap", "cave", "waypoint", "radar", "privacy", "accessibility");
+    private static final Set<String> HIDDEN_KEYS = Set.of(
+        "radar.entityOverrides", "mapType.dimensionModes",
+        "minimap.showTargetArrow", "death.autoNavigate",
+        "terrain.allowedDimensions", "terrain.writeCache", "terrain.recordingRadius",
+        "performance.persistentCache", "performance.updateBudget", "performance.cacheSizeMb", "performance.gpuCacheSizeMb",
+        "profile.confirmDimensionChange", "export.enabled",
+        "mapType.surfaceEnabled", "mapType.caveEnabled",
+        "navigation.enabled", "navigation.clearOnArrival", "navigation.arrivalDistance", "navigation.arrivalHeight",
+        "navigation.measurement", "navigation.routes", "navigation.track"
+    );
+    private static boolean isHidden(String key) {
+        return HIDDEN_KEYS.contains(key) || key.startsWith("minimap.preset.corner.") || key.startsWith("minimap.preset.large.");
+    }
+    private static String displayCategory(SettingDefinition d) {
+        return switch (d.category()) {
+            case "layers", "terrain" -> "worldmap";
+            case "death", "navigation" -> "waypoint";
+            case "player" -> "radar";
+            default -> d.category();
+        };
+    }
+    private static Object resolveChoice(SettingDefinition d, Object incoming) {
+        if (d.choices().isEmpty() || incoming == null) return incoming;
+        String text = String.valueOf(incoming);
+        if (d.choices().contains(text)) return text;
+        for (String choice : d.choices()) {
+            if (UiLabels.choice(choice).equals(text)) return choice;
+        }
+        return text;
+    }
     private static final BindingSchema PREVIEW_SCHEMA=BindingSchema.builder().value("status",String.class,false).action("confirm").action("cancel")
-        .collection(PREVIEW_ROWS,MapSettings.PresetChange.class,"key").field(PREVIEW_ROWS,"key",String.class).field(PREVIEW_ROWS,"requested",String.class).field(PREVIEW_ROWS,"effective",String.class).field(PREVIEW_ROWS,"locked",String.class).field(PREVIEW_ROWS,"limit",String.class).field(PREVIEW_ROWS,"source",String.class).build();
+        .collection(PREVIEW_ROWS,MapSettings.PresetChange.class,"key").field(PREVIEW_ROWS,"key",String.class).field(PREVIEW_ROWS,"value",String.class).field(PREVIEW_ROWS,"note",String.class).build();
     private static final BindingSchema SCHEMA=BindingSchema.builder()
         .value("query",String.class,true).value("category",String.class,true).value("categories",List.class,false)
         .value("properties",Map.class,true).value("info",String.class,false).value("scope",String.class,false)
@@ -35,11 +66,8 @@ final class SettingsUi {
         if ("changes".equals(node.id())) {
             var columns = List.of(
                     Map.of("field", "key", "label", t("setting").getString(), "width", -1),
-                    Map.of("field", "requested", "label", t("requested").getString(), "width", 58),
-                    Map.of("field", "effective", "label", t("effective").getString(), "width", 58),
-                    Map.of("field", "locked", "label", t("locked").getString(), "width", 44),
-                    Map.of("field", "limit", "label", t("limit").getString(), "width", 72),
-                    Map.of("field", "source", "label", t("source").getString(), "width", 54));
+                    Map.of("field", "value", "label", t("preset_col_value").getString(), "width", 80),
+                    Map.of("field", "note", "label", t("preset_col_note").getString(), "width", 120));
             return node.withProperty("columns", columns);
         }
         return node.children().isEmpty() ? node : node.withChildren(node.children().stream().map(SettingsUi::configure).toList());
@@ -47,7 +75,18 @@ final class SettingsUi {
     static void open(){MapUi.openDocument(ID,bindings(true));}
     private static BindingContext presetPreview(List<MapSettings.PresetChange> changes,java.util.function.Supplier<String> confirm){
         class Rows implements ItemSource<MapSettings.PresetChange>{public long version(){return 0;}public List<MapSettings.PresetChange> items(){return changes;}public String keyOf(MapSettings.PresetChange p){return p.key();}
-            public Object field(MapSettings.PresetChange p,String name){var e=p.effective();return switch(name){case "key"->labelText(p.key());case "requested"->UiLabels.choice(String.valueOf(p.after()));case "effective"->UiLabels.choice(String.valueOf(e.value()));case "locked"->e.locked()?t("locked").getString():"";case "limit"->(e.min()!=null||e.max()!=null?"["+Objects.toString(e.min(),"−∞")+", "+Objects.toString(e.max(),"∞")+"] ":"")+(e.allowed().isEmpty()?"":e.allowed()+" ")+Objects.toString(e.reason(),"");case "source"->e.source();default->"";};}}
+            public Object field(MapSettings.PresetChange p,String name){var e=p.effective();return switch(name){
+                case "key"->labelText(p.key());
+                case "value"->UiLabels.settingValue(e.value());
+                case "note"->{
+                    if (e.locked()) yield t("setting_locked_reason").getString();
+                    String range = e.min()!=null||e.max()!=null?"["+Objects.toString(e.min(),"−∞")+", "+Objects.toString(e.max(),"∞")+"] ":"";
+                    String allowed = e.allowed().isEmpty()?"":e.allowed().stream().map(UiLabels::settingValue).collect(java.util.stream.Collectors.joining(" / "))+" ";
+                    String reason = Objects.toString(e.reason(),"");
+                    yield (range+allowed+reason).trim();
+                }
+                default->"";
+            };}}
         String[] status={changes.stream().anyMatch(p->p.effective().locked())?t("setting_locked").getString():""};
         return BindingContext.builder(PREVIEW_SCHEMA).source(PREVIEW_ROWS,MapSettings.PresetChange.class,new Rows()).value("status",String.class,()->status[0])
             .action("confirm",a->{String error=confirm.get();if(error!=null&&!error.isEmpty()){status[0]=error;return;}moe.liar.yangworldmap.client.platform.UiWindows.closeActive();}).action("cancel",a->moe.liar.yangworldmap.client.platform.UiWindows.closeActive()).build();
@@ -65,8 +104,17 @@ final class SettingsUi {
             String label(String key){return labelText(key);}
             Map<String,Object> values(){syncWorld();Map<String,Object> values=new LinkedHashMap<>();names.clear();for(var d:registry().values())if(matches(d)){
                 String name=label(d.key());if(names.containsKey(name))name=name+" ("+d.key()+")";names.put(name,d.key());
-                Object value=staged.containsKey(d.key())?staged.get(d.key()):live?client().settings().effective(d.key(),world?client().instanceId():null,client().dimension()).requested():d.defaultValue();values.put(name,value);
+                Object value=staged.containsKey(d.key())?staged.get(d.key()):live?client().settings().effective(d.key(),world?client().instanceId():null,client().dimension()).requested():d.defaultValue();
+                if(!d.choices().isEmpty()&&value!=null)value=UiLabels.choice(String.valueOf(value));
+                values.put(name,value);
             }return values;}
+            List<String> visibleCategories(){
+                Set<String> present=new HashSet<>();
+                for(var d:registry().values()) if(!isHidden(d.key())) present.add(displayCategory(d));
+                List<String> ordered=new ArrayList<>();
+                for(String c:DISPLAY_CATEGORIES) if(present.contains(c)) ordered.add(c);
+                return ordered;
+            }
             String categoryLabel(){return Component.translatableWithFallback("yangworldmap.category."+category,category).getString();}
             String displayInfo(){
                 String status=Objects.toString(info,"");
@@ -74,22 +122,28 @@ final class SettingsUi {
                 String resetScope=t("reset_page").getString()+" · "+categoryLabel();
                 return status.isBlank()?resetScope:resetScope+" · "+status;
             }
-            boolean matches(SettingDefinition d){return(category.isEmpty()||!query.isBlank()||category.equals(d.category()))&&(query.isBlank()||(label(d.key())+" "+d.key()).toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT)));}
+            boolean matches(SettingDefinition d){return !isHidden(d.key())&&(category.isEmpty()||!query.isBlank()||category.equals(displayCategory(d)))&&(query.isBlank()||(label(d.key())+" "+d.key()).toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT)));}
             @Override public List<PropertySpec> properties(String target){if(!TARGET.equals(target))return null;values();List<PropertySpec> specs=new ArrayList<>();for(var entry:names.entrySet()){
                 var d=registry().get(entry.getValue());var e=live?client().settings().effective(d.key(),client().instanceId(),client().dimension()):null;
                 // Players see why a value is locked or which range it accepts; sources and raw limits stay internal.
                 String description=e!=null&&e.locked()?t("setting_locked_reason").getString()+(e.reason()==null||e.reason().isBlank()?"":" · "+e.reason())
                         :d.min()!=null&&d.max()!=null?Component.translatable("yangworldmap.ui.setting_range",WaypointDraft.format(e!=null&&e.min() instanceof Number n?n.doubleValue():d.min()),WaypointDraft.format(e!=null&&e.max() instanceof Number n?n.doubleValue():d.max())).getString():"";
                 PropertyKind kind=d.defaultValue() instanceof Boolean?PropertyKind.BOOLEAN:d.defaultValue() instanceof Integer?PropertyKind.INTEGER:d.defaultValue() instanceof Number?PropertyKind.DECIMAL:d.choices().isEmpty()?PropertyKind.STRING:PropertyKind.CHOICE;
-                var spec=PropertySpec.builder(entry.getKey(),kind).defaultValue(d.defaultValue()).description(description);
+                Object defaultVal=!d.choices().isEmpty()&&d.defaultValue()!=null?UiLabels.choice(String.valueOf(d.defaultValue())):d.defaultValue();
+                var spec=PropertySpec.builder(entry.getKey(),kind).defaultValue(defaultVal).description(description);
                 Double min=d.min(),max=d.max();
                 if(e!=null&&e.min() instanceof Number bound)min=bound.doubleValue();
                 if(e!=null&&e.max() instanceof Number bound)max=bound.doubleValue();
-                if(min!=null&&max!=null)spec.range(min,max);if(!d.choices().isEmpty())spec.choices((e!=null&&!e.allowed().isEmpty()?e.allowed().stream().map(String::valueOf).toList():d.choices()).toArray(String[]::new));specs.add(spec.build());
+                if(min!=null&&max!=null)spec.range(min,max);
+                if(!d.choices().isEmpty()){
+                    var rawChoices=e!=null&&!e.allowed().isEmpty()?e.allowed().stream().map(String::valueOf).toList():d.choices();
+                    spec.choices(rawChoices.stream().map(UiLabels::choice).toArray(String[]::new));
+                }
+                specs.add(spec.build());
             }return specs;}
             @Override public boolean writable(String target,String property){String key=names.get(property);return !live||key!=null&&!client().settings().effective(key,client().instanceId(),client().dimension()).locked();}
             /** Edits take effect immediately, like vanilla options; there is no separate apply step. */
-            void write(Map value){if(syncWorld())return;Map<String,Object> pending=new LinkedHashMap<>();for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))&&!Objects.equals(current(key),e.getValue()))pending.put(key,e.getValue());}if(!pending.isEmpty()&&live)save(pending);}
+            void write(Map value){if(syncWorld())return;Map<String,Object> pending=new LinkedHashMap<>();for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))){Object resolved=resolveChoice(registry().get(key),e.getValue());if(!Objects.equals(current(key),resolved))pending.put(key,resolved);}}if(!pending.isEmpty()&&live)save(pending);}
             Object current(String key){syncWorld();return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,world?client().instanceId():null,client().dimension()).requested():registry().get(key).defaultValue();}
             void apply(){ save(staged); }
             boolean save(Map<String,Object> edits){
@@ -111,7 +165,7 @@ final class SettingsUi {
                 return true;
             }
             void resetSelected(){var c=client();if(c==null||!registry().containsKey(selectedKey))return;syncWorld();try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());if(c.settings().effective(selectedKey,c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(selectedKey));c.settings().saveEdit(world?c.instanceId():null,c.instanceId(),c.dimension(),selectedKey,null,true);staged.remove(selectedKey);info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
-            void reset(){var c=client();if(c==null)return;syncWorld();if(!Objects.equals(confirmResetCategory,category)){confirmResetCategory=category;info=t("reset_confirm").getString()+(query.isBlank()?"":" · "+categoryLabel());return;}confirmResetCategory=null;try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());var keys=registry().values().stream().filter(d->category.equals(d.category())).map(SettingDefinition::key).toList();c.settings().saveResets(world?c.instanceId():null,c.instanceId(),c.dimension(),keys);staged.clear();info=t("saved").getString()+(query.isBlank()?" · "+categoryLabel():"");MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
+            void reset(){var c=client();if(c==null)return;syncWorld();if(!Objects.equals(confirmResetCategory,category)){confirmResetCategory=category;info=t("reset_confirm").getString()+(query.isBlank()?"":" · "+categoryLabel());return;}confirmResetCategory=null;try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());var keys=new ArrayList<>(registry().values().stream().filter(d->!isHidden(d.key())&&category.equals(displayCategory(d))).map(SettingDefinition::key).toList());if("radar".equals(category))keys.add("radar.entityOverrides");c.settings().saveResets(world?c.instanceId():null,c.instanceId(),c.dimension(),keys);staged.clear();info=t("saved").getString()+(query.isBlank()?" · "+categoryLabel():"");MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
 
         }
         State s=new State();
@@ -135,7 +189,7 @@ final class SettingsUi {
         };
         TreeSource<String> categories=new TreeSource<>(){
             public long version(){return s.categoryRevision;}
-            public List<String> roots(){return s.registry().values().stream().map(SettingDefinition::category).distinct().toList();}
+            public List<String> roots(){return s.visibleCategories();}
             public String keyOf(String item){return item;} public List<String> children(String item){return List.of();} public boolean expanded(String item){return false;}
             public Object field(String item,String name){return name.equals("key")?item:(item.equals(s.category)?"» ":"   ")+Component.translatableWithFallback("yangworldmap.category."+item,item).getString();}
         };
@@ -146,7 +200,7 @@ final class SettingsUi {
             // Searching looks across every category.
             .value("query",String.class,MutableValue.of(()->s.query,v->{if(!Objects.equals(s.query,v)){s.query=v;s.info="";s.confirmResetCategory=null;}}))
             .value("category",String.class,MutableValue.of(()->s.category,v->{if(!Objects.equals(s.category,v)){s.category=v;s.categoryRevision++;s.info="";s.confirmResetCategory=null;}}))
-            .value("categories",List.class,()->s.registry().values().stream().map(SettingDefinition::category).distinct().map(k->Map.of("value",k,"label",Component.translatableWithFallback("yangworldmap.category."+k,k))).toList())
+            .value("categories",List.class,()->s.visibleCategories().stream().map(k->Map.of("value",k,"label",Component.translatableWithFallback("yangworldmap.category."+k,k))).toList())
             .value("properties",Map.class,MutableValue.of(s::values,s::write)).value("info",String.class,s::displayInfo)
             .value("scope",String.class,()->t(s.world?"world_scope":"global_scope").getString())
             .value("preset",String.class,MutableValue.of(()->s.preset,v->s.preset=v))

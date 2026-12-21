@@ -55,7 +55,7 @@ final class WaypointManagerUi {
     private static List<Map<String,Object>> menuItems() { return menuItems(false); }
     private static List<Map<String,Object>> menuItems(boolean trash) {
         var items = new ArrayList<Map<String,Object>>();
-        for (String id : List.of("selectAll","clear","undo","sortDistance","-","cancelNavigation","teleport","-","trash","toggle","move","toggleGroup","file","-","processed","archive","permanent","retry"))
+        for (String id : List.of("selectAll","clear","undo","sortDistance","-","teleport","-","trash","toggle","toggleGroup"))
             items.add(id.equals("-") ? Map.of("separator",true) : Map.of("id",id,"label",t(switch(id) { case "trash" -> trash ? "back_to_waypoints" : "recycle_bin"; case "toggle" -> "toggle_visible"; case "move" -> "move_short"; default -> "menu."+id; }).getString()));
         return items;
     }

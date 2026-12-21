@@ -152,7 +152,7 @@ public final class MapUi {
                 .listener("root", dev.fallacy.lib.ui.event.UiEventType.KEY_DOWN, e -> {
                     if(!live) return;
                     String focused=e.view().focusedNodeId();
-                    boolean textFocus="search".equals(focused) || "manager_path".equals(focused);
+                    boolean textFocus="search".equals(focused);
                     if(e.original().isEscape()) {
                         String activeDim = STATE.dimension != null ? STATE.dimension : MapClient.get().dimension();
                         if(textFocus) e.view().requestFocus("canvas");
@@ -185,8 +185,8 @@ public final class MapUi {
                         else return message[0];
                     }
                     String cursor = STATE.status;
-                    String map = profile.isEmpty() ? instance : profile + " / " + instance;
-                    return cursor.isEmpty() ? map : cursor + "   ·   " + map;
+                    if (!cursor.isEmpty()) return cursor;
+                    return profile.isEmpty() ? instance : profile + " / " + instance;
                 })
                 .value("admin", Boolean.class, () -> live && MapClient.get().administrator())
                 .value("dimension",String.class,MutableValue.of(() -> live && STATE.dimension != null ? STATE.dimension : dimension[0],v -> { dimension[0]=v; if(live && v!=null) { STATE.setDimension(v); setMessage.accept(""); } }))
@@ -225,7 +225,6 @@ public final class MapUi {
                         + java.util.stream.Stream.of("map","create","follow","help","rotate_left","rotate_right","layer_up","layer_down","zoom_in","zoom_out","pan_left","pan_right","pan_up","pan_down","names")
                                 .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n"))
                         + "\n" + Component.translatable("yangworldmap.ui.help_jump_ctrl",moe.liar.yangworldmap.client.MapKeys.get("jump").getTranslatedKeyMessage()).getString()
-                        + "\n" + text("help_chunk_select").getString()
                         + "\n\n[" + text("help_hud_keys").getString() + "]\n"
                         + java.util.stream.Stream.of("manager","enlarge","range_up","range_down","hide","mode","preset","instant","layout")
                                 .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n")))

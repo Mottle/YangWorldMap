@@ -643,7 +643,7 @@
   "yangworldmap.ui.hud_global_overridden": "当前世界的覆盖设置优先于所有世界设置",
   "yangworldmap.ui.hud_enlarge_detail": "看清细节",
   "yangworldmap.ui.hud_enlarge_area": "扩大视野",
-  "yangworldmap.ui.help_intro": "左键拖动浏览 · 滚轮缩放\n右键标点或导航 · 双击居中\n跟随时缩放仍保持玩家居中；拖动后进入自由浏览。",
+  "yangworldmap.ui.help_intro": "左键拖动浏览 · 滚轮缩放\n右键标点、传送或分享 · 双击居中\n跟随时缩放仍保持玩家居中；拖动后进入自由浏览。",
   "yangworldmap.ui.help_jump_ctrl": "Ctrl + %s：搜索地点或跳转坐标",
   "yangworldmap.ui.following_player": "跟随玩家",
   "yangworldmap.ui.free_browsing": "自由浏览",
@@ -765,5 +765,12 @@
   "yangworldmap.ui.exploration.export_scale": "缩略倍数",
   "yangworldmap.ui.exploration.export_scanning_bounds": "正在扫描已探索区域…",
   "yangworldmap.ui.fit_explored": "居中全部已探索范围",
-  "yangworldmap.ui.menu.sortDistance": "按距离 / 名称排序"
+  "yangworldmap.ui.menu.sortDistance": "按距离 / 名称排序",
+  "yangworldmap.ui.distance_direction": "距离 %1$s m · %2$s",
+  "yangworldmap.ui.choice.range": "按高度范围",
+  "yangworldmap.ui.choice.layer": "仅当前层",
+  "yangworldmap.ui.choice.all": "全部高度",
+  "yangworldmap.ui.choice.on": "开启",
+  "yangworldmap.ui.preset_col_value": "目标值",
+  "yangworldmap.ui.preset_col_note": "说明"
 }

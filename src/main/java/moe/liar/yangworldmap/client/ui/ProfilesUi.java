@@ -280,47 +280,12 @@ final class ProfilesUi {
             }
 
             String details(WorldProfile p, boolean paths) throws Exception {
-                StringBuilder out = new StringBuilder(p.name)
-                        .append('\n')
-                        .append(text("profile_bindings", "Bindings"))
-                        .append(": ")
-                        .append(p.bindings)
-                        .append('\n');
+                StringBuilder out = new StringBuilder(p.name).append('\n');
                 var c = MapClient.get();
+                String wpLabel = text("usage_waypoints", "Waypoints");
                 for (var i : p.instances) {
-                    out.append("\n")
-                            .append(i.name)
-                            .append(" · ")
-                            .append(String.join(", ", i.fingerprints.keySet()))
-                            .append('\n');
-                    for (var w : c.data().loadWaypoints(i.id)) {
-                        out.append("  ")
-                                .append(w.name)
-                                .append(" ( ")
-                                .append(UiLabels.dimension(w.dimension))
-                                .append(" )\n");
-                    }
-                    if (paths) {
-                        for (Path f : files(TerrainLayout.instanceDir(c.root(), i.id))) {
-                            out.append("  ").append(f.getFileName()).append('\n');
-                        }
-                        Path terrain = TerrainLayout.terrainOwnerDir(c.root(), i.id);
-                        long surface = 0;
-                        long cave = 0;
-                        for (Path f : files(terrain)) {
-                            if (terrain.relativize(f).toString().replace('\\', '/').contains("/surface/")) surface++;
-                            else cave++;
-                        }
-                        out.append("  ")
-                                .append(text("usage_surface", "Surface"))
-                                .append(": ")
-                                .append(surface)
-                                .append("; ")
-                                .append(text("usage_cave", "Cave"))
-                                .append(": ")
-                                .append(cave)
-                                .append('\n');
-                    }
+                    long count = c.data().loadWaypoints(i.id).stream().filter(w -> w.deletedAt == 0).count();
+                    out.append("  ").append(i.name).append(" · ").append(wpLabel).append(' ').append(count).append('\n');
                 }
                 return out.toString();
             }

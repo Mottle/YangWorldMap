@@ -492,7 +492,7 @@
             "type": "fallacy:column",
             "layout": {
               "columnSpan": 304,
-              "rowSpan": 46
+              "rowSpan": 20
             },
             "props": {
               "gap": 6,
@@ -523,83 +523,6 @@
                     "mode": "write"
                   }
                 }
-              },
-              {
-                "id": "advanced_row",
-                "type": "fallacy:row",
-                "layout": {
-                  "columnSpan": 304,
-                  "rowSpan": 20
-                },
-                "props": {
-                  "gap": 4
-                },
-                "children": [
-                  {
-                    "id": "type_field",
-                    "type": "fallacy:dropdown",
-                    "layout": {
-                      "columnSpan": 100,
-                      "rowSpan": 20
-                    },
-                    "props": {
-                      "tooltip": {
-                        "translate": "yangworldmap.ui.type"
-                      }
-                    },
-                    "bindings": {
-                      "value": {
-                        "source": "type",
-                        "mode": "write"
-                      },
-                      "options": {
-                        "source": "types",
-                        "mode": "read"
-                      }
-                    }
-                  },
-                  {
-                    "id": "layer_field",
-                    "type": "fallacy:text_field",
-                    "layout": {
-                      "columnSpan": 60,
-                      "rowSpan": 20
-                    },
-                    "props": {
-                      "tooltip": {
-                        "translate": "yangworldmap.ui.layer"
-                      },
-                      "placeholder": {
-                        "translate": "yangworldmap.ui.layer_placeholder"
-                      }
-                    },
-                    "bindings": {
-                      "value": {
-                        "source": "layer",
-                        "mode": "write"
-                      }
-                    }
-                  },
-                  {
-                    "id": "processed_toggle",
-                    "type": "fallacy:toggle",
-                    "layout": {
-                      "columnSpan": 80,
-                      "rowSpan": 16
-                    },
-                    "props": {
-                      "text": {
-                        "translate": "yangworldmap.ui.processed"
-                      }
-                    },
-                    "bindings": {
-                      "value": {
-                        "source": "processed",
-                        "mode": "write"
-                      }
-                    }
-                  }
-                ]
               }
             ]
           },

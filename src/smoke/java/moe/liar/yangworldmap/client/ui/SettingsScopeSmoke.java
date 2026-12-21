@@ -80,7 +80,7 @@ public final class SettingsScopeSmoke {
 
             ui.write("query", "mapType");
             var searchResults = values(ui);
-            require(Objects.equals(searchResults.get(propertyName(searchResults, "worldmap.mapType")), "cave"), "Search did not include another category");
+            require(Objects.equals(searchResults.get(propertyName(searchResults, "worldmap.mapType")), UiLabels.choice("cave")), "Search did not include another category");
             String category = Component.translatableWithFallback("yangworldmap.category.minimap", "minimap").getString();
             require(ui.read("info", String.class).contains(category), "Search did not identify the reset category");
             edit(ui, "worldmap.mapType", "surface");

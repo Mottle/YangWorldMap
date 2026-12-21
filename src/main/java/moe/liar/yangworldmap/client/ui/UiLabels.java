@@ -2,7 +2,9 @@ package moe.liar.yangworldmap.client.ui;
 
 import moe.liar.yangworldmap.core.WaypointManager;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 
 /** Built-in stored group names remain stable across client language changes. */
 public final class UiLabels {
@@ -42,9 +44,27 @@ public final class UiLabels {
             case "top_left", "top_right", "bottom_left", "bottom_right" -> Component.translatableWithFallback("yangworldmap.ui." + norm, raw).getString();
             case "detail" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_detail", raw).getString();
             case "area" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_area", raw).getString();
-            case "square", "circle", "custom", "show", "fade", "hide", "texture", "vanilla", "map", "force", "limit", "default", "relative", "absolute", "off" ->
+            case "square", "circle", "custom", "show", "fade", "hide", "texture", "vanilla", "map", "force", "limit", "default", "relative", "absolute", "off", "on", "range", "layer", "all" ->
                     Component.translatableWithFallback("yangworldmap.ui.choice." + norm, raw).getString();
+            case "zh_cn" -> "简体中文";
+            case "en_us" -> "English";
             default -> raw;
         };
+    }
+    public static String entityType(String id) {
+        if (id == null || id.isBlank()) return "";
+        Identifier parsed = Identifier.tryParse(id);
+        if (parsed == null) return id;
+        return BuiltInRegistries.ENTITY_TYPE.getOptional(parsed)
+                .map(type -> type.getDescription().getString())
+                .orElse(id);
+    }
+    public static String waypointType(String type) {
+        if (type == null || type.isBlank() || "normal".equals(type)) return "";
+        return Component.translatableWithFallback("yangworldmap.ui.waypoint_type." + type, type).getString();
+    }
+    public static String settingValue(Object value) {
+        if (value instanceof Boolean b) return choice(b ? "on" : "off");
+        return choice(String.valueOf(value));
     }
 }

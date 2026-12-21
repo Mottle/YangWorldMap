@@ -519,25 +519,6 @@
                         },
                         "children": [
                           {
-                            "id": "result_target",
-                            "type": "fallacy:button",
-                            "layout": {
-                              "columnSpan": 60,
-                              "rowSpan": 20
-                            },
-                            "props": {
-                              "grow": 1,
-                              "shrink": 1,
-                              "minWidth": 30,
-                              "text": {
-                                "translate": "yangworldmap.ui.navigate"
-                              }
-                            },
-                            "events": {
-                              "activate": "targetResult"
-                            }
-                          },
-                          {
                             "id": "result_edit",
                             "type": "fallacy:button",
                             "layout": {
@@ -581,29 +562,6 @@
                         ]
                       },
                       {
-                        "id": "manager_portals",
-                        "type": "fallacy:button",
-                        "layout": {
-                          "columnSpan": 220,
-                          "rowSpan": 20
-                        },
-                        "props": {
-                          "shrink": 0,
-                          "text": {
-                            "translate": "yangworldmap.ui.link_portals"
-                          }
-                        },
-                        "bindings": {
-                          "collapsed": {
-                            "source": "wp_portalHidden",
-                            "mode": "read"
-                          }
-                        },
-                        "events": {
-                          "activate": "wp_portals"
-                        }
-                      },
-                      {
                         "id": "manager_status",
                         "type": "fallacy:text_block",
                         "layout": {
@@ -623,122 +581,6 @@
                             "mode": "read"
                           }
                         }
-                      },
-                      {
-                        "id": "manager_move_target",
-                        "type": "fallacy:dropdown",
-                        "layout": {
-                          "columnSpan": 220,
-                          "rowSpan": 22
-                        },
-                        "props": {
-                          "shrink": 0,
-                          "tooltip": {
-                            "translate": "yangworldmap.ui.move_group"
-                          }
-                        },
-                        "bindings": {
-                          "value": {
-                            "source": "wp_group",
-                            "mode": "write"
-                          },
-                          "options": {
-                            "source": "wp_moveTargets",
-                            "mode": "read"
-                          }
-                        }
-                      },
-                      {
-                        "id": "manager_file",
-                        "type": "fallacy:column",
-                        "layout": {
-                          "columnSpan": 220,
-                          "rowSpan": 45
-                        },
-                        "props": {
-                          "gap": 5,
-                          "shrink": 0,
-                          "alignment": "stretch"
-                        },
-                        "bindings": {
-                          "collapsed": {
-                            "source": "wp_fileHidden",
-                            "mode": "read"
-                          }
-                        },
-                        "children": [
-                          {
-                            "id": "manager_path",
-                            "type": "fallacy:text_field",
-                            "layout": {
-                              "columnSpan": 220,
-                              "rowSpan": 20
-                            },
-                            "props": {
-                              "placeholder": {
-                                "translate": "yangworldmap.ui.waypoint_file"
-                              }
-                            },
-                            "bindings": {
-                              "value": {
-                                "source": "wp_path",
-                                "mode": "write"
-                              }
-                            }
-                          },
-                          {
-                            "id": "manager_file_actions",
-                            "type": "fallacy:row",
-                            "layout": {
-                              "columnSpan": 220,
-                              "rowSpan": 20
-                            },
-                            "props": {
-                              "gap": 5,
-                              "shrink": 0
-                            },
-                            "children": [
-                              {
-                                "id": "manager_import",
-                                "type": "fallacy:button",
-                                "layout": {
-                                  "columnSpan": 60,
-                                  "rowSpan": 20
-                                },
-                                "props": {
-                                  "grow": 1,
-                                  "shrink": 1,
-                                  "minWidth": 30,
-                                  "text": {
-                                    "translate": "yangworldmap.ui.import_preview"
-                                  }
-                                },
-                                "events": {
-                                  "activate": "wp_import"
-                                }
-                              },
-                              {
-                                "id": "manager_export",
-                                "type": "fallacy:button",
-                                "layout": {
-                                  "columnSpan": 60,
-                                  "rowSpan": 20
-                                },
-                                "props": {
-                                  "grow": 1,
-                                  "shrink": 1,
-                                  "minWidth": 30,
-                                  "text": {
-                                    "translate": "yangworldmap.ui.export"
-                                  }
-                                },
-                                "events": {
-                                  "activate": "wp_export"
-                                }
-                              }
-                            ]
-                          }
-                        ]
                       }
                     ]
                   }

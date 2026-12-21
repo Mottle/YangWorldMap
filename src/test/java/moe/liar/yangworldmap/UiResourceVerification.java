@@ -84,40 +84,32 @@ public final class UiResourceVerification {
                         || sidebarScroll.row()<sidebarBounds.row()+8))
                     throw new AssertionError("Sidebar scroll viewport must fit with padding: "+width+"x"+height+" "+sidebarBounds+" "+sidebarScroll);
                 if(sidebar) {
-                    List<String> stackedIds=new ArrayList<>(List.of("manager_header","groups","results","selected_actions"));
-                    if(portal) stackedIds.add("manager_portals");
-                    stackedIds.addAll(List.of("manager_status","manager_move_target"));
+                    List<String> stackedIds=List.of("manager_header","groups","results","selected_actions","manager_status");
                     for(int i=0;i+1<stackedIds.size();i++) {
                         var first=findAbsolute(layout,stackedIds.get(i),0,0);
                         var second=findAbsolute(layout,stackedIds.get(i+1),0,0);
                         if(second.row()-(first.row()+first.rowSpan())<5)
                             throw new AssertionError("Sidebar controls too cramped between "+stackedIds.get(i)+" and "+stackedIds.get(i+1)+": "+first+" "+second);
                     }
-                    var bTarget=findAbsolute(layout,"result_target",0,0);
                     var bEdit=findAbsolute(layout,"result_edit",0,0);
                     var bDelete=findAbsolute(layout,"manager_delete",0,0);
-                    if(bEdit.column()-(bTarget.column()+bTarget.columnSpan())<4 || bDelete.column()-(bEdit.column()+bEdit.columnSpan())<4)
-                        throw new AssertionError("Sidebar action buttons must keep comfortable horizontal spacing: "+bTarget+" "+bEdit+" "+bDelete);
+                    if(bDelete.column()-(bEdit.column()+bEdit.columnSpan())<4)
+                        throw new AssertionError("Sidebar action buttons must keep comfortable horizontal spacing: "+bEdit+" "+bDelete);
                 }
-                for(String id:List.of("result_target","result_edit","manager_delete")) {
+                for(String id:List.of("result_edit","manager_delete")) {
                     var button=findAbsolute(layout,id,0,0);
                     if(!contains(actions,button) || button.columnSpan()<40)throw new AssertionError("Sidebar action clipped: "+width+" "+id+" "+button);
                 }
                 if(sidebar && width==427 && height==240) {
                     var managerStatus=findAbsolute(layout,"manager_status",0,0);
-                    var portalButton=findAbsolute(layout,"manager_portals",0,0);
-                    if(resultsBounds.rowSpan()<56 || managerStatus.rowSpan()<20
-                            || portal && portalButton.rowSpan()<20
-                            || overlaps(actions,managerStatus) || portal && (overlaps(actions,portalButton) || overlaps(portalButton,managerStatus)))
-                        throw new AssertionError("Navigation feedback and recovery must not overlap: "+actions+" "+portalButton+" "+managerStatus);
+                    if(resultsBounds.rowSpan()<56 || managerStatus.rowSpan()<20 || overlaps(actions,managerStatus))
+                        throw new AssertionError("Sidebar feedback must not overlap: "+actions+" "+managerStatus);
                 }
                 if(sidebar && width==600 && height==400) {
                     var managerStatus=findAbsolute(layout,"manager_status",0,0);
-                    var portalButton=findAbsolute(layout,"manager_portals",0,0);
                     if(resultsBounds.rowSpan()<56 || !contains(sidebarScroll,resultsBounds) || !contains(sidebarScroll,actions) || !contains(sidebarScroll,managerStatus) || managerStatus.rowSpan()<20
-                            || portal && (!contains(sidebarScroll,portalButton) || portalButton.rowSpan()<20)
-                            || overlaps(actions,managerStatus) || portal && (overlaps(actions,portalButton) || overlaps(portalButton,managerStatus)))
-                        throw new AssertionError("Navigation feedback and recovery must fit at 600x400 without scrolling or overlap: "+sidebarScroll+" "+actions+" "+portalButton+" "+managerStatus);
+                            || overlaps(actions,managerStatus))
+                        throw new AssertionError("Sidebar feedback must fit at 600x400 without scrolling or overlap: "+sidebarScroll+" "+actions+" "+managerStatus);
                 }
                 int fixedColumnWidth=0,flexColumns=0;
                 for(Object raw:(List<?>)findBox(layout,"results").node().props().get("columns")) {
@@ -198,10 +190,10 @@ public final class UiResourceVerification {
                 }
             }
             if(document.id().equals("yangworldmap:exploration")) {
-                var exportDoc = document.withRoot(projectExplorationPage(document.root(), "export"));
                 for(int[] size:List.of(new int[]{360,170},new int[]{420,224},new int[]{427,220})) {
-                    for (var doc : List.of(document, exportDoc)) {
-                        var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(doc.root(),size[0],size[1],
+                    for (String page : List.of("layers", "export", "track")) {
+                        var pageDoc = document.withRoot(projectExplorationPage(document.root(), page));
+                        var layout=dev.fallacy.lib.ui.layout.LayoutEngine.layout(pageDoc.root(),size[0],size[1],
                                 type->Widgets.require(type).layoutKind(),type->Widgets.require(type).acceptsAllocatedSize());
                         checkActionBounds(layout);
                     }

@@ -174,8 +174,9 @@ public final class WaypointEditor {
                 if (!Double.isFinite(dx) || !Double.isFinite(dz)) return text("distance_unavailable").getString();
             } catch (NumberFormatException ex) { return text("distance_unavailable").getString(); }
             double angle = (Math.toDegrees(Math.atan2(dx, -dz)) + 360) % 360;
-            MapClient c = MapClient.get();
-            return Component.translatable("yangworldmap.ui.distance_direction_layer", String.format(java.util.Locale.ROOT,"%.1f",Math.hypot(dx,dz)), String.format(java.util.Locale.ROOT,"%.0f",angle), c == null ? "—" : c.layer()).getString();
+            String[] directions = {"n", "ne", "e", "se", "s", "sw", "w", "nw"};
+            String dir = UiLabels.direction(directions[Math.floorMod((int) Math.round(angle / 45.0), 8)]);
+            return Component.translatable("yangworldmap.ui.distance_direction", String.format(java.util.Locale.ROOT, "%.1f", Math.hypot(dx, dz)), dir).getString();
         };
         b.value("distance", String.class, distance::get);
         b.value("footer", String.class, () -> error[0].isEmpty() ? distance.get() : "⚠ " + error[0]);

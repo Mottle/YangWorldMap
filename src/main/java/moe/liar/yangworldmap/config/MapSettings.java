@@ -454,7 +454,7 @@ public final class MapSettings {
         put(m,"radar.entityOverrides","",null,null,List.of());
         add(m,"waypoint",true,"enabled","showOnMap","showOnMinimap","worldMarkers","sharing","recognizeCoordinates"); add(m,"waypoint",false,"beams","showAllNames"); integer(m,"waypoint.maxDisplayDistance",1024,0,1000000);
         decimal(m,"waypoint.nameAngleDegrees",5,0,180); integer(m,"waypoint.maxWorldMarkers",64,1,4096);
-        add(m,"death",true,"autoCreate","autoNavigate"); integer(m,"death.keepCount",10,0,10000);
+        add(m,"death",true,"autoCreate"); add(m,"death",false,"autoNavigate"); integer(m,"death.keepCount",10,0,10000);
         add(m,"navigation",true,"enabled","clearOnArrival"); add(m,"navigation",false,"measurement","routes","track","teleport"); integer(m,"navigation.arrivalDistance",5,0,1024); integer(m,"navigation.arrivalHeight",4,0,1024);
         add(m,"layers",false,"slimeChunks","height","biome","light","unlit"); add(m,"export",true,"enabled");
         add(m,"performance",true,"persistentCache"); integer(m,"performance.updateBudget",4,1,1000);

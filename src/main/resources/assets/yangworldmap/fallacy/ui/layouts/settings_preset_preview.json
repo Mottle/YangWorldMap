@@ -89,38 +89,17 @@
                   }
                 },
                 {
-                  "width": 58,
-                  "field": "requested",
+                  "width": 80,
+                  "field": "value",
                   "label": {
-                    "translate": "yangworldmap.ui.requested"
+                    "translate": "yangworldmap.ui.preset_col_value"
                   }
                 },
                 {
-                  "width": 58,
-                  "field": "effective",
+                  "width": 120,
+                  "field": "note",
                   "label": {
-                    "translate": "yangworldmap.ui.effective"
-                  }
-                },
-                {
-                  "width": 44,
-                  "field": "locked",
-                  "label": {
-                    "translate": "yangworldmap.ui.locked"
-                  }
-                },
-                {
-                  "width": 72,
-                  "field": "limit",
-                  "label": {
-                    "translate": "yangworldmap.ui.limit"
-                  }
-                },
-                {
-                  "width": 54,
-                  "field": "source",
-                  "label": {
-                    "translate": "yangworldmap.ui.source"
+                    "translate": "yangworldmap.ui.preset_col_note"
                   }
                 }
               ]

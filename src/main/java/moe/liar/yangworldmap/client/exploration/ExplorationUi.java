@@ -45,7 +45,7 @@ public final class ExplorationUi {
         event.registerDefinition(moe.liar.yangworldmap.client.ui.BundledLayouts.load("exploration"), SCHEMA);
         event.registerPreview(ID, () -> bindings(new MapViewState(), false));
     }
-    public static void open(MapViewState state) { openPage(state, "measure"); }
+    public static void open(MapViewState state) { openPage(state, "layers"); }
     public static void openPortals(MapViewState state) { openPage(state, "portal"); }
     public static void openExport(MapViewState state, int minX, int minZ, int maxX, int maxZ) {
         Objects.requireNonNull(state).pendingExportBounds = new int[]{minX, minZ, maxX, maxZ};
@@ -56,7 +56,7 @@ public final class ExplorationUi {
         ClientUi.open(moe.liar.yangworldmap.client.ui.FallacyContextMenuBinder.prepare(dev.fallacy.lib.ui.document.UiDocuments.resolve(ID),context),context);
     }
     private static BindingContext bindings(MapViewState view, boolean live) {
-        return bindings(view, live, "measure");
+        return bindings(view, live, "layers");
     }
     private static BindingContext bindings(MapViewState view, boolean live, String initialPage) {
         class State {
@@ -214,7 +214,7 @@ public final class ExplorationUi {
             .value("legendSource", String.class, () -> t("legend_source").getString())
             .value("legendHeight", String.class, () -> t("legend_height").getString())
             .value("legend", String.class, () -> t("legend").getString() + " · " + (view.chunkGrid ? "✓ " : "○ ") + t("chunk").getString() + " · " + (view.regionGrid ? "✓ " : "○ ") + t("region").getString() + " · " + (view.showWaypoints ? "✓ " : "○ ") + t("waypoints").getString() + " · " + (view.showRadar ? "✓ " : "○ ") + t("radar").getString());
-        b.value("page", String.class, MutableValue.of(() -> s.page, v -> { s.confirmTrackClear = false; s.page = v == null || v.isBlank() ? "measure" : v; }))
+        b.value("page", String.class, MutableValue.of(() -> s.page, v -> { s.confirmTrackClear = false; s.page = v == null || v.isBlank() ? "layers" : v; }))
          .value("measureHint", String.class, () -> t("measure_hint").getString()).value("portalHint", String.class, () -> t("portal_hint").getString()).value("exportHint", String.class, () -> t("export_hint").getString());
         for (String p : PAGES) b.value("hide_" + p, Boolean.class, () -> !p.equals(s.page));
         b.value("hide_point", Boolean.class, () -> !Set.of("measure", "route", "portal").contains(s.page));
