@@ -344,6 +344,7 @@ public final class MapUi {
     /** Entries of the map's "more" menu. Built when the map opens, so admin-only rows follow the connection. */
     private static java.util.List<java.util.Map<String,Object>> menuItems(MapClient client) {
         var items=new java.util.ArrayList<java.util.Map<String,Object>>();
+        items.add(java.util.Map.of("id","fit_explored","label",text("fit_explored").getString()));
         items.add(java.util.Map.of("id","profiles","label",text("profiles").getString()));
         items.add(java.util.Map.of("id","tools","label",text("tools").getString()));
         items.add(java.util.Map.of("id","settings","label",text("settings").getString()));
@@ -354,6 +355,24 @@ public final class MapUi {
     }
     private static void menu(String id) {
         switch(id) {
+            case "fit_explored" -> {
+                MapClient c = MapClient.get();
+                if (c != null && c.active()) {
+                    String instId = c.instanceId();
+                    String dim = STATE.dimension == null ? c.dimension() : STATE.dimension;
+                    int layer = STATE.displayedLayer();
+                    c.terrain().recordedHorizontalBoundsAsync(dim, layer).whenComplete((bounds, err) -> net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                        MapClient current = MapClient.getIfInitialized();
+                        String activeDim = STATE.dimension == null ? (current == null ? null : current.dimension()) : STATE.dimension;
+                        if (current == null || !current.active() || !java.util.Objects.equals(instId, current.instanceId())
+                                || !java.util.Objects.equals(dim, activeDim) || layer != STATE.displayedLayer()) {
+                            return;
+                        }
+                        if (err != null || bounds == null) c.notify("yangworldmap.ui.exploration.no_explored_bounds", "", "info");
+                        else STATE.fitBounds(bounds[0], bounds[1], bounds[2], bounds[3], STATE.canvasBounds);
+                    }));
+                }
+            }
             case "profiles" -> openProfiles();
             case "tools" -> ExplorationUi.open(STATE);
             case "settings" -> openSettings();

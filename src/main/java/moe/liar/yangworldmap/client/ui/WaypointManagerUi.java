@@ -55,7 +55,7 @@ final class WaypointManagerUi {
     private static List<Map<String,Object>> menuItems() { return menuItems(false); }
     private static List<Map<String,Object>> menuItems(boolean trash) {
         var items = new ArrayList<Map<String,Object>>();
-        for (String id : List.of("selectAll","clear","undo","-","cancelNavigation","teleport","-","trash","toggle","move","toggleGroup","file","-","processed","archive","permanent","retry"))
+        for (String id : List.of("selectAll","clear","undo","sortDistance","-","cancelNavigation","teleport","-","trash","toggle","move","toggleGroup","file","-","processed","archive","permanent","retry"))
             items.add(id.equals("-") ? Map.of("separator",true) : Map.of("id",id,"label",t(switch(id) { case "trash" -> trash ? "back_to_waypoints" : "recycle_bin"; case "toggle" -> "toggle_visible"; case "move" -> "move_short"; default -> "menu."+id; }).getString()));
         return items;
     }
@@ -98,7 +98,7 @@ final class WaypointManagerUi {
                                    java.util.function.Consumer<Waypoint> edit, Runnable portals, Runnable selectionCleared, boolean mapOrder) {
         class State implements ItemSource<Waypoint> {
             String query="", group="", filter="", selected, message="", path="";
-            boolean trash, fileOpen, portalNeeded;
+            boolean trash, fileOpen, portalNeeded, sortByDistance;
             long revision;
             long observed = Long.MIN_VALUE;
             final Set<String> checked=new LinkedHashSet<>(), deleted=new LinkedHashSet<>();
@@ -111,7 +111,16 @@ final class WaypointManagerUi {
                 var matching=MapClient.get().waypoints().stream().filter(p -> (p.deletedAt != 0)==trash)
                         .filter(p -> filter.isEmpty() || Objects.equals(filter,p.group))
                         .filter(p -> (Objects.toString(p.name,"")+" "+Objects.toString(p.group,"")+" "+UiLabels.group(p.group)+" "+Objects.toString(p.note,"")).toLowerCase(Locale.ROOT).contains(q));
-                if(mapOrder) matching=matching.sorted(Comparator.comparing((Waypoint p) -> Objects.toString(p.group,"")).thenComparing(p -> Objects.toString(p.name,"")));
+                if (sortByDistance && live) {
+                    var pos = MapClient.get().currentPosition();
+                    if (pos != null) {
+                        matching = matching.sorted(Comparator
+                                .comparingInt((Waypoint p) -> Objects.equals(pos.dimension(), p.dimension) ? 0 : 1)
+                                .thenComparingDouble(p -> Math.hypot(p.x - pos.x(), p.z - pos.z())));
+                    }
+                } else if (mapOrder) {
+                    matching = matching.sorted(Comparator.comparing((Waypoint p) -> Objects.toString(p.group,"")).thenComparing(p -> Objects.toString(p.name,"")));
+                }
                 cache=matching.toList();
                 Set<String> visibleIds = new HashSet<>(cache.size() * 2);
                 for (Waypoint p : cache) if (p.id != null) visibleIds.add(p.id);
@@ -186,6 +195,7 @@ final class WaypointManagerUi {
             void menu(String id, dev.fallacy.lib.ui.binding.ActionContext action) {
                 switch(id) {
                     case "file" -> fileOpen=!fileOpen;
+                    case "sortDistance" -> { sortByDistance = !sortByDistance; refresh(); }
                     default -> { if (context != null) context.invoke(id, action); }
                 }
             }

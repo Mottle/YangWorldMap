@@ -761,5 +761,9 @@
   "yangworldmap.ui.exploration.export_explored": "Explored",
   "yangworldmap.ui.exploration.export_explored_tip": "Fill bounds covering all recorded regions",
   "yangworldmap.ui.exploration.explored_bounds_filled": "Filled explored bounds",
-  "yangworldmap.ui.exploration.no_explored_bounds": "No recorded terrain for this layer"
+  "yangworldmap.ui.exploration.no_explored_bounds": "No recorded terrain for this layer",
+  "yangworldmap.ui.exploration.export_scale": "Scale",
+  "yangworldmap.ui.exploration.export_scanning_bounds": "Scanning explored regions…",
+  "yangworldmap.ui.fit_explored": "Fit all explored",
+  "yangworldmap.ui.menu.sortDistance": "Sort by distance / name"
 }

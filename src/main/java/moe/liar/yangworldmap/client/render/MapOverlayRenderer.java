@@ -403,6 +403,12 @@ final class MapOverlayRenderer {
         renderPlayerArrow(c, batch, r, b, m, s, d);
     }
 
+    private static double[] flatViewBounds(PixelRect b, MapViewState s, double pad) {
+        double hw = b.width() / 2.0 / s.zoom + pad;
+        double hh = b.height() / 2.0 / s.zoom + pad;
+        return new double[]{s.centerX - hw, s.centerX + hw, s.centerZ - hh, s.centerZ + hh};
+    }
+
     private static void renderFlatOverlays(GuiQuadBatch batch, UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String d) {
         double cxCenter = MapWidgets.cx(b);
         double cyCenter = MapWidgets.cy(b);
@@ -457,21 +463,26 @@ final class MapOverlayRenderer {
             }
         }
         if (s.showTrack && MapWidgets.bool(m, "navigation.track", d)) {
+            double[] vb = flatViewBounds(b, s, 32.0 / Math.max(0.01, s.zoom));
+            TrackCursor cur = new TrackCursor();
+            TrackLineSink sink = (x0, y0, x1, y1) -> batch.line(b, x0, y0, x1, y1, 0xff65c4ed);
             for (var segment : m.track().segments) {
-                for (int i = 1; i < segment.size(); i++) {
-                    var a = segment.get(i - 1);
+                int n = segment.size();
+                if (n < 2) continue;
+                cur.reset();
+                for (int i = 0; i < n; i++) {
                     var p = segment.get(i);
-                    if (Objects.equals(a.dimension(), d) && Objects.equals(p.dimension(), d)) {
-                        double[] aa = MapWidgets.point(b, s, a.x(), a.z(), a.y());
-                        double[] pp = MapWidgets.point(b, s, p.x(), p.z(), p.y());
-                        batch.line(b, aa[0], aa[1], pp[0], pp[1], 0xff65c4ed);
-                    }
+                    emitTrackSegment(cur, Objects.equals(p.dimension(), d), i == n - 1,
+                            p.x(), p.z(), vb[0], vb[1], vb[2], vb[3], 2.0,
+                            s.centerX, s.centerZ, s.zoom, cxCenter, cyCenter, sink);
                 }
             }
         }
         if (s.showClaims) {
+            double[] vb = flatViewBounds(b, s, 0);
             for (var claim : m.claims()) {
                 if (!Objects.equals(claim.dimension(), d)) continue;
+                if (claim.maxX() + 1 < vb[0] || claim.minX() > vb[1] || claim.maxZ() + 1 < vb[2] || claim.minZ() > vb[3]) continue;
                 int x0 = MapWidgets.ir(cxCenter + (claim.minX() - s.centerX) * s.zoom);
                 int y0 = MapWidgets.ir(cyCenter + (claim.minZ() - s.centerZ) * s.zoom);
                 int x1 = MapWidgets.ir(cxCenter + (claim.maxX() + 1 - s.centerX) * s.zoom);
@@ -486,6 +497,86 @@ final class MapOverlayRenderer {
                 }
             }
         }
+    }
+
+    @FunctionalInterface
+    interface TrackLineSink {
+        void line(double x0, double y0, double x1, double y1);
+    }
+
+    static final class TrackCursor {
+        boolean hasPrev;
+        boolean prevVisible;
+        double lastWorldX, lastWorldZ;
+        double lastDrawnX = Double.NaN, lastDrawnY = Double.NaN;
+
+        void reset() {
+            hasPrev = false;
+            prevVisible = false;
+            lastDrawnX = Double.NaN;
+            lastDrawnY = Double.NaN;
+        }
+    }
+
+    static void emitTrackSegment(TrackCursor cur, boolean sameDim, boolean isLast,
+                                 double px, double pz,
+                                 double viewMinX, double viewMaxX, double viewMinZ, double viewMaxZ,
+                                 double minSegPx, double centerX, double centerZ, double zoom,
+                                 double cxCenter, double cyCenter, TrackLineSink sink) {
+        if (!sameDim) {
+            cur.reset();
+            return;
+        }
+        boolean inView = px >= viewMinX && px <= viewMaxX && pz >= viewMinZ && pz <= viewMaxZ;
+        double sx = cxCenter + (px - centerX) * zoom;
+        double sy = cyCenter + (pz - centerZ) * zoom;
+        if (!cur.hasPrev) {
+            if (inView) {
+                cur.lastDrawnX = sx;
+                cur.lastDrawnY = sy;
+            }
+            cur.hasPrev = true;
+            cur.prevVisible = inView;
+            cur.lastWorldX = px;
+            cur.lastWorldZ = pz;
+            return;
+        }
+        if (!inView && !cur.prevVisible) {
+            boolean crosses = !(Math.max(cur.lastWorldX, px) < viewMinX || Math.min(cur.lastWorldX, px) > viewMaxX
+                    || Math.max(cur.lastWorldZ, pz) < viewMinZ || Math.min(cur.lastWorldZ, pz) > viewMaxZ);
+            if (crosses) {
+                double psx = cxCenter + (cur.lastWorldX - centerX) * zoom;
+                double psy = cyCenter + (cur.lastWorldZ - centerZ) * zoom;
+                sink.line(psx, psy, sx, sy);
+            }
+            cur.lastDrawnX = Double.NaN;
+            cur.lastDrawnY = Double.NaN;
+        } else if (!cur.prevVisible) {
+            double psx = cxCenter + (cur.lastWorldX - centerX) * zoom;
+            double psy = cyCenter + (cur.lastWorldZ - centerZ) * zoom;
+            sink.line(psx, psy, sx, sy);
+            cur.lastDrawnX = sx;
+            cur.lastDrawnY = sy;
+        } else {
+            boolean isEnd = isLast || !inView;
+            if (Double.isNaN(cur.lastDrawnX)) {
+                cur.lastDrawnX = cxCenter + (cur.lastWorldX - centerX) * zoom;
+                cur.lastDrawnY = cyCenter + (cur.lastWorldZ - centerZ) * zoom;
+            }
+            if (isEnd || Math.hypot(sx - cur.lastDrawnX, sy - cur.lastDrawnY) >= minSegPx) {
+                sink.line(cur.lastDrawnX, cur.lastDrawnY, sx, sy);
+                if (inView) {
+                    cur.lastDrawnX = sx;
+                    cur.lastDrawnY = sy;
+                } else {
+                    cur.lastDrawnX = Double.NaN;
+                    cur.lastDrawnY = Double.NaN;
+                }
+            }
+        }
+        cur.prevVisible = inView;
+        cur.lastWorldX = px;
+        cur.lastWorldZ = pz;
     }
 
     private static void renderMeasurement(GuiQuadBatch batch, UiRenderContext r, PixelRect b, MapViewState s, String d) {
@@ -582,8 +673,11 @@ final class MapOverlayRenderer {
                                         MapClient m, MapViewState s, String d, List<PixelRect> labels) {
         Waypoint target = MapWidgets.target(m, d);
         boolean declutter = s.zoom < 0.25;
-        List<double[]> placedMarkers = declutter ? new ArrayList<>() : null;
+        double[] vb = s.isometric ? null : flatViewBounds(b, s, 16.0 / Math.max(0.01, s.zoom));
+        // Track cluster representatives (sx, sy, hiddenCount) when zoomed out.
+        List<double[]> clusters = declutter ? new ArrayList<>() : null;
         for (Waypoint w : shownPoints(m, s, d, false)) {
+            if (vb != null && (w.x < vb[0] || w.x > vb[1] || w.z < vb[2] || w.z > vb[3])) continue;
             double[] p = MapWidgets.point(b, s, w.x, w.z, w.y);
             if (!b.contains(p[0], p[1])) continue;
             boolean selected = s.selectedWaypoint != null && Objects.equals(w.id, s.selectedWaypoint.id);
@@ -591,15 +685,16 @@ final class MapOverlayRenderer {
             boolean priority = w == target || selected || hovered;
             if (declutter && !priority) {
                 boolean crowded = false;
-                for (double[] existing : placedMarkers) {
-                    if (Math.hypot(p[0] - existing[0], p[1] - existing[1]) < 6.0) {
+                for (double[] existing : clusters) {
+                    if (Math.hypot(p[0] - existing[0], p[1] - existing[1]) < 8.0) {
+                        existing[2] += 1;
                         crowded = true;
                         break;
                     }
                 }
                 if (crowded) continue;
             }
-            if (placedMarkers != null) placedMarkers.add(p);
+            if (clusters != null) clusters.add(new double[]{p[0], p[1], 0});
             if (selected || hovered) {
                 batch.rectOutline(MapWidgets.ir(p[0]) - 8, MapWidgets.ir(p[1]) - 8, 17, 17, 1, selected ? 0xffffd45a : 0xff70dfff);
             }
@@ -637,6 +732,23 @@ final class MapOverlayRenderer {
                         r.text(finalLabel, finalLx, finalLy, 0xffffffff, true);
                     });
                 }
+            }
+        }
+        if (clusters != null) {
+            for (double[] cl : clusters) {
+                int extra = (int) cl[2];
+                if (extra <= 0) continue;
+                String badge = "+" + extra;
+                int bx = MapWidgets.ir(cl[0]) + 4;
+                int by = MapWidgets.ir(cl[1]) - 8;
+                int bw = Minecraft.getInstance().font.width(badge) + 2;
+                if (bx + bw > b.right() - 1) bx = MapWidgets.ir(cl[0]) - bw - 3;
+                if (by < b.y() + 1) by = MapWidgets.ir(cl[1]) + 4;
+                int finalBx = bx, finalBy = by;
+                batch.defer(() -> {
+                    r.fill(finalBx - 1, finalBy - 1, bw, r.fontHeight() + 1, 0xc0101318);
+                    r.text(badge, finalBx, finalBy, 0xffffe082, true);
+                });
             }
         }
     }

@@ -31,6 +31,7 @@ public final class ExplorationUi {
         BindingSchema.Builder b = BindingSchema.builder().value("status", String.class, false).value("selection", String.class, false).value("measurement", String.class, false).value("legend", String.class, false).value("legendSource", String.class, false).value("legendHeight", String.class, false).value("snapshot", String.class, false).value("canTeleport", Boolean.class, false).value("estimate", String.class, false);
         for (String f : FIELDS) b.value(f, String.class, true);
         b.value("pointId", String.class, true).value("routeId", String.class, true).value("routePointId", String.class, true)
+         .value("exportScale", String.class, true)
          .value("pointOptions", List.class, false).value("routeOptions", List.class, false).value("routePointOptions", List.class, false);
         b.value("page", String.class, true).value("measureHint", String.class, false).value("portalHint", String.class, false).value("exportHint", String.class, false);
         for (String p : PAGES) b.value("hide_" + p, Boolean.class, false);
@@ -59,7 +60,7 @@ public final class ExplorationUi {
     }
     private static BindingContext bindings(MapViewState view, boolean live, String initialPage) {
         class State {
-            String name = "", minX = "0", minZ = "0", maxX = "255", maxZ = "255", status = "";
+            String name = "", minX = "0", minZ = "0", maxX = "255", maxZ = "255", status = "", exportScale = "1";
             String pointId="", routeId="", page=initialPage; int routePoint = -1;
             String portal;
             String snapshotInstance;
@@ -109,8 +110,12 @@ public final class ExplorationUi {
                 for (int i = 1; i < measurement.size(); i++) { Waypoint a = measurement.get(i-1), b = measurement.get(i); if (!Objects.equals(a.dimension,b.dimension)) { connected = false; three = false; continue; } h += Math.hypot(a.x-b.x,a.z-b.z); var v = Route.distance3d(a,b); if (v.isPresent()) d += v.getAsDouble(); else three = false; }
                 return t("measurement").getString() + ": " + measurement.size() + " · " + String.format(Locale.ROOT,"%.1f", h) + " m" + (three ? String.format(Locale.ROOT," · 3D %.1f m",d) : "") + (connected ? "" : " · " + t("dimension_break").getString());
             }
+            int parsedScale() {
+                try { return TerrainEngine.normalizeExportScale(Integer.parseInt(exportScale.trim())); }
+                catch (RuntimeException ignored) { return 1; }
+            }
             int[] bounds() { int a = Integer.parseInt(minX.trim()), b = Integer.parseInt(minZ.trim()), c = Integer.parseInt(maxX.trim()), d = Integer.parseInt(maxZ.trim()); if (a > c || b > d) throw new IllegalArgumentException(); return new int[]{a,b,c,d}; }
-            String estimate() { try { int[] b = bounds(); long w = (long)b[2]-b[0]+1, h = (long)b[3]-b[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) return t("too_large").getString(); return t("estimate").getString() + ": " + w + " × " + h + " px · " + String.format(Locale.ROOT,"%.1f MiB", w*h*4.0/1048576); } catch (RuntimeException e) { return t("invalid_bounds").getString(); } }
+            String estimate() { try { int[] b = bounds(); int sc = parsedScale(); long w = ((long)b[2]-b[0]+1+sc-1)/sc, h = ((long)b[3]-b[1]+1+sc-1)/sc; if (w > TerrainEngine.MAX_EXPORT_PIXELS || h > TerrainEngine.MAX_EXPORT_PIXELS || w*h > TerrainEngine.MAX_EXPORT_PIXELS) return t("too_large").getString(); return t("estimate").getString() + ": " + w + " × " + h + " px (1:" + sc + ") · " + String.format(Locale.ROOT,"%.1f MiB", w*h*4.0/1048576); } catch (RuntimeException e) { return t("invalid_bounds").getString(); } }
             void save() { client().saveJourney(); }
             boolean toggle(String key) {
                 MapClient c = client();
@@ -183,7 +188,7 @@ public final class ExplorationUi {
                         if (seg.size() >= 2) polylines.add(new TerrainEngine.ExportPolyline(seg, 0xf2b33d, 2.0f));
                     }
                 }
-                return new TerrainEngine.ExportOptions(effective, exportChunkGrid, exportRegionGrid, markers, claims, polylines);
+                return new TerrainEngine.ExportOptions(effective, exportChunkGrid, exportRegionGrid, markers, claims, polylines, parsedScale());
             }
         }
         State s = new State();
@@ -193,6 +198,7 @@ public final class ExplorationUi {
             .value("minZ", String.class, MutableValue.of(() -> s.minZ, v -> s.minZ = v))
             .value("maxX", String.class, MutableValue.of(() -> s.maxX, v -> s.maxX = v))
             .value("maxZ", String.class, MutableValue.of(() -> s.maxZ, v -> s.maxZ = v))
+            .value("exportScale", String.class, MutableValue.of(() -> s.exportScale, v -> s.exportScale = v == null || v.isBlank() ? "1" : v))
             .value("status", String.class, () -> {
                 MapClient c = s.client();
                 if (c != null && s.export != null) {
@@ -238,8 +244,35 @@ public final class ExplorationUi {
          .action("portalLink", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c == null || c.readOnly() || p == null || s.portal == null) return; Waypoint first = c.waypoints().stream().filter(w -> w.id.equals(s.portal) && w.deletedAt == 0).findFirst().orElse(null); if (first == null || first == p || Objects.equals(first.dimension,p.dimension) || first.linkedPortalId != null || p.linkedPortalId != null) { s.message("portal_invalid"); return; } first.linkedPortalId = p.id; p.linkedPortalId = first.id; first.type = "portal"; p.type = "portal"; c.markWaypointsChanged(); if (c.saveAllWaypoints()) { s.portal = null; s.message("saved"); } else s.message("save_failed"); })
          .action("portalNavigate", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && !c.navigateViaPortal(p)) s.message("portal_route_missing"); })
          .action("teleport", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && c.canTeleport(p) && c.teleportTo(p)) c.notify("yangworldmap.ui.exploration.teleported", p.name, "success"); })
-         .action("exportExplored", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || (view.dimension != null && !view.dimension.equals(c.dimension()))) return; int[] bounds = c.terrain().recordedHorizontalBounds(c.dimension(), c.caveMode() ? c.layer() : -1); if (bounds == null) { s.message("no_explored_bounds"); return; } s.minX = Integer.toString(bounds[0]); s.minZ = Integer.toString(bounds[1]); s.maxX = Integer.toString(bounds[2]); s.maxZ = Integer.toString(bounds[3]); s.message("explored_bounds_filled"); })
-         .action("export", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled") || view.dimension != null && !view.dimension.equals(c.dimension()) || c.terrain().exportProgress().running() || s.export != null && !s.export.isDone()) return; try { int[] v = s.bounds(); long w = (long)v[2]-v[0]+1, h = (long)v[3]-v[1]+1; if (w > 64000000 || h > 64000000 || w*h > 64000000) throw new IllegalArgumentException(); Path dir = c.root().resolve("exports"); Files.createDirectories(dir); Path out = dir.resolve("region-" + UUID.randomUUID() + ".png"); s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1, v[0],v[1],v[2],v[3], s.buildExportOptions(c)); s.message("exporting"); CompletableFuture<Path> task = s.export; task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> { if (s.export != task) return; if (error == null) s.status = t("saved").getString() + ": " + path; else s.message(task.isCancelled() ? "cancelled" : "export_failed"); })); } catch (Exception e) { s.message("invalid_bounds"); } })
+         .action("exportExplored", a -> {
+             MapClient c = s.client();
+             if (c == null || !c.active() || !s.planar() || (view.dimension != null && !view.dimension.equals(c.dimension()))) return;
+             s.message("export_scanning_bounds");
+             String instId = c.instanceId();
+             String dim = c.dimension();
+             int targetLayer = c.caveMode() ? c.layer() : -1;
+             c.terrain().recordedHorizontalBoundsAsync(dim, targetLayer).whenComplete((bounds, err) -> net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                 MapClient current = s.client();
+                 if (current == null || !current.active() || !Objects.equals(instId, current.instanceId())
+                         || !Objects.equals(dim, current.dimension()) || targetLayer != (current.caveMode() ? current.layer() : -1)) {
+                     return;
+                 }
+                 if (err != null || bounds == null) { s.message("no_explored_bounds"); return; }
+                 s.minX = Integer.toString(bounds[0]); s.minZ = Integer.toString(bounds[1]);
+                 s.maxX = Integer.toString(bounds[2]); s.maxZ = Integer.toString(bounds[3]);
+                 long w = (long) bounds[2] - bounds[0] + 1, h = (long) bounds[3] - bounds[1] + 1;
+                 long maxDim = Math.max(w, h);
+                 int chosen = 1;
+                 for (int candidate : new int[]{1, 2, 4, 8}) {
+                     chosen = candidate;
+                     long ow = (w + candidate - 1) / candidate, oh = (h + candidate - 1) / candidate;
+                     if (ow * oh * 4L <= (48L << 20) && maxDim / candidate <= 8192) break;
+                 }
+                 s.exportScale = Integer.toString(chosen);
+                 s.message("explored_bounds_filled");
+             }));
+         })
+         .action("export", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled") || view.dimension != null && !view.dimension.equals(c.dimension()) || c.terrain().exportProgress().running() || s.export != null && !s.export.isDone()) return; try { int[] v = s.bounds(); int sc = s.parsedScale(); long w = ((long)v[2]-v[0]+1+sc-1)/sc, h = ((long)v[3]-v[1]+1+sc-1)/sc; if (w > TerrainEngine.MAX_EXPORT_PIXELS || h > TerrainEngine.MAX_EXPORT_PIXELS || w*h > TerrainEngine.MAX_EXPORT_PIXELS) throw new IllegalArgumentException(); Path dir = c.root().resolve("exports"); Files.createDirectories(dir); Path out = dir.resolve("region-" + UUID.randomUUID() + ".png"); s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1, v[0],v[1],v[2],v[3], s.buildExportOptions(c)); s.message("exporting"); CompletableFuture<Path> task = s.export; task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> { if (s.export != task) return; if (error == null) s.status = t("saved").getString() + ": " + path; else s.message(task.isCancelled() ? "cancelled" : "export_failed"); })); } catch (Exception e) { s.message("invalid_bounds"); } })
          .action("cancel", a -> { if (s.export != null) s.export.cancel(false); })
          .action("chunk", a -> view.chunkGrid = !view.chunkGrid).action("region", a -> view.regionGrid = !view.regionGrid)
          .action("waypoints", a -> view.showWaypoints = !view.showWaypoints).action("radar", a -> view.showRadar = !view.showRadar)

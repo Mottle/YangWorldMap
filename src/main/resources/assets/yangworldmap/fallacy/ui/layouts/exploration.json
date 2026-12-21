@@ -1432,6 +1432,42 @@
                         "mode": "write"
                       }
                     }
+                  },
+                  {
+                    "id": "exp_scale_label",
+                    "type": "fallacy:label",
+                    "layout": {
+                      "columnSpan": 48,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "text": {
+                        "translate": "yangworldmap.ui.exploration.export_scale"
+                      }
+                    }
+                  },
+                  {
+                    "id": "exp_scale",
+                    "type": "fallacy:dropdown",
+                    "layout": {
+                      "columnSpan": 44,
+                      "rowSpan": 16
+                    },
+                    "props": {
+                      "shrink": 0,
+                      "options": [
+                        "1",
+                        "2",
+                        "4",
+                        "8"
+                      ]
+                    },
+                    "bindings": {
+                      "value": {
+                        "source": "exportScale",
+                        "mode": "write"
+                      }
+                    }
                   }
                 ]
               },

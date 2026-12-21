@@ -96,8 +96,27 @@ public final class MapViewState {
     }
     public final List<Route> routes = new ArrayList<>();
 
+    public static final double MAX_WORLD_COORD = 30_000_000.0;
+    private static double clampCoord(double v) { return Math.max(-MAX_WORLD_COORD, Math.min(MAX_WORLD_COORD, v)); }
+
     public void center(double x, double z) {
-        if (Double.isFinite(x) && Double.isFinite(z)) { zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0; centerX = x; centerZ = z; following = false; }
+        if (Double.isFinite(x) && Double.isFinite(z)) {
+            zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0;
+            centerX = clampCoord(x); centerZ = clampCoord(z); following = false;
+        }
+    }
+    /** Centers and zooms the camera to fit the inclusive world block rectangle inside {@code bounds}. */
+    public void fitBounds(int minX, int minZ, int maxX, int maxZ, dev.fallacy.lib.ui.layout.PixelRect bounds) {
+        if (maxX < minX || maxZ < minZ) return;
+        double worldW = Math.max(1.0, (double) maxX - minX + 1.0);
+        double worldH = Math.max(1.0, (double) maxZ - minZ + 1.0);
+        double viewW = bounds != null && bounds.width() > 0 ? bounds.width() * 0.92 : 640.0;
+        double viewH = bounds != null && bounds.height() > 0 ? bounds.height() * 0.92 : 360.0;
+        double target = isometric
+                ? Math.min(viewW / (worldW * 2.0 + worldH * 2.0), viewH / (worldW + worldH))
+                : Math.min(viewW / worldW, viewH / worldH);
+        setZoom(target);
+        center((minX + (double) maxX + 1.0) * 0.5, (minZ + (double) maxZ + 1.0) * 0.5);
     }
     public void follow() { zoomActive = false; panVelX = panVelZ = 0; lastMotionAt = 0; following = true; }
     public void stopInertia() { panVelX = panVelZ = 0; lastMotionAt = 0; }
@@ -126,17 +145,17 @@ public final class MapViewState {
             double sy = (heldPanY / len) * speed * dt;
             if (isometric) {
                 double[] p = MapProjection.unrotate((sy + sx / 2.0) / 2.0, (sy - sx / 2.0) / 2.0, orientation);
-                centerX += p[0]; centerZ += p[1];
+                centerX = clampCoord(centerX + p[0]); centerZ = clampCoord(centerZ + p[1]);
             } else {
-                centerX += sx; centerZ += sy;
+                centerX = clampCoord(centerX + sx); centerZ = clampCoord(centerZ + sy);
             }
             following = false;
             zoomActive = false;
             return;
         }
         if (panVelX != 0 || panVelZ != 0) {
-            centerX += panVelX * dt;
-            centerZ += panVelZ * dt;
+            centerX = clampCoord(centerX + panVelX * dt);
+            centerZ = clampCoord(centerZ + panVelZ * dt);
             double decay = Math.exp(-8.0 * dt);
             panVelX *= decay;
             panVelZ *= decay;
@@ -153,8 +172,8 @@ public final class MapViewState {
     void followPosition(double x, Double y, double z) {
         double height = isometric && y != null && Double.isFinite(y) ? (y - MapProjection.REFERENCE_Y) * heightScale : 0;
         double[] d = MapProjection.rotate(height, height, -orientation);
-        centerX = x - d[0];
-        centerZ = z - d[1];
+        centerX = clampCoord(x - d[0]);
+        centerZ = clampCoord(z - d[1]);
     }
     private static MapClient client() {
         return net.minecraft.client.Minecraft.getInstance() == null ? null : MapClient.get();
@@ -167,7 +186,7 @@ public final class MapViewState {
         if(pos!=null) followPosition(pos.x(),pos.y(),pos.z());
         follow();
     }
-    public double minZoom() { return isometric ? 0.125 : 0.015625; }
+    public double minZoom() { return isometric ? 0.0625 : 0.015625; }
     public void zoomFollowing(double target, boolean smooth) {
         target=Math.max(minZoom(),Math.min(32,target));
         panVelX = panVelZ = 0; lastMotionAt = 0;
@@ -196,7 +215,7 @@ public final class MapViewState {
         else {
             if (previous != null && Double.isFinite(centerX) && Double.isFinite(centerZ)) {
                 double ratio = dimensionCoordinateScale(client, previous) / Math.max(1e-6, dimensionCoordinateScale(client, value));
-                centerX *= ratio; centerZ *= ratio;
+                centerX = clampCoord(centerX * ratio); centerZ = clampCoord(centerZ * ratio);
             }
             following=false; layer=-1; mode="auto";
         }
@@ -341,7 +360,7 @@ public final class MapViewState {
         double t=Math.max(0,Math.min(1,(System.nanoTime()-zoomAt)/120_000_000.0));
         double ease=1.0-Math.pow(1.0-t,3);
         zoom=zoomStart*Math.pow(zoomTarget/zoomStart,ease);
-        if(!following) { centerX=zoomAnchorX-zoomScreenX/zoom; centerZ=zoomAnchorZ-zoomScreenY/zoom; }
+        if(!following) { centerX=clampCoord(zoomAnchorX-zoomScreenX/zoom); centerZ=clampCoord(zoomAnchorZ-zoomScreenY/zoom); }
         if(t>=1) zoomActive=false;
     }
     public void rotate(int steps) { orientation = Math.floorMod(orientation + steps, 4); }

@@ -182,7 +182,7 @@ final class IsometricCache implements AutoCloseable {
     void render(UiRenderContext out,PixelRect bounds,TerrainEngine terrain,String instance,String dimension,MapViewState s,TerrainEngine.ViewRequest request) {
         if(closed || terrain==null || dimension==null) return;
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
-        int lod=Math.max(0,Math.min(3,(int)Math.floor(-Math.log(Math.min(1,s.zoom))/Math.log(2))));
+        int lod=Math.max(0,Math.min(4,(int)Math.floor(-Math.log(Math.min(1,s.zoom))/Math.log(2))));
         int[] heights=terrain.recordedHeightBounds(dimension,-1);
         if(heights==null) {
             var level=Minecraft.getInstance().level;

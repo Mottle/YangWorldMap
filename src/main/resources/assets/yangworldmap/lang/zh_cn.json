@@ -761,5 +761,9 @@
   "yangworldmap.ui.exploration.export_explored": "已探索范围",
   "yangworldmap.ui.exploration.export_explored_tip": "自动填入当前维度/层所有已探索区域的范围",
   "yangworldmap.ui.exploration.explored_bounds_filled": "已填入已探索区域范围",
-  "yangworldmap.ui.exploration.no_explored_bounds": "当前层尚无已记录地形"
+  "yangworldmap.ui.exploration.no_explored_bounds": "当前层尚无已记录地形",
+  "yangworldmap.ui.exploration.export_scale": "缩略倍数",
+  "yangworldmap.ui.exploration.export_scanning_bounds": "正在扫描已探索区域…",
+  "yangworldmap.ui.fit_explored": "居中全部已探索范围",
+  "yangworldmap.ui.menu.sortDistance": "按距离 / 名称排序"
 }
