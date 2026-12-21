@@ -34,7 +34,7 @@ final class CaveDetector {
         if (!fixedLayer) {
             int candidateLayer = Math.max(0, Math.floorDiv(player.getBlockY() - level.getMinY(), layerHeight));
             int bottom = level.getMinY() + currentLayer * layerHeight;
-            if (player.getY() < bottom - 2 || player.getY() >= bottom + layerHeight + 2 || tickCount < 3) {
+            if (player.getY() < bottom - 4 || player.getY() >= bottom + layerHeight + 4 || tickCount < 3) {
                 nextLayer = candidateLayer;
             }
         }

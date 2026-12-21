@@ -392,10 +392,14 @@ public final class BlockColors {
                     int nBed = north == null ? bed : (north.waterDepth() > 0 ? north.height() - north.waterDepth() : north.height());
                     int wBed = west == null ? bed : (west.waterDepth() > 0 ? west.height() - west.waterDepth() : west.height());
                     int bedDelta = (bed - nBed) + (bed - wBed);
-                    if (bedDelta != 0) rgb = scale(rgb, 1.0 + Math.tanh(bedDelta * 0.14) * 0.16);
+                    if (bedDelta != 0) rgb = scale(rgb, 1.0 + Math.tanh(bedDelta * 0.18) * 0.20);
                 } else {
                     int delta = (north == null ? 0 : c.height() - north.height()) + (west == null ? 0 : c.height() - west.height());
-                    rgb = scale(rgb, 1.0 + Math.tanh(delta * 0.18) * 0.28);
+                    if (delta > 0) {
+                        rgb = scale(rgb, 1.0 + Math.tanh(delta * 0.30) * 0.25);
+                    } else if (delta < 0) {
+                        rgb = scale(rgb, 1.0 - Math.tanh(-delta * 0.32) * 0.34);
+                    }
                 }
             }
             if (request.contours()) {

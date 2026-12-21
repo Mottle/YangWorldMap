@@ -222,7 +222,11 @@ final class ChunkSampler {
                 snapshotBuilder = new SnapshotBuilder(
                         cx, cz, chunk, retained, engine.sampleLayer, engine.layer, engine.layerHeight,
                         player.blockPosition().getY(), level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight(),
-                        level.dimensionType().hasSkyLight());
+                        level.dimensionType().hasSkyLight(),
+                        level.getChunkSource().getChunk(cx, cz - 1, ChunkStatus.FULL, false),
+                        level.getChunkSource().getChunk(cx, cz + 1, ChunkStatus.FULL, false),
+                        level.getChunkSource().getChunk(cx - 1, cz, ChunkStatus.FULL, false),
+                        level.getChunkSource().getChunk(cx + 1, cz, ChunkStatus.FULL, false));
                 synchronized (engine.lock) { engine.samplingChunks.add(pos); }
             }
             SnapshotBuilder b = snapshotBuilder;
@@ -231,6 +235,7 @@ final class ChunkSampler {
                 var section = b.chunk.getSections()[i];
                 if (section != null && (b.layer >= 0 || b.browseLayer >= 0 || !section.hasOnlyAir())) {
                     b.sections[i] = section.copy();
+                    b.copyBiomeBorder(i);
                 }
                 boolean needBlockLight = b.sections[i] != null || (i > 0 && b.sections[i - 1] != null)
                         || (b.layer >= 0 && i * 16L <= (b.layer + 2L) * b.height + 1 && (i + 1L) * 16 >= Math.max(0L, b.layer - 1L) * b.height)
@@ -258,7 +263,7 @@ final class ChunkSampler {
                     String dim = engine.dimension;
                     ColumnScanner.Snapshot snapshot = new ColumnScanner.Snapshot(
                             b.cx, b.cz, b.minY, b.sections, b.lights, b.layer, b.browseLayer, b.height,
-                            b.reference, System.currentTimeMillis(), b.hasCeiling, b.logicalHeight);
+                            b.reference, System.currentTimeMillis(), b.hasCeiling, b.logicalHeight, b.biomeBorder());
                     pendingSnapshots.incrementAndGet();
                     try {
                         engine.sampleWorker.execute(() -> {
@@ -328,11 +333,15 @@ final class ChunkSampler {
         final int cx, cz, minY, layer, browseLayer, height, reference, logicalHeight;
         final boolean retained, hasCeiling, hasSkyLight;
         final LevelChunk chunk;
+        final LevelChunk northChunk, southChunk, westChunk, eastChunk;
         final LevelChunkSection[] sections;
         final DataLayer[] lights;
+        net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] northBiomes, southBiomes, westBiomes, eastBiomes;
         int next;
 
-        SnapshotBuilder(int cx, int cz, LevelChunk chunk, boolean retained, int layer, int browseLayer, int height, int reference, boolean hasCeiling, int logicalHeight, boolean hasSkyLight) {
+        SnapshotBuilder(int cx, int cz, LevelChunk chunk, boolean retained, int layer, int browseLayer, int height,
+                        int reference, boolean hasCeiling, int logicalHeight, boolean hasSkyLight,
+                        LevelChunk northChunk, LevelChunk southChunk, LevelChunk westChunk, LevelChunk eastChunk) {
             this.cx = cx;
             this.cz = cz;
             this.chunk = chunk;
@@ -345,8 +354,46 @@ final class ChunkSampler {
             this.hasCeiling = hasCeiling;
             this.hasSkyLight = hasSkyLight;
             this.logicalHeight = logicalHeight;
+            this.northChunk = northChunk;
+            this.southChunk = southChunk;
+            this.westChunk = westChunk;
+            this.eastChunk = eastChunk;
             this.sections = new LevelChunkSection[chunk.getSections().length];
             this.lights = new DataLayer[sections.length * 2];
+        }
+
+        @SuppressWarnings("unchecked")
+        private net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] allocBorder() {
+            return new net.minecraft.core.Holder[sections.length * 16];
+        }
+
+        void copyBiomeBorder(int i) {
+            int base = i * 16;
+            if (northChunk != null && i < northChunk.getSections().length && northChunk.getSections()[i] != null) {
+                if (northBiomes == null) northBiomes = allocBorder();
+                var s = northChunk.getSections()[i];
+                for (int qy = 0; qy < 4; qy++) for (int qx = 0; qx < 4; qx++) northBiomes[base + qy * 4 + qx] = s.getNoiseBiome(qx, qy, 3);
+            }
+            if (southChunk != null && i < southChunk.getSections().length && southChunk.getSections()[i] != null) {
+                if (southBiomes == null) southBiomes = allocBorder();
+                var s = southChunk.getSections()[i];
+                for (int qy = 0; qy < 4; qy++) for (int qx = 0; qx < 4; qx++) southBiomes[base + qy * 4 + qx] = s.getNoiseBiome(qx, qy, 0);
+            }
+            if (westChunk != null && i < westChunk.getSections().length && westChunk.getSections()[i] != null) {
+                if (westBiomes == null) westBiomes = allocBorder();
+                var s = westChunk.getSections()[i];
+                for (int qy = 0; qy < 4; qy++) for (int qz = 0; qz < 4; qz++) westBiomes[base + qy * 4 + qz] = s.getNoiseBiome(3, qy, qz);
+            }
+            if (eastChunk != null && i < eastChunk.getSections().length && eastChunk.getSections()[i] != null) {
+                if (eastBiomes == null) eastBiomes = allocBorder();
+                var s = eastChunk.getSections()[i];
+                for (int qy = 0; qy < 4; qy++) for (int qz = 0; qz < 4; qz++) eastBiomes[base + qy * 4 + qz] = s.getNoiseBiome(0, qy, qz);
+            }
+        }
+
+        ColumnScanner.BiomeBorder biomeBorder() {
+            if (northBiomes == null && southBiomes == null && westBiomes == null && eastBiomes == null) return null;
+            return new ColumnScanner.BiomeBorder(northBiomes, southBiomes, westBiomes, eastBiomes);
         }
     }
 }

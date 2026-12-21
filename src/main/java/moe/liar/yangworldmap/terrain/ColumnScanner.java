@@ -31,14 +31,26 @@ import java.util.function.Supplier;
 final class ColumnScanner {
     static final int MAX_OVERHANG_SCAN = 96;
     static final int MAX_CAVE_FLOOR_SCAN = 48;
+    private static final int CAVE_CEILING_CONTINUITY = 4;
     private static final Supplier<MapColumn.Span> NULL_SPAN = () -> null;
 
     record ProbeCell(boolean solid, boolean occludesSide, boolean water, Object blockKey, Supplier<MapColumn.Span> template) { }
 
+    /** Optional 1-cell border biome strips from cardinal neighbor chunks (indexed by {@code sectionIndex*16 + qy*4 + edge}). */
+    record BiomeBorder(Holder<Biome>[] north, Holder<Biome>[] south, Holder<Biome>[] west, Holder<Biome>[] east) { }
+
     private ColumnScanner() { }
 
     /** Immutable copy of the chunk sections and light needed to scan one chunk. */
-    record Snapshot(int cx,int cz,int minY,LevelChunkSection[] sections,DataLayer[] lights,int layer,int browseLayer,int layerHeight,int reference,long time,boolean hasCeiling,int logicalHeight) { }
+    record Snapshot(int cx, int cz, int minY, LevelChunkSection[] sections, DataLayer[] lights,
+                    int layer, int browseLayer, int layerHeight, int reference, long time,
+                    boolean hasCeiling, int logicalHeight, BiomeBorder biomeBorder) {
+        Snapshot(int cx, int cz, int minY, LevelChunkSection[] sections, DataLayer[] lights,
+                 int layer, int browseLayer, int layerHeight, int reference, long time,
+                 boolean hasCeiling, int logicalHeight) {
+            this(cx, cz, minY, sections, lights, layer, browseLayer, layerHeight, reference, time, hasCeiling, logicalHeight, null);
+        }
+    }
 
     static int ceilingTopBound(int minY, int high, boolean hasCeiling, int logicalHeight) {
         return hasCeiling && logicalHeight > 0 ? Math.min(high, minY + logicalHeight - 1) : high;
@@ -66,6 +78,13 @@ final class ColumnScanner {
                 || block instanceof TintedGlassBlock || block instanceof TransparentBlock || state.is(Blocks.GLASS_PANE);
     }
     private static double[] translucentOverlay(BlockState state) {
+        return translucentOverlay(state, null, 0, 0);
+    }
+    private static boolean overlayNeedsBiome(BlockState state) {
+        return state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)
+                || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN) || state.is(Blocks.BUSH);
+    }
+    private static double[] translucentOverlay(BlockState state, Holder<Biome> biome, int wx, int wz) {
         var block = state.getBlock();
         if (block instanceof StainedGlassBlock || block instanceof StainedGlassPaneBlock) {
             return new double[]{state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col & 0xffffff, 0.48};
@@ -79,6 +98,30 @@ final class ColumnScanner {
         if (state.is(Blocks.SNOW) && state.hasProperty(SnowLayerBlock.LAYERS)) {
             int layers = state.getValue(SnowLayerBlock.LAYERS);
             if (layers < 8) return new double[]{0xf2f8ff, Math.min(0.85, 0.25 + 0.08 * layers)};
+        }
+        if (state.is(BlockTags.FLOWERS)) {
+            int mc = state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col & 0xffffff;
+            return new double[]{mc == 0 ? 0xe58cb3 : mc, 0.45};
+        }
+        if (state.is(BlockTags.RAILS)) {
+            return new double[]{0x968c7a, 0.55};
+        }
+        if (state.is(Blocks.REDSTONE_WIRE)) {
+            return new double[]{0xb81818, 0.42};
+        }
+        if (state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH) || state.is(Blocks.LANTERN)) {
+            return new double[]{0xffd978, 0.40};
+        }
+        if (state.is(Blocks.SOUL_TORCH) || state.is(Blocks.SOUL_LANTERN)) {
+            return new double[]{0x5be3ea, 0.40};
+        }
+        if (overlayNeedsBiome(state)) {
+            int grass = biome != null ? biome.value().getGrassColor(wx, wz) : 0x6ea052;
+            return new double[]{grass & 0xffffff, 0.20};
+        }
+        if (state.is(BlockTags.SAPLINGS) || state.is(Blocks.RED_MUSHROOM) || state.is(Blocks.BROWN_MUSHROOM)
+                || state.is(Blocks.DEAD_BUSH) || state.is(Blocks.SWEET_BERRY_BUSH)) {
+            return new double[]{state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col & 0xffffff, 0.36};
         }
         if (block instanceof CarpetBlock || block instanceof CropBlock || state.is(Blocks.LILY_PAD)) {
             return new double[]{state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col & 0xffffff, 0.36};
@@ -156,20 +199,42 @@ final class ColumnScanner {
         out[2] = tint;
     }
 
+    private static Holder<Biome> sampleBiome(Snapshot s, int si, int qx, int qy, int qz) {
+        BiomeBorder border = s.biomeBorder;
+        if (border != null) {
+            int base = si * 16 + qy * 4;
+            if (qz < 0 && qx >= 0 && qx <= 3 && border.north != null && base + qx < border.north.length) {
+                Holder<Biome> h = border.north[base + qx];
+                if (h != null) return h;
+            } else if (qz > 3 && qx >= 0 && qx <= 3 && border.south != null && base + qx < border.south.length) {
+                Holder<Biome> h = border.south[base + qx];
+                if (h != null) return h;
+            } else if (qx < 0 && qz >= 0 && qz <= 3 && border.west != null && base + qz < border.west.length) {
+                Holder<Biome> h = border.west[base + qz];
+                if (h != null) return h;
+            } else if (qx > 3 && qz >= 0 && qz <= 3 && border.east != null && base + qz < border.east.length) {
+                Holder<Biome> h = border.east[base + qz];
+                if (h != null) return h;
+            }
+        }
+        int cx = Math.max(0, Math.min(3, qx));
+        int cz = Math.max(0, Math.min(3, qz));
+        return s.sections[si].getNoiseBiome(cx, qy, cz);
+    }
+
     private static int blendedBiomeColors(Snapshot s, int si, int x, int y, int z, BlockState bottom,
                                           boolean hasWater, int wx, int wz, int[] out) {
         var section = s.sections[si];
         int qy = ((y - s.minY) & 15) >> 2;
         Holder<Biome> center = section.getNoiseBiome(x >> 2, qy, z >> 2);
-        var b = bottom.getBlock();
-        boolean blendGrass = usesGrassTint(b);
+        boolean blendGrass = usesGrassTint(bottom.getBlock());
         boolean blendFoliage = usesFoliageTint(bottom);
         if (!blendGrass && !blendFoliage && !hasWater) {
             blockColorsFor(bottom, center, wx, wz, out);
             return center.value().getWaterColor();
         }
-        int x0 = Math.max(0, x - 2) >> 2, x1 = x >> 2, x2 = Math.min(15, x + 2) >> 2;
-        int z0 = Math.max(0, z - 2) >> 2, z1 = z >> 2, z2 = Math.min(15, z + 2) >> 2;
+        int x0 = Math.floorDiv(x - 2, 4), x1 = x >> 2, x2 = Math.floorDiv(x + 2, 4);
+        int z0 = Math.floorDiv(z - 2, 4), z1 = z >> 2, z2 = Math.floorDiv(z + 2, 4);
         if (x0 == x2 && z0 == z2) {
             blockColorsFor(bottom, center, wx, wz, out);
             return center.value().getWaterColor();
@@ -179,7 +244,7 @@ final class ColumnScanner {
             int cz = zi == 0 ? z0 : zi == 1 ? z1 : z2;
             for (int xi = 0; xi < 3; xi++) {
                 int cx = xi == 0 ? x0 : xi == 1 ? x1 : x2;
-                Holder<Biome> h = (cx == x1 && cz == z1) ? center : section.getNoiseBiome(cx, qy, cz);
+                Holder<Biome> h = (cx == x1 && cz == z1) ? center : sampleBiome(s, si, cx, qy, cz);
                 if (blendGrass) {
                     int c = h.value().getGrassColor(wx, wz);
                     tr += (c >> 16) & 255; tg += (c >> 8) & 255; tb += c & 255;
@@ -339,12 +404,22 @@ final class ColumnScanner {
                 depth, waterColor, water, 0xff000000 | colorBuf[0]);
     }
 
+    private static boolean hasCaveCeilingAbove(Snapshot s, int x, int startY, int z, int worldTop) {
+        int limit = Math.min(worldTop, startY + 16);
+        for (int y = startY; y <= limit; y++) {
+            BlockState b = state(s, x, y, z);
+            if (b != null && b.canOcclude()) return true;
+        }
+        return false;
+    }
+
     static MapColumn scan(Snapshot s, int layer, int x, int z, IdentityHashMap<BlockState, String[]> states, IdentityHashMap<Holder<Biome>, String> biomes, int[] colorBuf) {
         int wx = s.cx * 16 + x, wz = s.cz * 16 + z;
         int low = layer < 0 ? s.minY : s.minY + layer * s.layerHeight;
         int high = layer < 0 ? s.minY + s.sections.length * 16 - 1 : Math.min(low + s.layerHeight - 1, s.minY + s.sections.length * 16 - 1);
         int best = Integer.MIN_VALUE, distance = Integer.MAX_VALUE;
-        BlockState top = null;
+        int crawlBest = Integer.MIN_VALUE, crawlDistance = Integer.MAX_VALUE;
+        BlockState top = null, crawlTop = null;
         boolean sawFirstNonAir = false, skippingCeiling = false;
         int ceilingTopY = Integer.MIN_VALUE; BlockState ceilingTopBlock = null;
         int firstOverlayY = Integer.MIN_VALUE; BlockState firstOverlayBlock = null;
@@ -370,7 +445,14 @@ final class ColumnScanner {
                     if (passable(b)) skippingCeiling = false;
                     continue;
                 }
-                double[] overlay = translucentOverlay(b);
+                Holder<Biome> ovBiome = null;
+                if (overlayNeedsBiome(b)) {
+                    int ovSi = Math.floorDiv(y - s.minY, 16);
+                    ovBiome = (ovSi >= 0 && ovSi < s.sections.length && s.sections[ovSi] != null)
+                            ? s.sections[ovSi].getNoiseBiome(x >> 2, Math.floorMod(y - s.minY, 16) >> 2, z >> 2)
+                            : null;
+                }
+                double[] overlay = translucentOverlay(b, ovBiome, wx, wz);
                 if (overlay != null) {
                     if (firstOverlayBlock == null) { firstOverlayY = y; firstOverlayBlock = b; }
                     if (overlayCount < 3) {
@@ -386,10 +468,17 @@ final class ColumnScanner {
                 if (b.getFluidState().isEmpty() && !b.canOcclude() && !blocksMotion(b)) continue;
                 best = y; top = b; break;
             }
-            if ((blocksMotion(b) || water || !b.getFluidState().isEmpty()) && passable(state(s, x, y + 1, z)) && passable(state(s, x, y + 2, z))) {
+            if ((blocksMotion(b) || water || !b.getFluidState().isEmpty()) && passable(state(s, x, y + 1, z))) {
                 int d = Math.abs(y - Math.max(low, Math.min(high, s.reference)));
-                if (d < distance) { distance = d; best = y; top = b; }
+                if (passable(state(s, x, y + 2, z))) {
+                    if (d < distance) { distance = d; best = y; top = b; }
+                } else if (d < crawlDistance) {
+                    crawlDistance = d; crawlBest = y; crawlTop = b;
+                }
             }
+        }
+        if (top == null && layer >= 0 && crawlTop != null) {
+            best = crawlBest; top = crawlTop;
         }
         if (top == null && layer < 0 && firstOverlayBlock != null) {
             best = firstOverlayY; top = firstOverlayBlock;
@@ -410,6 +499,20 @@ final class ColumnScanner {
                 if (floorY != Integer.MIN_VALUE) {
                     best = floorY;
                     top = state(s, x, floorY, z);
+                }
+            }
+            if (top == null && solid) {
+                int worldTop = s.minY + s.sections.length * 16 - 1;
+                int upLimit = Math.min(worldTop, high + CAVE_CEILING_CONTINUITY);
+                for (int y = high + 1; y <= upLimit; y++) {
+                    BlockState ub = state(s, x, y, z);
+                    if (ub != null && (blocksMotion(ub) || isWater(ub) || !ub.getFluidState().isEmpty())
+                            && passable(state(s, x, y + 1, z))
+                            && (s.hasCeiling || hasCaveCeilingAbove(s, x, y + 2, z, worldTop))) {
+                        best = y;
+                        top = ub;
+                        break;
+                    }
                 }
             }
             if (top == null) {
@@ -476,6 +579,6 @@ final class ColumnScanner {
                 }, y -> isSideExposed(s, x, y, z));
             }
         }
-        return new MapColumn(wx, wz, best, block, biome, depth, light, s.time, 0xff000000 | base, under, base, waterColor, mapColor, bottomStrings[1], tint, layer < 0 ? 0 : high - best, spans);
+        return new MapColumn(wx, wz, best, block, biome, depth, light, s.time, 0xff000000 | base, under, base, waterColor, mapColor, bottomStrings[1], tint, layer < 0 ? 0 : Math.max(0, high - best), spans);
     }
 }

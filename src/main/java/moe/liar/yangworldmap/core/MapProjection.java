@@ -70,4 +70,11 @@ public final class MapProjection {
     public static double fallbackCoordinateScale(String dimension) {
         return "minecraft:the_nether".equals(dimension) ? 8.0 : 1.0;
     }
+
+    /** Returns the counterpart dimension for Overworld/Nether 1:8 coordinate mapping, or {@code null}. */
+    public static String counterpartDimension(String dimension) {
+        if ("minecraft:the_nether".equals(dimension)) return "minecraft:overworld";
+        if ("minecraft:overworld".equals(dimension)) return "minecraft:the_nether";
+        return null;
+    }
 }
