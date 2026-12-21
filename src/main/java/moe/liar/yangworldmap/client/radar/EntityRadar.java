@@ -124,6 +124,17 @@ public final class EntityRadar {
     /** Latest complete snapshot, retained for existing callers. */
     public List<RadarContact> contacts() { return contacts; }
 
+    /** Currently tracked live entity for {@code id}, or {@code null} if stale/removed. */
+    public Entity trackedEntity(String id) {
+        if (id == null || snapshotLevel == null) return null;
+        Entity entity = tracked.get(id);
+        if (entity == null || entity.isRemoved() || !entity.isAlive()
+                || entity.level() != snapshotLevel || snapshotLevel.getEntity(entity.getId()) != entity) {
+            return null;
+        }
+        return entity;
+    }
+
     /** Interpolate tracked entities in phase with Minecraft's render tick, falling back to snapshot interpolation. */
     public List<RadarContact> contacts(float partialTick) {
         float partial = Float.isFinite(partialTick) ? Math.max(0, Math.min(1, partialTick)) : 0;

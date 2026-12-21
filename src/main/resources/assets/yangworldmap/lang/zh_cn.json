@@ -259,7 +259,7 @@
   "yangworldmap.setting.radar.entityOverrides": "实体显示覆盖（JSON）",
   "yangworldmap.setting.radar.heightMode": "雷达高度过滤模式",
   "yangworldmap.setting.radar.horizontalRange": "雷达水平范围",
-  "yangworldmap.setting.radar.showAvatars": "显示玩家头像",
+  "yangworldmap.setting.radar.showAvatars": "显示实体头像",
   "yangworldmap.setting.radar.showFacing": "显示生物朝向",
   "yangworldmap.setting.radar.showHeightDifference": "显示高度差",
   "yangworldmap.setting.radar.showInvisible": "显示隐身生物",

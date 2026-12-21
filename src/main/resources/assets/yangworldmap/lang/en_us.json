@@ -259,7 +259,7 @@
   "yangworldmap.setting.radar.entityOverrides": "Entity overrides",
   "yangworldmap.setting.radar.heightMode": "Height mode",
   "yangworldmap.setting.radar.horizontalRange": "Horizontal range",
-  "yangworldmap.setting.radar.showAvatars": "Show avatars",
+  "yangworldmap.setting.radar.showAvatars": "Show entity icons",
   "yangworldmap.setting.radar.showFacing": "Show facing",
   "yangworldmap.setting.radar.showHeightDifference": "Show height difference",
   "yangworldmap.setting.radar.showInvisible": "Show invisible",

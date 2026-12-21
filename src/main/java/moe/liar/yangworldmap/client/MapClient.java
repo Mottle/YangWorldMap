@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import moe.liar.yangworldmap.YangWorldMap;
 import moe.liar.yangworldmap.client.identity.WorldIdentity;
 import moe.liar.yangworldmap.client.radar.EntityRadar;
+import moe.liar.yangworldmap.client.render.EntityIconResolver;
 import moe.liar.yangworldmap.client.ui.MapUi;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.ServerPolicy;
@@ -31,6 +32,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
@@ -169,6 +171,7 @@ public final class MapClient implements ClientBridge {
     public List<Claim> claims() { return collaboration.claims(); }
     public List<RadarContact> radar() { return radar.contacts(); }
     public List<RadarContact> radar(float partialTick) { return radar.contacts(partialTick); }
+    public Entity radarEntity(String id) { return radar.trackedEntity(id); }
     public boolean protocolCompatible() { return protocolCompatible; }
     public Set<String> negotiatedCapabilities() { return negotiatedCapabilities; }
     public int layer() { return layer; }
@@ -796,6 +799,7 @@ public final class MapClient implements ClientBridge {
         }
     }
     @Override public void disconnected() {
+        EntityIconResolver.clearEntityCache();
         if (points.removeIf(w -> "temporary".equals(w.type))) markWaypointsChanged();
         dimensionModes.clear();
         MapChat.clearPreviews();

@@ -445,7 +445,7 @@ public final class MapSettings {
         choice(m,"worldmap.mapType","auto","auto","surface","cave"); choice(m,"worldmap.colorMode","texture","texture","vanilla");
         add(m,"mapType",true,"surfaceEnabled","caveEnabled");
         put(m,"mapType.dimensionModes","{}",null,null,List.of());
-        add(m,"radar",true,"enabled","showHeightDifference"); add(m,"radar",false,"showNames","showAvatars","showFacing","showSneaking","showInvisible","showSpectators");
+        add(m,"radar",true,"enabled","showHeightDifference","showAvatars"); add(m,"radar",false,"showNames","showFacing","showSneaking","showInvisible","showSpectators");
         add(m,"radar.category",true,"player","hostile","friendly","villager","pet"); add(m,"radar.category",false,"item","other");
         integer(m,"radar.horizontalRange",128,0,4096); integer(m,"radar.verticalRange",16,0,4096); choice(m,"radar.heightMode","range","range","layer","all");
         add(m,"player",true,"showOthers","showNames","showCoordinates","showDirection"); add(m,"player",false,"showSneaking","showInvisible","teamPositions");

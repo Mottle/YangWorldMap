@@ -204,8 +204,8 @@ final class MinimapWidgets {
             drawMinimapRadarAndTeam(overlayBatch, r, b, m, view, d, pos, zoom, circle, angle, cosA, sinA, cxCenter, cyCenter, mapLimit, partialTick, alpha);
             overlayBatch.flushAll(r);
             double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(partialTick);
-            MapOverlayRenderer.playerArrow(overlayBatch, b, cxCenter, cyCenter, playerYaw, alpha);
-            overlayBatch.flush(r);
+            MapOverlayRenderer.playerMarker(overlayBatch, r, b, cxCenter, cyCenter, playerYaw, alpha);
+            overlayBatch.flushAll(r);
             r.popClip();
             if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
             if (showNorth) drawNorthAndTicks(r, b, circle, angle, cxCenter, cyCenter, northX, northY, alpha);
@@ -361,7 +361,7 @@ final class MinimapWidgets {
                                                     boolean circle, float angle, double cosA, double sinA,
                                                     double cxCenter, double cyCenter, double mapLimit,
                                                     float partialTick, int alpha) {
-            double limit = Math.min(b.width(), b.height()) / 2.0 - 4;
+            double limit = Math.min(b.width(), b.height()) / 2.0 - 6;
             if (view.showRadar) {
                 List<PixelRect> entityLabels = new ArrayList<>();
                 double labelR2 = (mapLimit - 1) * (mapLimit - 1);

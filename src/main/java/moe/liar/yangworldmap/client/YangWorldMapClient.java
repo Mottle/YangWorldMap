@@ -2,6 +2,8 @@ package moe.liar.yangworldmap.client;
 
 import dev.fallacy.lib.ui.event.RegisterUiEvent;
 import moe.liar.yangworldmap.YangWorldMap;
+import moe.liar.yangworldmap.client.render.EntityIconResolver;
+import moe.liar.yangworldmap.client.render.WorldMarkers;
 import moe.liar.yangworldmap.client.ui.MapUi;
 import moe.liar.yangworldmap.network.ClientBridge;
 import net.minecraft.resources.Identifier;
@@ -22,10 +24,14 @@ public final class YangWorldMapClient {
         modBus.addListener((RegisterUiEvent e) -> MapUi.register(e));
         modBus.addListener((AddClientReloadListenersEvent e) -> e.addListener(
             Identifier.fromNamespaceAndPath(YangWorldMap.MOD_ID,"map_colors"),
-            (ResourceManagerReloadListener) manager -> MapClient.reloadIfPresent()));
+            (ResourceManagerReloadListener) manager -> {
+                MapClient.reloadIfPresent();
+                EntityIconResolver.clearCache();
+            }));
         var bus = NeoForge.EVENT_BUS;
         bus.addListener((ClientTickEvent.Post e) -> MapClient.get().tick());
-        moe.liar.yangworldmap.client.render.WorldMarkers.register(bus);
+        WorldMarkers.register(bus);
+        EntityIconResolver.register(bus);
         bus.addListener((ClientPlayerNetworkEvent.LoggingIn e) -> {
             boolean initialized = MapClient.getIfInitialized() != null;
             MapClient.get();
