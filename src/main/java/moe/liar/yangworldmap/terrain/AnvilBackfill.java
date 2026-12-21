@@ -400,7 +400,9 @@ public final class AnvilBackfill {
             if (i >= 0 && i < sections.length) {
                 if (section.chunkSection() != null) sections[i] = section.chunkSection();
                 lights[i] = section.blockLight();
-                if (hasSkyLight) lights[sections.length + i] = section.skyLight();
+                if (hasSkyLight && section.skyLight() != null && !section.skyLight().isDefinitelyFilledWith(0)) {
+                    lights[sections.length + i] = section.skyLight();
+                }
             }
         }
         return new ColumnScanner.Snapshot(pos.x(), pos.z(), level.getMinY(), sections, lights,

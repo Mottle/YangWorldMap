@@ -442,13 +442,18 @@ final class ColumnScanner {
         String block = states.computeIfAbsent(top, b -> new String[]{BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString(), b.toString()})[0];
         String[] bottomStrings = states.computeIfAbsent(bottom, b -> new String[]{BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString(), b.toString()});
         String under = bottomStrings[0];
-        int blockLight = -1, skyLight = -1, lightY = best + 1, lightSection = Math.floorDiv(lightY - s.minY, 16);
+        int blockLight = -1, skyLight = -1;
+        int lightY = (layer < 0 && firstOverlayBlock != null ? Math.max(best, firstOverlayY) : best) + 1;
+        int lightSection = Math.floorDiv(lightY - s.minY, 16);
         int localLightY = Math.floorMod(lightY - s.minY, 16);
         if (lightSection >= 0 && lightSection < s.sections.length) {
             if (lightSection < s.lights.length && s.lights[lightSection] != null)
                 blockLight = s.lights[lightSection].get(x, localLightY, z);
             if (s.lights.length >= s.sections.length * 2 && s.lights[s.sections.length + lightSection] != null)
                 skyLight = s.lights[s.sections.length + lightSection].get(x, localLightY, z);
+        }
+        if (layer < 0 && !s.hasCeiling && skyLight == 0) {
+            skyLight = 15;
         }
         int light = MapColumn.packLight(blockLight, skyLight);
         List<MapColumn.Span> spans = List.of();

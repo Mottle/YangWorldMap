@@ -845,6 +845,31 @@ public final class TerrainEngine implements AutoCloseable {
             }
         });
     }
+    boolean isOpenSkyDimension(String dim) {
+        synchronized (lock) {
+            DimensionMetadata meta = dimensionBounds.get(dim);
+            if (meta != null) return !"cave".equals(meta.defaultMode());
+        }
+        return !"minecraft:the_nether".equals(dim);
+    }
+
+    static int effectiveSurfaceLight(int rawLight, int layer, boolean openSky) {
+        if (layer < 0 && openSky && rawLight >= 0
+                && (rawLight & MapColumn.SKY_LIGHT_PRESENT) != 0
+                && ((rawLight >>> 4) & 0x0f) == 0) {
+            return MapColumn.packLight(rawLight & 0x0f, 15);
+        }
+        return rawLight;
+    }
+
+    static MapColumn withEffectiveLight(MapColumn c, int layer, boolean openSky) {
+        int healed = effectiveSurfaceLight(c.light(), layer, openSky);
+        if (healed == c.light()) return c;
+        return new MapColumn(c.x(), c.z(), c.height(), c.block(), c.biome(), c.waterDepth(), healed,
+                c.recordedAt(), c.color(), c.underwaterBlock(), c.baseColor(), c.waterColor(), c.mapColor(),
+                c.stateKey(), c.tintColor(), c.caveDepth(), c.spans());
+    }
+
     int[] dimensionHeightRange(String dim) {
         synchronized (lock) {
             DimensionMetadata meta = dimensionBounds.get(dim);
@@ -1062,17 +1087,21 @@ public final class TerrainEngine implements AutoCloseable {
         long bytes=Math.addExact(Math.addExact(fixedBytes,Math.multiplyExact((long)result.size(),256L)),spanBytes);
         if(!reserveRenderWorkspace(workspace,bytes,dim,layer,minX,minZ,maxX,maxZ)) throw new RenderWorkspaceException("workspace reservation failed: "+bytes+" "+CpuBudget.usage());
         for(int from=0;from<result.size();from+=RENDER_COLOR_BATCH) synchronized (lock) {
-            Key lastKey=null; RegionData lastRegion=null; int[] yRange=null;
+            Key lastKey=null; RegionData lastRegion=null; int[] yRange=null; boolean openSky=true;
             for(int i=from, end=Math.min(result.size(),from+RENDER_COLOR_BATCH);i<end;i++) {
                 Key k=keys.get(i);
                 if (!k.equals(lastKey)) {
-                    if (yRange == null || !k.dimension.equals(lastKey.dimension)) yRange = dimensionHeightRange(k.dimension);
+                    if (yRange == null || !k.dimension.equals(lastKey.dimension)) {
+                        yRange = dimensionHeightRange(k.dimension);
+                        openSky = isOpenSkyDimension(k.dimension);
+                    }
                     lastKey = k;
                     lastRegion = regions.get(k);
                 }
                 RegionData region = lastRegion;
                 MapColumn c=result.get(i);
-                int topColor=blockColors.color(c,k.layer,k.height,request,(x,z)->nearby(k,region,x,z),yRange[0],yRange[1]);
+                MapColumn litCol = withEffectiveLight(c, k.layer, openSky);
+                int topColor=blockColors.color(litCol,k.layer,k.height,request,(x,z)->nearby(k,region,x,z),yRange[0],yRange[1]);
                 if (!c.hasSpans()) {
                     result.set(i,c.withColor(topColor));
                 } else {
@@ -1084,7 +1113,7 @@ public final class TerrainEngine implements AutoCloseable {
                             coloredSpans.add(span.withColor(topColor));
                         } else {
                             boolean underOverhang=rawSpans.get(j-1).bottomY()>span.topY()+1;
-                            coloredSpans.add(span.withColor(blockColors.colorSpan(c,span,underOverhang,k.layer,k.height,request,yRange[0],yRange[1])));
+                            coloredSpans.add(span.withColor(blockColors.colorSpan(litCol,span,underOverhang,k.layer,k.height,request,yRange[0],yRange[1])));
                         }
                     }
                     result.set(i,c.withColor(topColor,coloredSpans));
@@ -1137,7 +1166,8 @@ public final class TerrainEngine implements AutoCloseable {
     ViewRequest defaultView() { return new ViewRequest(style, view, shading, false, false); }
     private int color(MapColumn c, Key k, RegionData r, ViewRequest request) {
         int[] yRange = dimensionHeightRange(k.dimension);
-        return blockColors.color(c, k.layer, k.height, request, (x, z) -> nearby(k, r, x, z), yRange[0], yRange[1]);
+        MapColumn litCol = withEffectiveLight(c, k.layer, isOpenSkyDimension(k.dimension));
+        return blockColors.color(litCol, k.layer, k.height, request, (x, z) -> nearby(k, r, x, z), yRange[0], yRange[1]);
     }
     /** Equal map content; the sampling time alone is not a change. */
     private static boolean sameContent(MapColumn a, MapColumn b) {
@@ -1745,6 +1775,7 @@ public final class TerrainEngine implements AutoCloseable {
                                     int[] pixels, byte[] lightMap) {
         int[] range = dimensionHeightRange(k.dimension);
         int minY = range[0], maxY = range[1];
+        boolean openSky = isOpenSkyDimension(k.dimension);
         boolean[] any = new boolean[1];
         for (RegionColumns.ChunkSnapshot chunk : batch.body) {
             if (chunk == null) continue;
@@ -1754,9 +1785,10 @@ public final class TerrainEngine implements AutoCloseable {
                 int off = pz * TILE + px;
                 if (relightable) {
                     pixels[off] = blockColors.colorUnlit(c, k.layer, k.height, renderRequest, batch.neighbors, minY, maxY);
-                    lightMap[off] = MapColumn.packLightByte(c.light(), surface);
+                    lightMap[off] = MapColumn.packLightByte(effectiveSurfaceLight(c.light(), k.layer, openSky), surface);
                 } else {
-                    pixels[off] = blockColors.color(c, k.layer, k.height, renderRequest, batch.neighbors, minY, maxY);
+                    MapColumn litCol = withEffectiveLight(c, k.layer, openSky);
+                    pixels[off] = blockColors.color(litCol, k.layer, k.height, renderRequest, batch.neighbors, minY, maxY);
                 }
                 any[0] = true;
             });

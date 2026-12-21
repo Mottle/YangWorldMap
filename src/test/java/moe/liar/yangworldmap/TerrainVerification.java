@@ -2104,6 +2104,33 @@ final class TerrainVerification {
             int blended = crossImg.getRGB(0, 0);
             int br = (blended >> 16) & 255, bb = blended & 255;
             check(br > 100 && bb > 100, "Unaligned cross-region export blends (-1,-1) red and (0,0) blue into pixel (0,0): " + Integer.toHexString(blended));
+
+            // 14. Regression: effectiveSurfaceLight heals legacy sky==0 on open-sky surface without touching sky==2 or ceilinged dims.
+            var healLight = method(TerrainEngine.class, "effectiveSurfaceLight", int.class, int.class, boolean.class);
+            int legacyZero = moe.liar.yangworldmap.terrain.MapColumn.packLight(4, 0);
+            int healed = (int) healLight.invoke(null, legacyZero, -1, true);
+            check((healed & 0x0f) == 4 && ((healed >>> 4) & 0x0f) == 15,
+                    "effectiveSurfaceLight heals legacy sky==0 on open-sky surface to sky==15");
+            int treeShade = moe.liar.yangworldmap.terrain.MapColumn.packLight(0, 2);
+            check((int) healLight.invoke(null, treeShade, -1, true) == treeShade,
+                    "effectiveSurfaceLight preserves legitimate sky==2 shade");
+            check((int) healLight.invoke(null, legacyZero, -1, false) == legacyZero,
+                    "effectiveSurfaceLight preserves sky==0 in ceilinged/nether dimension");
+
+            // 15. Regression: exportRegion heals legacy sky==0 open-sky columns so PNG matches daytime map brightness.
+            var darkLegacyCol = new moe.liar.yangworldmap.terrain.MapColumn(2, 2, 64, "minecraft:stone", "minecraft:plains", 0, legacyZero, 1L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x204080, 0xc0c0c0, "s", 0xffffff, 0);
+            var brightDayCol = new moe.liar.yangworldmap.terrain.MapColumn(3, 2, 64, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x204080, 0xc0c0c0, "s", 0xffffff, 0);
+            try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(dir.resolve("0_0.ywm"))))) {
+                writeReg.invoke(null, out, List.of(darkLegacyCol, brightDayCol));
+            }
+            Path healedPng = root.resolve("healed_export.png");
+            var dayView = new TerrainEngine.ViewRequest("vanilla", "color", false, false, false, true, 15);
+            engine.exportRegion(healedPng, -1, 2, 2, 3, 2, new TerrainEngine.ExportOptions(dayView, false, false, List.of(), List.of(), List.of(), 1)).get();
+            var healedImg = javax.imageio.ImageIO.read(healedPng.toFile());
+            int healedLeft = healedImg.getRGB(0, 0), healedRight = healedImg.getRGB(1, 0);
+            check(healedLeft == healedRight,
+                    "exportRegion heals legacy sky==0 open-sky column to match daytime sky==15: "
+                            + Integer.toHexString(healedLeft) + " vs " + Integer.toHexString(healedRight));
         }
     }
 

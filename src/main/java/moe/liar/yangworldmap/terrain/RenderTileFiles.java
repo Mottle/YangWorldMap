@@ -20,7 +20,7 @@ import moe.liar.yangworldmap.core.AtomicFiles;
 /** Disposable render output. The terrain region files remain the source of truth. */
 final class RenderTileFiles {
     private static final int MAGIC = 0x59575059;
-    static final String FORMAT = "v5";
+    static final String FORMAT = "v6";
     private static final int PIXELS = 512 * 512;
     private static final int CHUNK_INTS = 16384; // 64 KiB bulk buffer
     private static final int CHUNK_BYTES = CHUNK_INTS * 4;

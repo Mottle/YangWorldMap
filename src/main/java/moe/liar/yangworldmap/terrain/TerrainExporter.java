@@ -181,6 +181,7 @@ final class TerrainExporter {
         }
         int[] yRange = engine.dimensionHeightRange(dim);
         int dimMinY = yRange[0], dimMaxY = yRange[1];
+        boolean openSky = engine.isOpenSkyDimension(dim);
         boolean needNeighbors = effectiveView.shading() || effectiveView.contours();
         try {
             engine.ioWorker.execute(() -> {
@@ -272,7 +273,8 @@ final class TerrainExporter {
                                 if (chunk == null) continue;
                                 chunk.forEach(c -> {
                                     if (c.x() < minX || c.x() > maxX || c.z() < minZ || c.z() > maxZ) return;
-                                    int argb = engine.blockColors.color(c, k.layer(), k.height(), effectiveView, lookup, dimMinY, dimMaxY);
+                                    MapColumn litCol = TerrainEngine.withEffectiveLight(c, k.layer(), openSky);
+                                    int argb = engine.blockColors.color(litCol, k.layer(), k.height(), effectiveView, lookup, dimMinY, dimMaxY);
                                     if (downsample == null) {
                                         image.setRGB(c.x() - minX, c.z() - minZ, argb);
                                     } else {

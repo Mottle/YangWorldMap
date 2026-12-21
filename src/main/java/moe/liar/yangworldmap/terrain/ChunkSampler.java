@@ -220,7 +220,7 @@ final class ChunkSampler {
                     continue;
                 }
                 snapshotBuilder = new SnapshotBuilder(
-                        cx, cz, chunk, engine.sampleLayer, engine.layer, engine.layerHeight,
+                        cx, cz, chunk, retained, engine.sampleLayer, engine.layer, engine.layerHeight,
                         player.blockPosition().getY(), level.dimensionType().hasCeiling(), level.dimensionType().logicalHeight(),
                         level.dimensionType().hasSkyLight());
                 synchronized (engine.lock) { engine.samplingChunks.add(pos); }
@@ -236,14 +236,19 @@ final class ChunkSampler {
                         || (b.layer >= 0 && i * 16L <= (b.layer + 2L) * b.height + 1 && (i + 1L) * 16 >= Math.max(0L, b.layer - 1L) * b.height)
                         || (b.browseLayer >= 0 && i * 16L <= (b.browseLayer + 1L) * b.height + 1 && (i + 1L) * 16 >= (long) b.browseLayer * b.height);
                 if (needBlockLight) {
+                    var lightEngine = level.getChunkSource().getLightEngine();
                     SectionPos sectionPos = SectionPos.of(b.cx, Math.floorDiv(b.minY, 16) + i, b.cz);
-                    DataLayer blockData = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.BLOCK)
+                    DataLayer blockData = lightEngine.getLayerListener(LightLayer.BLOCK)
                             .getDataLayerData(sectionPos);
                     if (blockData != null) b.lights[i] = blockData.copy();
-                    if (b.hasSkyLight) {
-                        DataLayer skyData = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.SKY)
+                    boolean skyLightReady = b.hasSkyLight && !b.retained
+                            && lightEngine.lightOnInColumn(SectionPos.getZeroNode(b.cx, b.cz));
+                    if (skyLightReady) {
+                        DataLayer skyData = lightEngine.getLayerListener(LightLayer.SKY)
                                 .getDataLayerData(sectionPos);
-                        if (skyData != null) b.lights[b.sections.length + i] = skyData.copy();
+                        if (skyData != null && !skyData.isDefinitelyFilledWith(0)) {
+                            b.lights[b.sections.length + i] = skyData.copy();
+                        }
                     }
                 }
                 if (b.next == b.sections.length) {
@@ -321,16 +326,17 @@ final class ChunkSampler {
 
     private static final class SnapshotBuilder {
         final int cx, cz, minY, layer, browseLayer, height, reference, logicalHeight;
-        final boolean hasCeiling, hasSkyLight;
+        final boolean retained, hasCeiling, hasSkyLight;
         final LevelChunk chunk;
         final LevelChunkSection[] sections;
         final DataLayer[] lights;
         int next;
 
-        SnapshotBuilder(int cx, int cz, LevelChunk chunk, int layer, int browseLayer, int height, int reference, boolean hasCeiling, int logicalHeight, boolean hasSkyLight) {
+        SnapshotBuilder(int cx, int cz, LevelChunk chunk, boolean retained, int layer, int browseLayer, int height, int reference, boolean hasCeiling, int logicalHeight, boolean hasSkyLight) {
             this.cx = cx;
             this.cz = cz;
             this.chunk = chunk;
+            this.retained = retained;
             this.minY = chunk.getMinY();
             this.layer = layer;
             this.browseLayer = browseLayer;
