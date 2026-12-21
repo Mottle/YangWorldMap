@@ -363,7 +363,7 @@ final class TerrainVerification {
             Class<?> snapshot=Class.forName("moe.liar.yangworldmap.terrain.ColumnScanner$Snapshot");
             Object sections=java.lang.reflect.Array.newInstance(net.minecraft.world.level.chunk.LevelChunkSection.class,0);
             Object lights=java.lang.reflect.Array.newInstance(net.minecraft.world.level.chunk.DataLayer.class,0);
-            Object snap=construct(snapshot,-1,0,0,sections,lights,-1,-1,16,0,1L,false,384);
+            Object snap=construct(snapshot,-1,0,0,sections,lights,-1,-1,16,0,1L,false,384,null);
             long gen=((java.util.concurrent.atomic.AtomicLong)field(engine,"generation")).get();
             var sample=method(TerrainEngine.class,"sample",snapshot,String.class,String.class,long.class,java.util.concurrent.CompletableFuture.class);
             check(!result(sample.invoke(engine,snap,instance,dimension,gen,null),"complete"),"Budget failure does not acknowledge a sample");
@@ -1841,6 +1841,16 @@ final class TerrainVerification {
         int unlit = (int) colorUnlitMethod.invoke(bc, shadedCol, -1, 16, noonReq, noNeighbors);
         int[] relit = (int[]) relightMethod.invoke(null, new int[]{unlit}, new byte[]{moe.liar.yangworldmap.terrain.MapColumn.packLightByte(shadedLight, true)}, true, 15);
         check(Math.abs((relit[0] & 255) - (shadedColor & 255)) <= 1, "relightPixels LUT matches BlockColors.color within rounding tolerance");
+        var slopeReq = new TerrainEngine.ViewRequest("map", "color", true, false, false, false, -1);
+        var lowerNeighbor = new moe.liar.yangworldmap.terrain.MapColumn(0, -1, 62, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xffa0a0a0, "minecraft:stone", 0xa0a0a0, 0, 0xa0a0a0, "stone", 0xffffff, 0);
+        var higherNeighbor = new moe.liar.yangworldmap.terrain.MapColumn(0, -1, 66, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xffa0a0a0, "minecraft:stone", 0xa0a0a0, 0, 0xa0a0a0, "stone", 0xffffff, 0);
+        Object lowerNb = java.lang.reflect.Proxy.newProxyInstance(bcType.getClassLoader(), new Class<?>[]{neighborsType}, (proxy, m, args) -> lowerNeighbor);
+        Object higherNb = java.lang.reflect.Proxy.newProxyInstance(bcType.getClassLoader(), new Class<?>[]{neighborsType}, (proxy, m, args) -> higherNeighbor);
+        int flatShaded = (int) colorUnlitMethod.invoke(bc, openCol, -1, 16, slopeReq, noNeighbors) & 255;
+        int sunlitSlope = (int) colorUnlitMethod.invoke(bc, openCol, -1, 16, slopeReq, lowerNb) & 255;
+        int darkSlope = (int) colorUnlitMethod.invoke(bc, openCol, -1, 16, slopeReq, higherNb) & 255;
+        check(sunlitSlope > flatShaded && flatShaded > darkSlope && (flatShaded - darkSlope) >= (sunlitSlope - flatShaded),
+                "Asymmetric slope shading brightens sunlit slopes and deepens cliffs more sharply");
 
         // 2b. BlockColors lazyMissCount increments once per unseen stateKey; pendingHitCount tracks every hit until resolved.
         var completeField = bcType.getDeclaredField("complete");

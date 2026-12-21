@@ -638,6 +638,68 @@ public final class MapViewStateVerification {
             boolean wrote = moe.liar.yangworldmap.terrain.BlockColors.downsampleQuadrant(childPx, childLt, parentPx, parentLt, 4, 2, 1, false);
             check(wrote && (parentPx[1 * 4 + 2] >>> 24) == 128 && (parentLt[1 * 4 + 2] & 0xff) == ((12 << 4) | 7),
                     "BlockColors.downsampleQuadrant averages alpha-weighted pixels and sky/max block light");
+
+            var deathWp = new moe.liar.yangworldmap.core.Waypoint(); deathWp.type = "death"; deathWp.name = "Death";
+            var tempWp = new moe.liar.yangworldmap.core.Waypoint(); tempWp.type = "temporary"; tempWp.name = "Temp";
+            var portalWp = new moe.liar.yangworldmap.core.Waypoint(); portalWp.type = "portal"; portalWp.name = "Nether";
+            var baseWp = new moe.liar.yangworldmap.core.Waypoint(); baseWp.name = "home";
+            var customWp = new moe.liar.yangworldmap.core.Waypoint(); customWp.name = "Base"; customWp.icon = "★";
+            check("✕".equals(MapOverlayRenderer.waypointBadgeSymbol(deathWp))
+                    && "◎".equals(MapOverlayRenderer.waypointBadgeSymbol(tempWp))
+                    && "◈".equals(MapOverlayRenderer.waypointBadgeSymbol(portalWp))
+                    && "H".equals(MapOverlayRenderer.waypointBadgeSymbol(baseWp))
+                    && "★".equals(MapOverlayRenderer.waypointBadgeSymbol(customWp)),
+                    "waypointBadgeSymbol returns typed glyph, uppercased initial or custom icon");
+
+            try {
+                var settingsDir = java.nio.file.Files.createTempDirectory("ywm-ux-settings");
+                try {
+                    var settings = new moe.liar.yangworldmap.config.MapSettings(settingsDir);
+                    settings.setGlobal("minimap.enlargeMode", "center");
+                    check("center".equals(settings.text("minimap.enlargeMode", null, "minecraft:overworld"))
+                            && !settings.bool("minimap.chunkGrid", null, "minecraft:overworld")
+                            && !settings.bool("minimap.slimeChunks", null, "minecraft:overworld")
+                            && settings.bool("waypoint.crossDimension", null, "minecraft:overworld"),
+                            "New minimap and cross-dimension waypoint settings are registered and accept center enlarge mode");
+                } finally {
+                    moe.liar.yangworldmap.core.AtomicFiles.deleteTree(settingsDir);
+                }
+            } catch (java.io.IOException ex) {
+                throw new RuntimeException(ex);
+            }
+
+            check("minecraft:the_nether".equals(moe.liar.yangworldmap.core.MapProjection.counterpartDimension("minecraft:overworld"))
+                    && "minecraft:overworld".equals(moe.liar.yangworldmap.core.MapProjection.counterpartDimension("minecraft:the_nether"))
+                    && moe.liar.yangworldmap.core.MapProjection.counterpartDimension("minecraft:the_end") == null,
+                    "MapProjection.counterpartDimension maps Overworld and Nether only");
+
+            GuiQuadBatch circleBatch = new GuiQuadBatch();
+            circleBatch.lineInCircle(50, 50, 20, 0, 50, 100, 50, 0xffffffff);
+            check(circleBatch.quadCount() == 1
+                    && circleBatch.minX() >= 29.5f && circleBatch.maxX() <= 70.5f,
+                    "GuiQuadBatch.lineInCircle clips line endpoints to circle bounds");
+            circleBatch.lineInCircle(50, 50, 20, 0, 0, 10, 0, 0xffffffff);
+            check(circleBatch.quadCount() == 1,
+                    "GuiQuadBatch.lineInCircle rejects lines completely outside circle");
+
+            GuiQuadBatch quadCircle = new GuiQuadBatch();
+            quadCircle.quadInCircle(50, 50, 20, 40, 40, 40, 80, 80, 80, 80, 40, 0x8039d353);
+            check(quadCircle.quadCount() > 0
+                    && quadCircle.minX() >= 29.5f && quadCircle.maxX() <= 70.5f
+                    && quadCircle.minY() >= 29.5f && quadCircle.maxY() <= 70.5f,
+                    "GuiQuadBatch.quadInCircle clips overflowing quad corners inside circle");
+
+            try {
+                var persistentMethod = moe.liar.yangworldmap.client.MapClient.class.getDeclaredMethod("persistentWaypoints", java.util.List.class);
+                persistentMethod.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                var filtered = (java.util.List<moe.liar.yangworldmap.core.Waypoint>) persistentMethod.invoke(null,
+                        java.util.List.of(baseWp, tempWp));
+                check(filtered.size() == 1 && filtered.getFirst().name.equals("home"),
+                        "persistentWaypoints excludes temporary session waypoints from disk persistence");
+            } catch (ReflectiveOperationException ex) {
+                throw new RuntimeException(ex);
+            }
         }
     }
 }
