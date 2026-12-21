@@ -23,6 +23,29 @@ import org.jspecify.annotations.Nullable;
 
 /** Batches solid quads and lines into a single {@link GuiElementRenderState} to avoid MC 26.3 O(N^2) bounds checks. */
 final class GuiQuadBatch {
+    private static final int CIRCLE_STEPS = 64;
+    private static final float[] CIRCLE_COS = new float[CIRCLE_STEPS + 1];
+    private static final float[] CIRCLE_SIN = new float[CIRCLE_STEPS + 1];
+    private static final int CLIP_POLY_SIDES = 24;
+    private static final float[] CLIP_NX = new float[CLIP_POLY_SIDES];
+    private static final float[] CLIP_NY = new float[CLIP_POLY_SIDES];
+    private static final float CLIP_COS_HALF = (float) Math.cos(Math.PI / CLIP_POLY_SIDES);
+
+    static {
+        for (int i = 0; i < CIRCLE_STEPS; i++) {
+            double a = (Math.PI * 2.0 * i) / CIRCLE_STEPS;
+            CIRCLE_COS[i] = (float) Math.cos(a);
+            CIRCLE_SIN[i] = (float) Math.sin(a);
+        }
+        CIRCLE_COS[CIRCLE_STEPS] = CIRCLE_COS[0];
+        CIRCLE_SIN[CIRCLE_STEPS] = CIRCLE_SIN[0];
+        for (int i = 0; i < CLIP_POLY_SIDES; i++) {
+            double a = (Math.PI * 2.0 * i) / CLIP_POLY_SIDES;
+            CLIP_NX[i] = (float) Math.cos(a);
+            CLIP_NY[i] = (float) Math.sin(a);
+        }
+    }
+
     private float[] coords = new float[256];
     private int[] colors = new int[32];
     private final double[] clipRange = new double[2];
@@ -93,6 +116,105 @@ final class GuiQuadBatch {
                 size, size, MapWidgets.color(argb));
     }
 
+    /** Emits a smooth filled disc using the precomputed 64-segment unit-circle LUT. */
+    void disc(float cx, float cy, float radius, int argb) {
+        if (radius <= 0 || (argb >>> 24) == 0) return;
+        for (int i = 0; i < CIRCLE_STEPS; i += 2) {
+            quad(cx, cy,
+                    cx + CIRCLE_COS[i + 2] * radius, cy + CIRCLE_SIN[i + 2] * radius,
+                    cx + CIRCLE_COS[i + 1] * radius, cy + CIRCLE_SIN[i + 1] * radius,
+                    cx + CIRCLE_COS[i] * radius, cy + CIRCLE_SIN[i] * radius,
+                    argb);
+        }
+    }
+
+    /** Emits a smooth annular ring using the precomputed 64-segment unit-circle LUT. */
+    void ring(float cx, float cy, float innerR, float outerR, int argb) {
+        if (outerR <= innerR || outerR <= 0 || (argb >>> 24) == 0) return;
+        float ir = Math.max(0.0f, innerR);
+        for (int i = 0; i < CIRCLE_STEPS; i++) {
+            float c0 = CIRCLE_COS[i], s0 = CIRCLE_SIN[i];
+            float c1 = CIRCLE_COS[i + 1], s1 = CIRCLE_SIN[i + 1];
+            quad(cx + c0 * ir, cy + s0 * ir,
+                    cx + c1 * ir, cy + s1 * ir,
+                    cx + c1 * outerR, cy + s1 * outerR,
+                    cx + c0 * outerR, cy + s0 * outerR,
+                    argb);
+        }
+    }
+
+    /** Clips a convex quad against a circular disc via Sutherland-Hodgman against an inscribed 24-gon. */
+    void quadInCircle(double cx, double cy, double radius,
+                      float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, int argb) {
+        if (radius <= 0 || (argb >>> 24) == 0) return;
+        double r2 = radius * radius;
+        if (distSq(x0, y0, cx, cy) <= r2 && distSq(x1, y1, cx, cy) <= r2
+                && distSq(x2, y2, cx, cy) <= r2 && distSq(x3, y3, cx, cy) <= r2) {
+            quad(x0, y0, x1, y1, x2, y2, x3, y3, argb);
+            return;
+        }
+        float minQx = Math.min(Math.min(x0, x1), Math.min(x2, x3));
+        float maxQx = Math.max(Math.max(x0, x1), Math.max(x2, x3));
+        float minQy = Math.min(Math.min(y0, y1), Math.min(y2, y3));
+        float maxQy = Math.max(Math.max(y0, y1), Math.max(y2, y3));
+        if (maxQx < cx - radius || minQx > cx + radius || maxQy < cy - radius || minQy > cy + radius) return;
+
+        float[] px = new float[CLIP_POLY_SIDES + 8];
+        float[] py = new float[CLIP_POLY_SIDES + 8];
+        float[] ox = new float[CLIP_POLY_SIDES + 8];
+        float[] oy = new float[CLIP_POLY_SIDES + 8];
+        int n = 4;
+        px[0] = (float) (x0 - cx); py[0] = (float) (y0 - cy);
+        px[1] = (float) (x1 - cx); py[1] = (float) (y1 - cy);
+        px[2] = (float) (x2 - cx); py[2] = (float) (y2 - cy);
+        px[3] = (float) (x3 - cx); py[3] = (float) (y3 - cy);
+        float limit = (float) radius * CLIP_COS_HALF;
+        for (int side = 0; side < CLIP_POLY_SIDES && n > 0; side++) {
+            float nx = CLIP_NX[side], ny = CLIP_NY[side];
+            int outN = 0;
+            float sx = px[n - 1], sy = py[n - 1];
+            float sd = sx * nx + sy * ny - limit;
+            for (int i = 0; i < n; i++) {
+                float ex = px[i], ey = py[i];
+                float ed = ex * nx + ey * ny - limit;
+                boolean sIn = sd <= 0, eIn = ed <= 0;
+                if (eIn) {
+                    if (!sIn) {
+                        float t = sd / (sd - ed);
+                        ox[outN] = sx + (ex - sx) * t;
+                        oy[outN] = sy + (ey - sy) * t;
+                        outN++;
+                    }
+                    ox[outN] = ex;
+                    oy[outN] = ey;
+                    outN++;
+                } else if (sIn) {
+                    float t = sd / (sd - ed);
+                    ox[outN] = sx + (ex - sx) * t;
+                    oy[outN] = sy + (ey - sy) * t;
+                    outN++;
+                }
+                sx = ex; sy = ey; sd = ed;
+            }
+            float[] tx = px; px = ox; ox = tx;
+            float[] ty = py; py = oy; oy = ty;
+            n = outN;
+        }
+        if (n < 3) return;
+        float ax = (float) (px[0] + cx), ay = (float) (py[0] + cy);
+        for (int i = 1; i + 1 < n; i++) {
+            triangle(ax, ay,
+                    (float) (px[i] + cx), (float) (py[i] + cy),
+                    (float) (px[i + 1] + cx), (float) (py[i + 1] + cy),
+                    argb);
+        }
+    }
+
+    private static double distSq(double x, double y, double cx, double cy) {
+        double dx = x - cx, dy = y - cy;
+        return dx * dx + dy * dy;
+    }
+
     void defer(Runnable task) {
         if (deferred == null) deferred = new ArrayList<>();
         deferred.add(task);
@@ -127,6 +249,27 @@ final class GuiQuadBatch {
     void line(double x1, double y1, double x2, double y2, int argb) {
         if ((argb >>> 24) == 0 || !isFinite(x1, y1, x2, y2)) return;
         emitLine(x1, y1, x2, y2, argb);
+    }
+
+    /** Clips a line segment analytically against a circular disc and emits it. */
+    void lineInCircle(double cx, double cy, double radius, double x1, double y1, double x2, double y2, int argb) {
+        if (radius <= 0 || (argb >>> 24) == 0 || !isFinite(x1, y1, x2, y2)) return;
+        double dx = x2 - x1, dy = y2 - y1;
+        double fx = x1 - cx, fy = y1 - cy;
+        double a = dx * dx + dy * dy;
+        if (a < 1e-8) {
+            if (fx * fx + fy * fy <= radius * radius) emitLine(x1, y1, x2, y2, argb);
+            return;
+        }
+        double b = 2.0 * (fx * dx + fy * dy);
+        double c = fx * fx + fy * fy - radius * radius;
+        double disc = b * b - 4.0 * a * c;
+        if (disc <= 0) return;
+        double sqrtD = Math.sqrt(disc);
+        double t0 = Math.max(0.0, (-b - sqrtD) / (2.0 * a));
+        double t1 = Math.min(1.0, (-b + sqrtD) / (2.0 * a));
+        if (t1 <= t0) return;
+        emitLine(x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1, argb);
     }
 
     void line(PixelRect clip, double x1, double y1, double x2, double y2, int argb) {
@@ -257,6 +400,25 @@ final class GuiQuadBatch {
         return submitTextured(r, textureId,
                 boundsRect.x(), boundsRect.y(), boundsRect.width(), boundsRect.height(),
                 verts, bandCount, tint);
+    }
+
+    /** Submits a smooth circular textured disc as one {@link GuiElementRenderState} using the precomputed LUT. */
+    static boolean submitTexturedDisc(UiRenderContext r, Identifier textureId, PixelRect boundsRect,
+                                      float cx, float cy, float radius, BandUv uv, int tint) {
+        if (radius <= 0 || (tint >>> 24) == 0) return true;
+        int pairs = CIRCLE_STEPS / 2;
+        float[] verts = new float[pairs * 16];
+        for (int p = 0; p < pairs; p++) {
+            int i = p * 2;
+            int vo = p * 16;
+            putTexturedVertex(verts, vo,      cx, cy, uv);
+            putTexturedVertex(verts, vo + 4,  cx + CIRCLE_COS[i + 2] * radius, cy + CIRCLE_SIN[i + 2] * radius, uv);
+            putTexturedVertex(verts, vo + 8,  cx + CIRCLE_COS[i + 1] * radius, cy + CIRCLE_SIN[i + 1] * radius, uv);
+            putTexturedVertex(verts, vo + 12, cx + CIRCLE_COS[i] * radius, cy + CIRCLE_SIN[i] * radius, uv);
+        }
+        return submitTextured(r, textureId,
+                boundsRect.x(), boundsRect.y(), boundsRect.width(), boundsRect.height(),
+                verts, pairs, tint);
     }
 
     private static void putTexturedVertex(float[] verts, int offset, float sx, float sy, BandUv uv) {

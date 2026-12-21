@@ -298,6 +298,20 @@ public final class MapClient implements ClientBridge {
                 settings.get(SettingKeys.NAVIGATION_ARRIVAL_HEIGHT, instance.id, dimension),
                 !enabled(SettingKeys.NAVIGATION_CLEAR_ON_ARRIVAL));
         collaboration.expireTeam(System.currentTimeMillis());
+        if (ticks % 20 == 0) {
+            long now = System.currentTimeMillis();
+            var player = minecraft.player;
+            boolean removedTemp = points.removeIf(w -> "temporary".equals(w.type)
+                    && w.deletedAt == 0
+                    && Objects.equals(dimension, w.dimension)
+                    && now - w.createdAt >= 10_000L
+                    && Math.hypot(w.x - player.getX(), w.z - player.getZ()) <= 6.0
+                    && (w.y == null || Math.abs(w.y - player.getY()) <= 12.0));
+            if (removedTemp) {
+                markWaypointsChanged();
+                notify("yangworldmap.ui.temporary_arrived", "", "info");
+            }
+        }
         if (ticks % 20 == 0 && enabled(SettingKeys.NAVIGATION_TRACK)) {
             var p = minecraft.player;
             if (!track.segments.isEmpty()) {
@@ -473,6 +487,24 @@ public final class MapClient implements ClientBridge {
         return point;
     }
     public void createWaypoint(double x, Double y, double z, String dim, String source) { MapUi.editWaypoint(newWaypoint(x,y,z,dim,source)); }
+    public Waypoint createTemporaryWaypoint(double x, Double y, double z, String dim, String source) {
+        if (dataReadOnly()) {
+            notify("yangworldmap.ui.save_failed", readOnlyReason(), "warning");
+            return null;
+        }
+        Waypoint point = new Waypoint();
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        point.name = Component.translatable("yangworldmap.ui.create_temporary").getString() + " (" + bx + ", " + bz + ")";
+        point.x = x; point.y = y; point.z = z; point.dimension = dim; point.ySource = source;
+        point.type = "temporary"; point.group = WaypointManager.GROUP_TEMPORARY;
+        point.color = 0x55d8ff; point.beam = true;
+        if (caveMode()) point.layer = layer;
+        points.add(point);
+        knownPersonalWaypointIds.add(point.id);
+        waypointRevision++;
+        notify("yangworldmap.ui.temporary_created", bx + ", " + bz, "success");
+        return point;
+    }
     public void editWaypoint(Waypoint point) { MapUi.editWaypoint(point); }
     public enum SaveResult { REJECTED, SAVED, ACCEPTED_PENDING }
     /** REJECTED leaves the model untouched; SAVED includes the waypoint and its group;
@@ -598,7 +630,7 @@ public final class MapClient implements ClientBridge {
     private void saveJourneyPartData(String id, int part, List<Waypoint> wp, List<WaypointManager.Group> grp,
                                      List<Route> rte, Track trk) throws IOException {
         switch (part) {
-            case 0 -> data.saveWaypoints(id, wp);
+            case 0 -> data.saveWaypoints(id, persistentWaypoints(wp));
             case 1 -> data.saveGroups(id, grp);
             case 2 -> data.saveRoutes(id, rte);
             case 3 -> data.saveTrack(id, trk);
@@ -642,6 +674,15 @@ public final class MapClient implements ClientBridge {
             catch (Exception ex) { YangWorldMap.LOGGER.warn("Background journey save failed", ex); }
         }
         drainJourneyCallbacks();
+    }
+    static List<Waypoint> persistentWaypoints(List<Waypoint> src) {
+        List<Waypoint> copy = new ArrayList<>(src.size());
+        for (Waypoint w : src) {
+            if (w == null) { copy.add(null); continue; }
+            if ("temporary".equals(w.type)) continue;
+            copy.add(w.copy());
+        }
+        return copy;
     }
     private static List<Waypoint> snapshotWaypoints(List<Waypoint> src) {
         List<Waypoint> copy = new ArrayList<>(src.size());
@@ -755,6 +796,7 @@ public final class MapClient implements ClientBridge {
         }
     }
     @Override public void disconnected() {
+        if (points.removeIf(w -> "temporary".equals(w.type))) markWaypointsChanged();
         dimensionModes.clear();
         MapChat.clearPreviews();
         persistJourney(); terrain.flush(); track.disconnect();

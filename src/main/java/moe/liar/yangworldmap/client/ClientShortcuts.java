@@ -37,9 +37,14 @@ final class ClientShortcuts {
         while (MapKeys.INSTANT.consumeClick()) {
             var p = client.currentPosition();
             if (p != null) {
-                Waypoint w = client.newWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), client.dimension(), "player");
-                if (client.saveWaypoint(w)) {
-                    client.notify("yangworldmap.client.waypoint_created", w.name, "success");
+                var player = Minecraft.getInstance().player;
+                if (player != null && player.isShiftKeyDown()) {
+                    client.createTemporaryWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), client.dimension(), "player");
+                } else {
+                    Waypoint w = client.newWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), client.dimension(), "player");
+                    if (client.saveWaypoint(w)) {
+                        client.notify("yangworldmap.client.waypoint_created", w.name, "success");
+                    }
                 }
             }
         }

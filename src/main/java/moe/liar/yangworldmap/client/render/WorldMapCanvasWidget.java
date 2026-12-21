@@ -216,6 +216,7 @@ final class WorldMapCanvasWidget implements WidgetType {
             }
         } else if (target != null) {
             list.add("create");
+            list.add("create_temporary");
             if (m != null && m.canTeleport(target.dimension(), target.x(), 0.0, target.z())) list.add("teleport");
             list.add("-");
             list.add("copy_coordinates");
@@ -249,7 +250,12 @@ final class WorldMapCanvasWidget implements WidgetType {
     }
 
     private static String menuHeaderPrimary(MenuContext target) {
-        if (target.waypoint() != null) return target.waypoint().name;
+        if (target.waypoint() != null) {
+            if (!Objects.equals(target.waypoint().dimension, target.dimension())) {
+                return target.waypoint().name + " [" + UiLabels.dimension(target.waypoint().dimension) + "]";
+            }
+            return target.waypoint().name;
+        }
         boolean hideCoords = target.client() != null && MapWidgets.bool(target.client(), "privacy.hideCoordinates", target.dimension());
         if (target.multiSelection()) {
             int w = target.maxChunkX() - target.minChunkX() + 1;
@@ -535,7 +541,7 @@ final class WorldMapCanvasWidget implements WidgetType {
 
     private static void renderCompassAndScaleBar(UiRenderContext r, PixelRect b, MapViewState s) {
         int compassX = b.right() - 24;
-        int compassY = b.y() + 52;
+        int compassY = b.y() + 80;
         double[] north = s.isometric ? MapProjection.rotate(0, -1, s.orientation) : new double[]{0, -1};
         double vx = s.isometric ? (north[0] - north[1]) * 2 : north[0];
         double vy = s.isometric ? north[0] + north[1] : north[1];
@@ -575,25 +581,17 @@ final class WorldMapCanvasWidget implements WidgetType {
             boolean hideCoordinates = MapWidgets.bool(m, "privacy.hideCoordinates", d);
             if (w != null) {
                 String typeLabel = UiLabels.waypointType(w.type);
+                boolean crossDim = !Objects.equals(w.dimension, d);
                 s.hover = w.name + (typeLabel.isEmpty() ? "" : " · " + typeLabel)
-                        + (player == null ? "" : " · " + Math.round(Math.hypot(w.x - player.x(), w.z - player.z())) + "m")
+                        + (crossDim ? " · " + Component.translatable("yangworldmap.ui.cross_dimension_tag", UiLabels.dimension(w.dimension)).getString() : "")
+                        + (player == null || crossDim ? "" : " · " + Math.round(Math.hypot(w.x - player.x(), w.z - player.z())) + "m")
                         + (hideCoordinates ? "" : " · " + (w.y == null
                                 ? Component.translatable("yangworldmap.ui.height_unknown").getString()
                                 : player == null || player.y() == null
                                         ? String.format(Locale.ROOT, "Y %.0f", w.y)
                                         : String.format(Locale.ROOT, "Y %.0f (Δ %+.0f)", w.y, w.y - player.y())));
             } else if (contact != null) {
-                String typeLabel = UiLabels.entityType(contact.type());
-                boolean showName = MapWidgets.radarNames(m, d, contact.category())
-                        && contact.name() != null && !contact.name().isBlank();
-                String label;
-                if (!showName) {
-                    label = typeLabel;
-                } else if ("player".equals(contact.category()) || contact.name().equals(typeLabel)) {
-                    label = contact.name();
-                } else {
-                    label = contact.name() + " (" + typeLabel + ")";
-                }
+                String label = MapOverlayRenderer.formatEntityLabel(m, d, contact);
                 s.hover = label
                         + (player == null ? "" : " · " + Math.round(Math.hypot(contact.x() - player.x(), contact.z() - player.z())) + "m")
                         + (hideCoordinates ? "" : " · " + (player == null || player.y() == null
@@ -695,6 +693,10 @@ final class WorldMapCanvasWidget implements WidgetType {
             case "create" -> {
                 Double targetY = target.liveY();
                 m.createWaypoint(target.x(), targetY, target.z(), target.dimension(), targetY == null ? "unknown" : "map");
+            }
+            case "create_temporary" -> {
+                Double targetY = target.liveY();
+                m.createTemporaryWaypoint(target.x(), targetY, target.z(), target.dimension(), targetY == null ? "unknown" : "map");
             }
             case "copy_coordinates" -> {
                 Double targetY = target.liveY();

@@ -53,10 +53,15 @@ public final class MapUi {
             .value("layersHidden",Boolean.class,false)
             .value("layerStatus",String.class,false).value("followStatus",String.class,false)
             .value("group",String.class,true).value("groupOptions",java.util.List.class,false)
+            .value("quickWaypointsText",String.class,false).value("quickWaypointsTip",String.class,false)
+            .value("quickRadarText",String.class,false).value("quickRadarTip",String.class,false)
+            .value("quickGridText",String.class,false).value("quickGridTip",String.class,false)
+            .value("quickLightingText",String.class,false).value("quickLightingTip",String.class,false)
             .action("follow").action("menu").action("searchCommit").action("rotateLeft").action("rotateRight")
             .action("layerUp").action("layerDown").action("followLayer").action("help")
             .action("selectResult").action("editResult").action("targetResult").action("sidebar")
-            .action("closeMap");
+            .action("closeMap").action("toggleWaypoints").action("toggleRadar").action("toggleGrid")
+            .action("toggleLighting").action("openSettings");
         WaypointManagerUi.SCHEMA.values().values().forEach(v -> builder.value("wp_"+v.id(),v.type(),v.writable()));
         WaypointManagerUi.SCHEMA.actions().keySet().forEach(id -> builder.action("wp_"+id));
         WaypointManagerUi.SCHEMA.collections().values().forEach(builder::collection);
@@ -255,7 +260,59 @@ public final class MapUi {
                 .action("layerUp",a -> { if(live) STATE.stepLayer(1); })
                 .action("layerDown",a -> { if(live) STATE.stepLayer(-1); })
                 .action("followLayer",a -> { if(live) STATE.followHeight(); })
-                .action("help",a -> {if(live) toggleHelp(); else view.showHelp=!view.showHelp;}).build();
+                .action("help",a -> {if(live) toggleHelp(); else view.showHelp=!view.showHelp;})
+                .value("quickWaypointsText",String.class,() -> view.showWaypoints ? "⚑" : "⚐")
+                .value("quickWaypointsTip",String.class,() -> quickTip("quick_waypoints", view.showWaypoints))
+                .value("quickRadarText",String.class,() -> view.showRadar ? "◎" : "○")
+                .value("quickRadarTip",String.class,() -> quickTip("quick_radar", view.showRadar))
+                .value("quickGridText",String.class,() -> gridActive(view, live) ? "#" : "□")
+                .value("quickGridTip",String.class,() -> quickTip("quick_grid", gridActive(view, live)))
+                .value("quickLightingText",String.class,() -> lightingActive(view, live) ? "☀" : "☾")
+                .value("quickLightingTip",String.class,() -> quickTip("quick_lighting", lightingActive(view, live)))
+                .action("toggleWaypoints",a -> { if(live) view.showWaypoints = !view.showWaypoints; })
+                .action("toggleRadar",a -> { if(live) view.showRadar = !view.showRadar; })
+                .action("toggleGrid",a -> {
+                    if(!live) return;
+                    if (saveQuickBool("worldmap.chunkGrid", !gridActive(view, true), activeDim(view), setMessage)) {
+                        view.chunkGrid = false;
+                    }
+                })
+                .action("toggleLighting",a -> {
+                    if(!live) return;
+                    saveQuickBool("worldmap.lighting", !lightingActive(view, true), activeDim(view), setMessage);
+                })
+                .action("openSettings",a -> { if(live) openSettings(); }).build();
+    }
+    private static String activeDim(MapViewState view) {
+        MapClient c = MapClient.get();
+        return view.dimension != null ? view.dimension : c.dimension();
+    }
+    private static boolean gridActive(MapViewState view, boolean live) {
+        return view.chunkGrid || (live && MapClient.get().settings().bool("worldmap.chunkGrid", MapClient.get().instanceId(), activeDim(view)));
+    }
+    private static boolean lightingActive(MapViewState view, boolean live) {
+        return !live || MapClient.get().settings().bool("worldmap.lighting", MapClient.get().instanceId(), activeDim(view));
+    }
+    private static String quickTip(String key, boolean active) {
+        return Component.translatable("yangworldmap.ui." + key, UiLabels.choice(active ? "on" : "off")).getString();
+    }
+    private static boolean saveQuickBool(String key, boolean value, String dim, java.util.function.Consumer<String> setMessage) {
+        MapClient c = MapClient.get();
+        if (c.settings().effective(key, c.instanceId(), dim).locked()) {
+            setMessage.accept(text("setting_locked").getString());
+            return false;
+        }
+        if (c.settings().isReadOnly()) {
+            setMessage.accept(text("save_failed").getString());
+            return false;
+        }
+        try {
+            c.settings().saveEdit(c.instanceId(), c.instanceId(), dim, key, value, false);
+            return true;
+        } catch (RuntimeException ex) {
+            setMessage.accept(text("save_failed").getString());
+            return false;
+        }
     }
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static void addManagerBindings(BindingContext.Builder builder, BindingContext manager) {
@@ -283,8 +340,8 @@ public final class MapUi {
         return net.minecraft.client.Minecraft.getInstance().gui.screen() instanceof net.minecraft.client.gui.screens.ChatScreen && "fade".equals(c.settings().text("minimap.chatVisibility",c.instanceId(),c.dimension())) ? 0.35 : 1.0;
     }
     public static String convertedCoordinates(MapClient c, Coordinates.Position p) {
-        String target="minecraft:the_nether".equals(p.dimension()) ? "minecraft:overworld" : "minecraft:overworld".equals(p.dimension()) ? "minecraft:the_nether" : null;
-        if(target==null) return "";
+        String target = moe.liar.yangworldmap.core.MapProjection.counterpartDimension(p.dimension());
+        if (target == null) return "";
         String key=java.util.Objects.toString(c.instanceId(),"")+"/"+target;
         long now=System.nanoTime();
         if(!key.equals(scaleCacheKey) || now-scaleCacheAt>5_000_000_000L) {
@@ -311,12 +368,27 @@ public final class MapUi {
         var mc=net.minecraft.client.Minecraft.getInstance();
         if(c.enabled("minimap.showDirection") && c.enabled("player.showDirection") && !c.enabled("privacy.hideCoordinates") && mc.player!=null) info+=(info.isEmpty()?"":" · ")+UiLabels.direction(mc.player.getDirection().getName());
         if(c.enabled("minimap.showDimension")) info+=(info.isEmpty()?"":" · ")+UiLabels.dimension(c.dimension());
-        if(c.enabled("minimap.showTime") && mc.level!=null) { long t=mc.level.getOverworldClockTime(); info+=(info.isEmpty()?"":" · ")+String.format(java.util.Locale.ROOT,"%02d:%02d",(t/1000+6)%24,(t%1000)*60/1000); }
+        if(c.enabled("minimap.showTime") && mc.level!=null) {
+            long clock=mc.level.getOverworldClockTime();
+            long day=clock/24000L+1;
+            String hhmm=String.format(java.util.Locale.ROOT,"%02d:%02d",(clock/1000+6)%24,(clock%1000)*60/1000);
+            info+=(info.isEmpty()?"":" · ")+Component.translatable("yangworldmap.ui.day_time",day,hhmm).getString();
+        }
+        if(c.enabled("minimap.showWeather") && mc.level!=null) {
+            String weatherKey=mc.level.isThundering()?"weather_thunder":mc.level.isRaining()?"weather_rain":"weather_clear";
+            info+=(info.isEmpty()?"":" · ")+text(weatherKey).getString();
+        }
         if(c.enabled("minimap.showLight") && mc.level!=null && mc.player!=null) info+=(info.isEmpty()?"":" · ")+text("light").getString()+": "+mc.level.getMaxLocalRawBrightness(mc.player.blockPosition());
         if(c.enabled("minimap.showConvertedCoordinates") && c.enabled("player.showCoordinates") && !c.enabled("privacy.hideCoordinates")){String converted=convertedCoordinates(c,p);if(!converted.isEmpty())info+=(info.isEmpty()?"":" · ")+converted;}
         if(c.enabled("minimap.showBiome") && mc.level!=null && mc.player!=null) {
             String biome=mc.level.getBiome(mc.player.blockPosition()).unwrapKey().map(k -> k.identifier().toString()).orElse("");
             if(!biome.isEmpty()) info += (info.isEmpty()?"":" · ")+UiLabels.biome(biome);
+        }
+        if(c.enabled("minimap.showSlimeChunk")) {
+            Long seed=c.slimeSeed(c.dimension());
+            if(seed!=null && MapClient.isSlimeChunk(seed,Math.floorDiv((int)Math.floor(p.x()),16),Math.floorDiv((int)Math.floor(p.z()),16))) {
+                info+=(info.isEmpty()?"":" · ")+text("slime_chunk").getString();
+            }
         }
         Waypoint target=c.navigation().target();
         String targetLine="";
@@ -483,6 +555,8 @@ public final class MapUi {
         int guiW = window.getGuiScaledWidth(), guiH = window.getGuiScaledHeight();
         long settingsRev = c.settings().revision();
         String information=hudInformation();
+        String enlargeMode=c.settings().text("minimap.enlargeMode",instance,c.dimension());
+        boolean centerEnlarged=enlarged && "center".equals(enlargeMode);
         MinimapFitKey fitKey = new MinimapFitKey(information, enlarged, guiW, guiH, settingsRev, instance, c.dimension());
         MinimapSizing.Fit fit;
         if (fitKey.equals(cachedFitKey)) {
@@ -492,22 +566,27 @@ public final class MapUi {
             int candidate = c.settings().integer(sizeKey, instance, c.dimension());
             boolean autoSize=c.settings().bool("minimap.autoSize",instance,c.dimension());
             var sizeLimit=MinimapSizing.sizeLimit(c.settings(),instance,c.dimension(),sizeKey);
-            fit = MinimapSizing.fit(candidate,autoSize,enlarged,sizeLimit,guiW,guiH,information);
+            if (centerEnlarged) {
+                int targetLarge = Math.max(160, Math.min(420, (int) (Math.min(guiW - 32, guiH - 48) * 0.72)));
+                fit = MinimapSizing.fit(targetLarge, false, false, sizeLimit, guiW, guiH, information);
+            } else {
+                fit = MinimapSizing.fit(candidate,autoSize,enlarged,sizeLimit,guiW,guiH,information);
+            }
             cachedFitKey = fitKey;
             cachedFit = fit;
         }
         int size=fit.size();
         int infoHeight=reservedInformationHeight(fit.informationHeight(),Math.max(0,guiH-8-size));
-        String anchor = c.settings().text(usePreset?preset+"position":"minimap.position", instance, c.dimension());
+        String anchor = centerEnlarged ? "center" : c.settings().text(usePreset?preset+"position":"minimap.position", instance, c.dimension());
         String offsetKey = instance + "\0" + c.dimension() + "\0" + activePreset + "\0" + c.settings().revision();
-        if("custom".equals(anchor) && (minimap==null || !offsetKey.equals(customOffsetKey))) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); customOffsetKey=offsetKey; }
+        if(!centerEnlarged && "custom".equals(anchor) && (minimap==null || !offsetKey.equals(customOffsetKey))) { String offsets=usePreset?preset:"minimap.preset.corner."; STATE.hudX=c.settings().integer(offsets+"x",instance,c.dimension()); STATE.hudY=c.settings().integer(offsets+"y",instance,c.dimension()); customOffsetKey=offsetKey; }
         String chat=c.settings().text("minimap.chatVisibility",instance,c.dimension());
-        String placement=anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat;
+        String placement=anchor+":"+STATE.hudX+":"+STATE.hudY+":"+c.settings().bool("minimap.hideWithDebug",instance,c.dimension())+":"+chat+":"+enlargeMode+":"+centerEnlarged;
         String minimapTheme=hudTheme(MINIMAP);
         String signature=size+":"+infoHeight+":"+placement+":"+minimapTheme;
         if(minimap!=null && !signature.equals(hudSignature)) { minimap.close(); minimap=null; }
         if (visible && minimap == null) {
-            int x = 4, y = 4;
+            int x = centerEnlarged ? 0 : 4, y = centerEnlarged ? 0 : 4;
             if ("custom".equals(anchor)) { anchor = "top_left"; x = STATE.hudX; y = STATE.hudY; }
             var configuredBuilder = Ui.hud(MINIMAP).cellSize(1).contentSize(size, size+infoHeight).anchor(anchor, x, y)
                     .add(Ui.node("minimap", "yangworldmap:minimap_view").at(0, 0).size(size, size))

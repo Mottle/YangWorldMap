@@ -589,6 +589,164 @@
             ]
           },
           {
+            "id": "quick_bar",
+            "type": "fallacy:row",
+            "layout": {
+              "columnSpan": 122,
+              "rowSpan": 22
+            },
+            "props": {
+              "position": "absolute",
+              "right": 8,
+              "top": 36,
+              "heightSizing": "content",
+              "widthSizing": "content",
+              "gap": 3,
+              "shrink": 0
+            },
+            "children": [
+              {
+                "id": "quick_waypoints",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 22,
+                  "rowSpan": 22
+                },
+                "props": {
+                  "paint": {
+                    "type": "rounded",
+                    "color": "#CC1B1D21",
+                    "radius": 5,
+                    "borderColor": "#1FFFFFFF"
+                  }
+                },
+                "bindings": {
+                  "text": {
+                    "source": "quickWaypointsText",
+                    "mode": "read"
+                  },
+                  "tooltip": {
+                    "source": "quickWaypointsTip",
+                    "mode": "read"
+                  }
+                },
+                "events": {
+                  "activate": "toggleWaypoints"
+                }
+              },
+              {
+                "id": "quick_radar",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 22,
+                  "rowSpan": 22
+                },
+                "props": {
+                  "paint": {
+                    "type": "rounded",
+                    "color": "#CC1B1D21",
+                    "radius": 5,
+                    "borderColor": "#1FFFFFFF"
+                  }
+                },
+                "bindings": {
+                  "text": {
+                    "source": "quickRadarText",
+                    "mode": "read"
+                  },
+                  "tooltip": {
+                    "source": "quickRadarTip",
+                    "mode": "read"
+                  }
+                },
+                "events": {
+                  "activate": "toggleRadar"
+                }
+              },
+              {
+                "id": "quick_grid",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 22,
+                  "rowSpan": 22
+                },
+                "props": {
+                  "paint": {
+                    "type": "rounded",
+                    "color": "#CC1B1D21",
+                    "radius": 5,
+                    "borderColor": "#1FFFFFFF"
+                  }
+                },
+                "bindings": {
+                  "text": {
+                    "source": "quickGridText",
+                    "mode": "read"
+                  },
+                  "tooltip": {
+                    "source": "quickGridTip",
+                    "mode": "read"
+                  }
+                },
+                "events": {
+                  "activate": "toggleGrid"
+                }
+              },
+              {
+                "id": "quick_lighting",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 22,
+                  "rowSpan": 22
+                },
+                "props": {
+                  "paint": {
+                    "type": "rounded",
+                    "color": "#CC1B1D21",
+                    "radius": 5,
+                    "borderColor": "#1FFFFFFF"
+                  }
+                },
+                "bindings": {
+                  "text": {
+                    "source": "quickLightingText",
+                    "mode": "read"
+                  },
+                  "tooltip": {
+                    "source": "quickLightingTip",
+                    "mode": "read"
+                  }
+                },
+                "events": {
+                  "activate": "toggleLighting"
+                }
+              },
+              {
+                "id": "quick_settings",
+                "type": "fallacy:button",
+                "layout": {
+                  "columnSpan": 22,
+                  "rowSpan": 22
+                },
+                "props": {
+                  "text": "⚙",
+                  "tooltip": {
+                    "translate": "yangworldmap.ui.quick_settings"
+                  },
+                  "paint": {
+                    "type": "rounded",
+                    "color": "#CC1B1D21",
+                    "radius": 5,
+                    "borderColor": "#1FFFFFFF"
+                  }
+                },
+                "events": {
+                  "activate": "openSettings"
+                }
+              }
+            ]
+          },
+          {
             "id": "help_panel",
             "type": "fallacy:column",
             "layout": {

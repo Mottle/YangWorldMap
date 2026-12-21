@@ -13,6 +13,7 @@ import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.client.MapKeys;
 import moe.liar.yangworldmap.client.RadarContact;
 import moe.liar.yangworldmap.client.ui.MinimapSizing;
+import moe.liar.yangworldmap.config.SettingKeys;
 import moe.liar.yangworldmap.core.Coordinates;
 import moe.liar.yangworldmap.core.Waypoint;
 import net.minecraft.client.Minecraft;
@@ -149,8 +150,12 @@ final class MinimapWidgets {
             String enlargeMode = view.hudPreviewSetting == null
                     ? MapWidgets.text(m, "minimap.enlargeMode", d)
                     : (String) view.hudPreviewSetting.apply("minimap.enlargeMode");
-            if (MapKeys.isHeld("enlarge") && "area".equals(enlargeMode)) {
+            if (MapKeys.isHeld("enlarge") && ("area".equals(enlargeMode) || "center".equals(enlargeMode))) {
                 coverage = clampCoverage(m, d, Math.min(8192, coverage * 2));
+            }
+            if (MapKeys.isHeld("enlarge") && "center".equals(enlargeMode)) {
+                tint = ((int) Math.round(rawOpacity * chatOpacity * 0.78 * 255) << 24) | 0xffffff;
+                alpha = (tint >>> 24) & 0xff;
             }
             double zoom = Math.min(b.width(), b.height()) / (double) Math.max(1, coverage);
             String rotateKey = usePreset ? preset + "rotate" : "minimap.rotate";
@@ -182,42 +187,7 @@ final class MinimapWidgets {
             cache.update(m.terrain(), MapWidgets.instance(m), d, displayedLayer, pos.x(), pos.z(), coverage, MapWidgets.viewRequest(m, view, d, true));
             double cxCenter = MapWidgets.cx(b);
             double cyCenter = MapWidgets.cy(b);
-            if (cache.texture() != null) {
-                double unit = cache.step() * 1024.0;
-                double baseU = pos.x() / unit - Math.floor(pos.x() / unit);
-                double baseV = pos.z() / unit - Math.floor(pos.z() / unit);
-                if (circle) {
-                    Identifier tex = cache.texture();
-                    int[] bandRects = new int[b.height() * 4];
-                    int bandCount = collectCircleBands(b, bandRects);
-                    var uv = new GuiQuadBatch.BandUv(cxCenter, cyCenter, baseU, baseV, 1.0 / (zoom * unit),
-                            (float) Math.cos(angle), (float) Math.sin(angle));
-                    if (!GuiQuadBatch.submitTexturedBands(r, tex, b, bandRects, bandCount, uv, tint)) {
-                        MinimapBlit blit = minimapBlit(b, cxCenter, cyCenter, zoom, unit, baseU, baseV);
-                        boolean rot = rotating;
-                        for (int i = 0; i < bandCount; i++) {
-                            int o = i * 4;
-                            drawMinimapBand(r, tex, blit.mapRect, blit.u0, blit.v0, blit.u1, blit.v1,
-                                    bandRects[o], bandRects[o + 1], bandRects[o + 2], bandRects[o + 3],
-                                    rot, angle, cxCenter, cyCenter, tint);
-                        }
-                    }
-                } else {
-                    MinimapBlit blit = minimapBlit(b, cxCenter, cyCenter, zoom, unit, baseU, baseV);
-                    r.pushClip(b);
-                    if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
-                    r.textureTinted(cache.texture(), blit.mapRect, blit.u0, blit.v0, blit.u1, blit.v1, tint);
-                    if (rotating) r.popTransform();
-                    r.popClip();
-                }
-            } else {
-                int bg = MapWidgets.withAlpha(0x161a20, Math.min(alpha, 180));
-                if (circle) {
-                    fillCircle(r, b, bg);
-                } else {
-                    r.fill(b, bg);
-                }
-            }
+            drawMinimapTerrain(r, b, cache, pos, zoom, circle, rotating, angle, cxCenter, cyCenter, alpha, tint);
             boolean showNorth = MapWidgets.bool(m, "minimap.showNorth", d);
             double northAx = Math.sin(angle);
             double northAy = -Math.cos(angle);
@@ -227,14 +197,122 @@ final class MinimapWidgets {
             int northY = MapWidgets.ir(cyCenter + northAy * northRadius);
             r.pushClip(b);
             GuiQuadBatch overlayBatch = new GuiQuadBatch();
+            double cosA = Math.cos(angle), sinA = Math.sin(angle);
+            double mapLimit = Math.min(b.width(), b.height()) / 2.0 - 1;
+            drawChunkOverlays(overlayBatch, b, m, d, pos, coverage, zoom, circle, cosA, sinA, cxCenter, cyCenter, mapLimit, alpha);
+            drawMinimapWaypoints(overlayBatch, r, b, m, view, d, pos, zoom, circle, cosA, sinA, cxCenter, cyCenter, showNorth, northX, northY, alpha);
+            drawMinimapRadarAndTeam(overlayBatch, r, b, m, view, d, pos, zoom, circle, angle, cosA, sinA, cxCenter, cyCenter, mapLimit, partialTick, alpha);
+            overlayBatch.flushAll(r);
+            double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(partialTick);
+            MapOverlayRenderer.playerArrow(overlayBatch, b, cxCenter, cyCenter, playerYaw, alpha);
+            overlayBatch.flush(r);
+            r.popClip();
+            if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
+            if (showNorth) drawNorthAndTicks(r, b, circle, angle, cxCenter, cyCenter, northX, northY, alpha);
+        }
+
+        private static void drawMinimapTerrain(UiRenderContext r, PixelRect b, MinimapCache cache,
+                                               Coordinates.Position pos, double zoom, boolean circle,
+                                               boolean rotating, float angle, double cxCenter, double cyCenter,
+                                               int alpha, int tint) {
+            if (cache.texture() == null) {
+                int bg = MapWidgets.withAlpha(0x161a20, Math.min(alpha, 180));
+                if (circle) fillCircle(r, b, bg);
+                else r.fill(b, bg);
+                return;
+            }
+            double unit = cache.step() * 1024.0;
+            double baseU = pos.x() / unit - Math.floor(pos.x() / unit);
+            double baseV = pos.z() / unit - Math.floor(pos.z() / unit);
+            if (circle) {
+                Identifier tex = cache.texture();
+                float radius = Math.min(b.width(), b.height()) / 2.0f;
+                var uv = new GuiQuadBatch.BandUv(cxCenter, cyCenter, baseU, baseV, 1.0 / (zoom * unit),
+                        (float) Math.cos(angle), (float) Math.sin(angle));
+                if (!GuiQuadBatch.submitTexturedDisc(r, tex, b, (float) cxCenter, (float) cyCenter, radius, uv, tint)) {
+                    int[] bandRects = new int[b.height() * 4];
+                    int bandCount = collectCircleBands(b, bandRects);
+                    MinimapBlit blit = minimapBlit(b, cxCenter, cyCenter, zoom, unit, baseU, baseV);
+                    for (int i = 0; i < bandCount; i++) {
+                        int o = i * 4;
+                        drawMinimapBand(r, tex, blit.mapRect, blit.u0, blit.v0, blit.u1, blit.v1,
+                                bandRects[o], bandRects[o + 1], bandRects[o + 2], bandRects[o + 3],
+                                rotating, angle, cxCenter, cyCenter, tint);
+                    }
+                }
+            } else {
+                MinimapBlit blit = minimapBlit(b, cxCenter, cyCenter, zoom, unit, baseU, baseV);
+                r.pushClip(b);
+                if (rotating) r.pushRotation(angle, (float) cxCenter, (float) cyCenter);
+                r.textureTinted(cache.texture(), blit.mapRect, blit.u0, blit.v0, blit.u1, blit.v1, tint);
+                if (rotating) r.popTransform();
+                r.popClip();
+            }
+        }
+
+        private static void drawChunkOverlays(GuiQuadBatch overlayBatch, PixelRect b, MapClient m, String d,
+                                              Coordinates.Position pos, int coverage, double zoom, boolean circle,
+                                              double cosA, double sinA, double cxCenter, double cyCenter,
+                                              double mapLimit, int alpha) {
+            int pcx = Math.floorDiv(MapWidgets.floor(pos.x()), 16);
+            int pcz = Math.floorDiv(MapWidgets.floor(pos.z()), 16);
+            int span = Math.min(16, (int) Math.ceil(coverage * 0.75 / 16.0) + 1);
+            if (MapWidgets.setting(m, SettingKeys.MINIMAP_SLIME_CHUNKS, d) && 16 * zoom >= 3) {
+                Long seed = m.slimeSeed(d);
+                if (seed != null) {
+                    int slimeColor = MapWidgets.withAlpha(0x39d353, Math.min(80, alpha / 3));
+                    for (int cz = pcz - span; cz <= pcz + span; cz++) {
+                        for (int cx = pcx - span; cx <= pcx + span; cx++) {
+                            if (!MapClient.isSlimeChunk(seed, cx, cz)) continue;
+                            double x0 = (cx * 16 - pos.x()) * zoom, z0 = (cz * 16 - pos.z()) * zoom;
+                            double x1 = x0 + 16 * zoom, z1 = z0 + 16 * zoom;
+                            float qx0 = (float) (cxCenter + x0 * cosA - z0 * sinA), qy0 = (float) (cyCenter + x0 * sinA + z0 * cosA);
+                            float qx1 = (float) (cxCenter + x0 * cosA - z1 * sinA), qy1 = (float) (cyCenter + x0 * sinA + z1 * cosA);
+                            float qx2 = (float) (cxCenter + x1 * cosA - z1 * sinA), qy2 = (float) (cyCenter + x1 * sinA + z1 * cosA);
+                            float qx3 = (float) (cxCenter + x1 * cosA - z0 * sinA), qy3 = (float) (cyCenter + x1 * sinA + z0 * cosA);
+                            if (circle) {
+                                overlayBatch.quadInCircle(cxCenter, cyCenter, mapLimit, qx0, qy0, qx1, qy1, qx2, qy2, qx3, qy3, slimeColor);
+                            } else {
+                                overlayBatch.quad(qx0, qy0, qx1, qy1, qx2, qy2, qx3, qy3, slimeColor);
+                            }
+                        }
+                    }
+                }
+            }
+            if (MapWidgets.setting(m, SettingKeys.MINIMAP_CHUNK_GRID, d) && 16 * zoom >= 4) {
+                double ext = span * 16 * zoom;
+                int gridColor = MapWidgets.withAlpha(0xffffff, Math.min(68, alpha / 4));
+                for (int i = -span; i <= span + 1; i++) {
+                    double lx = ((pcx + i) * 16 - pos.x()) * zoom;
+                    double lz = ((pcz + i) * 16 - pos.z()) * zoom;
+                    double vx0 = cxCenter + lx * cosA + ext * sinA, vy0 = cyCenter + lx * sinA - ext * cosA;
+                    double vx1 = cxCenter + lx * cosA - ext * sinA, vy1 = cyCenter + lx * sinA + ext * cosA;
+                    double hx0 = cxCenter - ext * cosA - lz * sinA, hy0 = cyCenter - ext * sinA + lz * cosA;
+                    double hx1 = cxCenter + ext * cosA - lz * sinA, hy1 = cyCenter + ext * sinA + lz * cosA;
+                    if (circle) {
+                        overlayBatch.lineInCircle(cxCenter, cyCenter, mapLimit, vx0, vy0, vx1, vy1, gridColor);
+                        overlayBatch.lineInCircle(cxCenter, cyCenter, mapLimit, hx0, hy0, hx1, hy1, gridColor);
+                    } else {
+                        overlayBatch.line(b, vx0, vy0, vx1, vy1, gridColor);
+                        overlayBatch.line(b, hx0, hy0, hx1, hy1, gridColor);
+                    }
+                }
+            }
+        }
+
+        private static void drawMinimapWaypoints(GuiQuadBatch overlayBatch, UiRenderContext r, PixelRect b, MapClient m,
+                                                 MapViewState view, String d, Coordinates.Position pos, double zoom,
+                                                 boolean circle, double cosA, double sinA, double cxCenter, double cyCenter,
+                                                 boolean showNorth, int northX, int northY, int alpha) {
             Waypoint target = MapWidgets.target(m, d);
             List<double[]> arrowPositions = new ArrayList<>();
-            for (Waypoint w : MapOverlayRenderer.shownPoints(m, view, d, true)) {
-                double dx = (w.x - pos.x()) * zoom;
-                double dz = (w.z - pos.z()) * zoom;
-                double px = dx * Math.cos(angle) - dz * Math.sin(angle);
-                double py = dx * Math.sin(angle) + dz * Math.cos(angle);
-                double limit = Math.min(b.width(), b.height()) / 2.0 - 5;
+            double limit = Math.min(b.width(), b.height()) / 2.0 - 5;
+            for (MapOverlayRenderer.DisplayedWaypoint dw : MapOverlayRenderer.displayedPoints(m, view, d, true)) {
+                Waypoint w = dw.waypoint();
+                double dx = (dw.x() - pos.x()) * zoom;
+                double dz = (dw.z() - pos.z()) * zoom;
+                double px = dx * cosA - dz * sinA;
+                double py = dx * sinA + dz * cosA;
                 double dist = circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py));
                 if (dist > limit) {
                     if (w == target ? !MapWidgets.bool(m, "minimap.showTargetArrow", d) : !MapWidgets.bool(m, "minimap.showAllWaypointArrows", d)) {
@@ -243,33 +321,23 @@ final class MinimapWidgets {
                     double direction = Math.atan2(py, px);
                     double ax = 0, ay = 0;
                     boolean placed = false;
-                    double dirX = Math.cos(direction);
-                    double dirY = Math.sin(direction);
+                    double dirX = Math.cos(direction), dirY = Math.sin(direction);
                     for (int attempt = 0; attempt <= 50; attempt++) {
                         double a = direction + (attempt == 0 ? 0 : ((attempt + 1) / 2) * (attempt % 2 == 0 ? -1 : 1) * Math.PI / 180);
-                        double vx = Math.cos(a);
-                        double vy = Math.sin(a);
+                        double vx = Math.cos(a), vy = Math.sin(a);
                         double radius = circle ? limit : limit / Math.max(Math.abs(vx), Math.abs(vy));
                         double candidateX = cxCenter + vx * radius;
                         double candidateY = cyCenter + vy * radius;
                         if (showNorth && Math.hypot(candidateX - northX, candidateY - northY) < 11) continue;
                         boolean collision = false;
                         for (double[] used : arrowPositions) {
-                            if (Math.hypot(candidateX - used[0], candidateY - used[1]) < 10) {
-                                collision = true;
-                                break;
-                            }
+                            if (Math.hypot(candidateX - used[0], candidateY - used[1]) < 10) { collision = true; break; }
                         }
-                        if (!collision) {
-                            ax = candidateX;
-                            ay = candidateY;
-                            placed = true;
-                            break;
-                        }
+                        if (!collision) { ax = candidateX; ay = candidateY; placed = true; break; }
                     }
                     if (!placed) continue;
                     arrowPositions.add(new double[]{ax, ay});
-                    int ac = MapWidgets.withAlpha(w.color, alpha);
+                    int ac = MapWidgets.withAlpha(w.color, dw.crossDimension() ? Math.min(alpha, 200) : alpha);
                     if (w == target) {
                         int shadow = MapWidgets.withAlpha(0x0b0d10, alpha);
                         overlayBatch.line(b, ax, ay + 1, ax - dirX * 8 - dirY * 4, ay - dirY * 8 + dirX * 4 + 1, shadow);
@@ -279,49 +347,92 @@ final class MinimapWidgets {
                     overlayBatch.line(b, ax, ay, ax - dirX * 8 + dirY * 4, ay - dirY * 8 - dirX * 4, ac);
                     continue;
                 }
-                MapOverlayRenderer.waypointMarker(overlayBatch, r, w, cxCenter + px, cyCenter + py, w == target ? 7 : 5, alpha);
-                if (w.y != null && pos.y() != null && Math.abs(w.y - pos.y()) > 4) {
+                int wpAlpha = dw.crossDimension() ? Math.min(alpha, 200) : alpha;
+                MapOverlayRenderer.waypointMarker(overlayBatch, r, w, cxCenter + px, cyCenter + py, w == target ? 9 : 8, wpAlpha, w == target, dw.crossDimension());
+                if (!dw.crossDimension() && w.y != null && pos.y() != null && Math.abs(w.y - pos.y()) > 4) {
                     int direction = w.y > pos.y() ? -1 : 1;
-                    overlayBatch.line(b, cxCenter + px + 5, cyCenter + py, cxCenter + px + 5, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, alpha));
+                    overlayBatch.line(b, cxCenter + px + 7, cyCenter + py, cxCenter + px + 7, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, wpAlpha));
                 }
             }
+        }
+
+        private static void drawMinimapRadarAndTeam(GuiQuadBatch overlayBatch, UiRenderContext r, PixelRect b, MapClient m,
+                                                    MapViewState view, String d, Coordinates.Position pos, double zoom,
+                                                    boolean circle, float angle, double cosA, double sinA,
+                                                    double cxCenter, double cyCenter, double mapLimit,
+                                                    float partialTick, int alpha) {
+            double limit = Math.min(b.width(), b.height()) / 2.0 - 4;
             if (view.showRadar) {
+                List<PixelRect> entityLabels = new ArrayList<>();
+                double labelR2 = (mapLimit - 1) * (mapLimit - 1);
                 for (RadarContact contact : m.radar(partialTick)) {
                     double dx = (contact.x() - pos.x()) * zoom;
                     double dz = (contact.z() - pos.z()) * zoom;
-                    double px = dx * Math.cos(angle) - dz * Math.sin(angle);
-                    double py = dx * Math.sin(angle) + dz * Math.cos(angle);
-                    double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
-                    if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
-                        MapOverlayRenderer.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha);
+                    double px = dx * cosA - dz * sinA;
+                    double py = dx * sinA + dz * cosA;
+                    if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) > limit) continue;
+                    MapOverlayRenderer.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha, angle);
+                    if (!MapWidgets.radarNames(m, d, contact.category()) || contact.name() == null || contact.name().isBlank()) continue;
+                    String name = contact.name();
+                    int nw = r.textWidth(name);
+                    int tx = MapWidgets.ir(cxCenter + px) - nw / 2;
+                    int ty = MapWidgets.ir(cyCenter + py) + 6;
+                    PixelRect box = new PixelRect(tx - 1, ty - 1, nw + 2, r.fontHeight() + 1);
+                    if (tx < b.x() + 2 || tx + nw > b.right() - 2 || ty < b.y() + 2 || ty + r.fontHeight() > b.bottom() - 2) continue;
+                    if (circle && !rectInsideCircle(box, cxCenter, cyCenter, labelR2)) continue;
+                    boolean hit = false;
+                    for (PixelRect prev : entityLabels) {
+                        if (box.x() < prev.right() && box.right() > prev.x() && box.y() < prev.bottom() && box.bottom() > prev.y()) { hit = true; break; }
+                    }
+                    if (!hit) {
+                        entityLabels.add(box);
+                        int tc = MapWidgets.withAlpha(0xffffff, alpha);
+                        int bgc = MapWidgets.withAlpha(0x101318, Math.min(140, alpha));
+                        overlayBatch.defer(() -> { r.fill(box, bgc); r.text(name, tx, ty, tc, true); });
                     }
                 }
             }
             if (view.showTeam && MapWidgets.bool(m, "player.teamPositions", d)) {
+                long now = System.currentTimeMillis();
                 for (var contact : m.teamPositions()) {
-                    if (Objects.equals(d, contact.dimension()) && contact.expiresAt() > System.currentTimeMillis()) {
-                        double dx = (contact.x() - pos.x()) * zoom;
-                        double dz = (contact.z() - pos.z()) * zoom;
-                        double px = dx * Math.cos(angle) - dz * Math.sin(angle);
-                        double py = dx * Math.sin(angle) + dz * Math.cos(angle);
-                        double limit = Math.min(b.width(), b.height()) / 2.0 - 3;
-                        if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
-                            overlayBatch.dot(cxCenter + px, cyCenter + py, 4, MapWidgets.withAlpha(0x70d0ff, alpha));
-                        }
+                    if (!Objects.equals(d, contact.dimension()) || contact.expiresAt() <= now) continue;
+                    double dx = (contact.x() - pos.x()) * zoom;
+                    double dz = (contact.z() - pos.z()) * zoom;
+                    double px = dx * cosA - dz * sinA;
+                    double py = dx * sinA + dz * cosA;
+                    if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
+                        MapOverlayRenderer.renderTeamAvatar(overlayBatch, r, contact.id(), contact.name(), cxCenter + px, cyCenter + py, alpha);
                     }
                 }
             }
-            overlayBatch.flushAll(r);
-            double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(partialTick);
-            MapOverlayRenderer.playerArrow(overlayBatch, b, cxCenter, cyCenter, playerYaw, alpha);
-            overlayBatch.flush(r);
-            r.popClip();
-            if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
-            if (showNorth) {
-                r.fill(northX - 5, northY - 5, 10, 10, (Math.min(alpha, 200) << 24) | 0x101318);
-                Component n = Component.translatable("yangworldmap.ui.north");
-                r.text(n, northX - r.textWidth(n) / 2 + 1, northY - 4, MapWidgets.withAlpha(0xff5555, alpha), true);
+        }
+
+        private static boolean rectInsideCircle(PixelRect box, double cx, double cy, double r2) {
+            return cornerIn(box.x(), box.y(), cx, cy, r2) && cornerIn(box.right(), box.y(), cx, cy, r2)
+                    && cornerIn(box.x(), box.bottom(), cx, cy, r2) && cornerIn(box.right(), box.bottom(), cx, cy, r2);
+        }
+
+        private static boolean cornerIn(double x, double y, double cx, double cy, double r2) {
+            double dx = x - cx, dy = y - cy;
+            return dx * dx + dy * dy <= r2;
+        }
+
+        private static void drawNorthAndTicks(UiRenderContext r, PixelRect b, boolean circle, float angle,
+                                              double cxCenter, double cyCenter, int northX, int northY, int alpha) {
+            if (circle) {
+                GuiQuadBatch tickBatch = new GuiQuadBatch();
+                int tickCol = MapWidgets.withAlpha(0xd8dee9, Math.min(200, alpha));
+                double rOut = Math.min(b.width(), b.height()) / 2.0 - 1;
+                for (int k = 1; k < 4; k++) {
+                    double ca = angle + k * (Math.PI / 2.0);
+                    double tx = Math.sin(ca), ty = -Math.cos(ca);
+                    tickBatch.line(cxCenter + tx * (rOut - 4), cyCenter + ty * (rOut - 4), cxCenter + tx * rOut, cyCenter + ty * rOut, tickCol);
+                }
+                tickBatch.flush(r);
             }
+            r.fill(northX - 5, northY - 5, 10, 10, (Math.min(alpha, 200) << 24) | 0x101318);
+            Component n = Component.translatable("yangworldmap.ui.north");
+            r.text(n, northX - r.textWidth(n) / 2 + 1, northY - 4, MapWidgets.withAlpha(0xff5555, alpha), true);
         }
 
         private record MinimapBlit(PixelRect mapRect, float u0, float v0, float u1, float v1) {}
@@ -367,17 +478,13 @@ final class MinimapWidgets {
         }
 
         private static void fillCircle(UiRenderContext r, PixelRect b, int color) {
-            int[] bands = new int[b.height() * 4];
-            int count = collectCircleBands(b, bands);
+            float radius = Math.min(b.width(), b.height()) / 2.0f;
             GuiQuadBatch batch = new GuiQuadBatch();
-            for (int i = 0; i < count; i++) {
-                int o = i * 4;
-                batch.rect(bands[o], bands[o + 1], bands[o + 2], bands[o + 3], color);
-            }
+            batch.disc((float) MapWidgets.cx(b), (float) MapWidgets.cy(b), radius, color);
             batch.flush(r);
         }
 
-        /** Two-tone rim so the minimap reads against any terrain. */
+        /** Smooth two-tone rim so the minimap reads cleanly against any terrain. */
         private static void frame(UiRenderContext r, PixelRect b, boolean circle, int alpha) {
             int w = b.width(), h = b.height();
             if (w <= 0 || h <= 0) return;
@@ -390,83 +497,14 @@ final class MinimapWidgets {
                 batch.flush(r);
                 return;
             }
-            int[] lefts = new int[h];
-            int[] rights = new int[h];
-            for (int i = 0; i < h; i++) {
-                int[] chord = ClipShape.ELLIPSE.chord(b, b.y() + i);
-                if (chord == null || chord[1] <= chord[0]) {
-                    lefts[i] = -1;
-                } else {
-                    lefts[i] = chord[0];
-                    rights[i] = chord[1];
-                }
-            }
-            drawChordRim(batch, b.y(), lefts, rights, dark);
-            if (w > 2 && h > 2) {
-                int[] innerLefts = new int[h];
-                int[] innerRights = new int[h];
-                erodeChords(lefts, rights, innerLefts, innerRights);
-                drawChordRim(batch, b.y(), innerLefts, innerRights, light);
+            float cx = (float) MapWidgets.cx(b);
+            float cy = (float) MapWidgets.cy(b);
+            float outer = Math.min(w, h) / 2.0f;
+            batch.ring(cx, cy, Math.max(0f, outer - 1.2f), outer + 0.4f, dark);
+            if (outer > 2.2f) {
+                batch.ring(cx, cy, Math.max(0f, outer - 2.2f), outer - 1.0f, light);
             }
             batch.flush(r);
-        }
-
-        private static final class VerticalRun {
-            private int y = -1, x, w;
-            void push(GuiQuadBatch batch, int baseY, int row, int runX, int runW, int color) {
-                if (y >= 0 && x == runX && w == runW) return;
-                flush(batch, baseY, row, color);
-                y = row; x = runX; w = runW;
-            }
-            void flush(GuiQuadBatch batch, int baseY, int endRow, int color) {
-                if (y >= 0) { batch.rect(x, baseY + y, w, endRow - y, color); y = -1; }
-            }
-        }
-
-        private static void erodeChords(int[] lefts, int[] rights, int[] outLefts, int[] outRights) {
-            int h = lefts.length;
-            for (int i = 0; i < h; i++) {
-                boolean hasPrev = i > 0 && lefts[i - 1] >= 0;
-                boolean hasNext = i + 1 < h && lefts[i + 1] >= 0;
-                if (lefts[i] < 0 || !hasPrev || !hasNext) {
-                    outLefts[i] = -1;
-                    continue;
-                }
-                int l = lefts[i], rt = rights[i];
-                int dl1 = Math.max(l + 1, Math.min(rt, Math.max(lefts[i - 1], lefts[i + 1])));
-                int dr0 = Math.max(dl1, Math.min(rt - 1, Math.min(rights[i - 1], rights[i + 1])));
-                if (dr0 > dl1) { outLefts[i] = dl1; outRights[i] = dr0; }
-                else outLefts[i] = -1;
-            }
-        }
-
-        private static void drawChordRim(GuiQuadBatch batch, int baseY, int[] lefts, int[] rights, int color) {
-            int h = lefts.length;
-            VerticalRun left = new VerticalRun(), right = new VerticalRun();
-            for (int i = 0; i < h; i++) {
-                int l = lefts[i];
-                if (l < 0) {
-                    left.flush(batch, baseY, i, color);
-                    right.flush(batch, baseY, i, color);
-                    continue;
-                }
-                int rt = rights[i];
-                boolean hasPrev = i > 0 && lefts[i - 1] >= 0;
-                boolean hasNext = i + 1 < h && lefts[i + 1] >= 0;
-                if (!hasPrev || !hasNext) {
-                    left.flush(batch, baseY, i, color);
-                    right.flush(batch, baseY, i, color);
-                    batch.rect(l, baseY + i, rt - l, 1, color);
-                    continue;
-                }
-                int dl1 = Math.max(l + 1, Math.min(rt, Math.max(lefts[i - 1], lefts[i + 1])));
-                left.push(batch, baseY, i, l, dl1 - l, color);
-                int dr0 = Math.max(dl1, Math.min(rt - 1, Math.min(rights[i - 1], rights[i + 1])));
-                if (rt > dr0) right.push(batch, baseY, i, dr0, rt - dr0, color);
-                else right.flush(batch, baseY, i, color);
-            }
-            left.flush(batch, baseY, h, color);
-            right.flush(batch, baseY, h, color);
         }
     }
 

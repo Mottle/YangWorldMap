@@ -8,6 +8,7 @@ import moe.liar.yangworldmap.client.MapKeys;
 import moe.liar.yangworldmap.client.RadarContact;
 import moe.liar.yangworldmap.client.platform.DynamicMapTexture;
 import moe.liar.yangworldmap.client.ui.UiLabels;
+import moe.liar.yangworldmap.config.SettingKeys;
 import moe.liar.yangworldmap.core.Coordinates;
 import moe.liar.yangworldmap.core.MapProjection;
 import moe.liar.yangworldmap.core.Route;
@@ -140,9 +141,7 @@ final class MapOverlayRenderer {
     }
 
     static String convertedCoords(MapClient m, String d, double x, double z) {
-        String target = "minecraft:the_nether".equals(d)
-                ? "minecraft:overworld"
-                : "minecraft:overworld".equals(d) ? "minecraft:the_nether" : null;
+        String target = MapProjection.counterpartDimension(d);
         if (target == null) return "";
         double factor = scaleForDimension(m, d) / scaleForDimension(m, target);
         return String.format(Locale.ROOT, "%d, %d", MapWidgets.floor(x * factor), MapWidgets.floor(z * factor));
@@ -182,25 +181,146 @@ final class MapOverlayRenderer {
         return shown;
     }
 
+    record DisplayedWaypoint(Waypoint waypoint, double x, double z, boolean crossDimension) {}
+
+    /** Waypoints to display in dimension {@code d}, including optional 1:8 Overworld/Nether cross-dimension projections. */
+    static List<DisplayedWaypoint> displayedPoints(MapClient m, MapViewState view, String d, boolean minimap) {
+        if (!MapWidgets.bool(m, "waypoint.enabled", d)
+                || !MapWidgets.bool(m, minimap ? "waypoint.showOnMinimap" : "waypoint.showOnMap", d)) {
+            return List.of();
+        }
+        List<Waypoint> local = shownPoints(m, view, d, minimap);
+        List<DisplayedWaypoint> result = new ArrayList<>(local.size());
+        Set<String> linkedTargets = new HashSet<>();
+        for (Waypoint w : local) {
+            result.add(new DisplayedWaypoint(w, w.x, w.z, false));
+            if (w.linkedPortalId != null && !w.linkedPortalId.isBlank()) {
+                linkedTargets.add(w.linkedPortalId);
+            }
+        }
+        if (MapWidgets.setting(m, SettingKeys.WAYPOINT_CROSS_DIMENSION, d)) {
+            String other = MapProjection.counterpartDimension(d);
+            if (other != null) {
+                double factor = scaleForDimension(m, other) / scaleForDimension(m, d);
+                for (Waypoint w : shownPoints(m, view, other, minimap)) {
+                    if (w.id != null && linkedTargets.contains(w.id)) continue;
+                    result.add(new DisplayedWaypoint(w, w.x * factor, w.z * factor, true));
+                }
+            }
+        }
+        return result;
+    }
+
+    /** Short badge glyph for a waypoint: custom icon, typed symbol, or uppercased name initial. */
+    static String waypointBadgeSymbol(Waypoint w) {
+        if (w.icon != null && !w.icon.isBlank()) return w.icon;
+        if ("death".equals(w.type)) return "✕";
+        if ("temporary".equals(w.type)) return "◎";
+        if ("portal".equals(w.type)) return "◈";
+        if (w.name != null) {
+            String trimmed = w.name.trim();
+            if (!trimmed.isEmpty()) {
+                int cp = trimmed.codePointAt(0);
+                return new String(Character.toChars(cp)).toUpperCase(Locale.ROOT);
+            }
+        }
+        return "◆";
+    }
+
     static void waypointMarker(GuiQuadBatch batch, UiRenderContext r,
                                Waypoint w, double x, double y, int size, int alpha) {
+        waypointMarker(batch, r, w, x, y, size, alpha, false, false);
+    }
+
+    static void waypointMarker(GuiQuadBatch batch, UiRenderContext r,
+                               Waypoint w, double x, double y, int size, int alpha,
+                               boolean emphasized, boolean crossDimension) {
         if (alpha <= 0) return;
-        int c = MapWidgets.withAlpha(w.color, alpha);
-        if (w.icon == null || w.icon.isBlank()) {
-            double half = size * 0.5;
-            float rx = (float) MapWidgets.snapPixel(x - half);
-            float ry = (float) MapWidgets.snapPixel(y - half);
-            batch.rect(rx - 1, ry - 1, size + 2, size + 2, MapWidgets.withAlpha(0x0b0d10, Math.min(200, alpha)));
-            batch.rect(rx, ry, size, size, c);
-        } else {
-            int tx = MapWidgets.ir(x) - Minecraft.getInstance().font.width(w.icon) / 2;
-            int ty = MapWidgets.ir(y) - 4;
-            batch.defer(() -> r.text(w.icon, tx, ty, c, true));
+        int drawSize = Math.max(emphasized ? 13 : 11, size + (emphasized ? 4 : 3));
+        double half = drawSize * 0.5;
+        float rx = (float) MapWidgets.snapPixel(x - half);
+        float ry = (float) MapWidgets.snapPixel(y - half);
+        int bg = MapWidgets.withAlpha(w.color, alpha);
+        int dark = MapWidgets.withAlpha(0x0b0d10, Math.min(220, alpha));
+        int rim = crossDimension
+                ? MapWidgets.withAlpha(0xc070ff, alpha)
+                : emphasized
+                        ? MapWidgets.withAlpha(0xffe082, alpha)
+                        : MapWidgets.withAlpha(0xffffff, Math.min(210, alpha));
+        batch.rect(rx - 1, ry - 1, drawSize + 2, drawSize + 2, dark);
+        batch.rect(rx, ry, drawSize, drawSize, rim);
+        batch.rect(rx + 1, ry + 1, drawSize - 2, drawSize - 2, bg);
+        String symbol = waypointBadgeSymbol(w);
+        int sw = Minecraft.getInstance().font.width(symbol);
+        int tx = MapWidgets.ir(x) - sw / 2;
+        int ty = MapWidgets.ir(y) - 4;
+        int textColor = MapWidgets.withAlpha(0xffffff, alpha);
+        batch.defer(() -> r.text(symbol, tx, ty, textColor, true));
+    }
+
+    static int mobAccentColor(RadarContact contact) {
+        String t = contact.type() == null ? "" : contact.type();
+        return switch (t) {
+            case "minecraft:creeper" -> 0xff52d652;
+            case "minecraft:skeleton", "minecraft:stray", "minecraft:bogged" -> 0xffe2dfd3;
+            case "minecraft:wither_skeleton" -> 0xff3b3b42;
+            case "minecraft:enderman" -> 0xffb455ff;
+            case "minecraft:spider", "minecraft:cave_spider" -> 0xffb82828;
+            case "minecraft:blaze" -> 0xffffaa22;
+            case "minecraft:ghast" -> 0xfff4f4f4;
+            case "minecraft:piglin", "minecraft:piglin_brute", "minecraft:zombified_piglin" -> 0xffd97e54;
+            case "minecraft:warden" -> 0xff1ea39a;
+            case "minecraft:ender_dragon", "minecraft:wither" -> 0xffffcc33;
+            case "minecraft:zombie", "minecraft:husk", "minecraft:drowned" -> 0xff55a85e;
+            case "minecraft:villager", "minecraft:wandering_trader" -> 0xffd4a25a;
+            case "minecraft:iron_golem" -> 0xffd8d8d0;
+            default -> contact.color();
+        };
+    }
+
+    static String formatEntityLabel(MapClient m, String dimension, RadarContact contact) {
+        String typeLabel = UiLabels.entityType(contact.type());
+        boolean showName = MapWidgets.radarNames(m, dimension, contact.category())
+                && contact.name() != null && !contact.name().isBlank();
+        if (!showName) return typeLabel;
+        if ("player".equals(contact.category()) || contact.name().equals(typeLabel)) return contact.name();
+        return contact.name() + " (" + typeLabel + ")";
+    }
+
+    private static boolean tryDrawPlayerHead(GuiQuadBatch batch, UiRenderContext r, String playerId, String playerName,
+                                             double sx, double sy, int borderColor, int alpha) {
+        if (Minecraft.getInstance().level == null) return false;
+        for (var player : Minecraft.getInstance().level.players()) {
+            boolean match = (playerId != null && Objects.equals(player.getUUID().toString(), playerId))
+                    || (playerName != null && Objects.equals(player.getGameProfile().name(), playerName));
+            if (!match) continue;
+            try {
+                var texture = player.getSkin().body().texturePath();
+                if (texture != null) {
+                    var rect = new PixelRect(MapWidgets.ir(sx) - 4, MapWidgets.ir(sy) - 4, 8, 8);
+                    batch.rect(rect.x() - 1, rect.y() - 1, rect.width() + 2, rect.height() + 2, borderColor);
+                    int tint = (alpha << 24) | 0xffffff;
+                    batch.defer(() -> {
+                        try {
+                            r.textureTinted(texture, rect, 8f / 64, 8f / 64, 16f / 64, 16f / 64, tint);
+                            r.textureTinted(texture, rect, 40f / 64, 8f / 64, 48f / 64, 16f / 64, tint);
+                        } catch (RuntimeException ignored) { }
+                    });
+                    return true;
+                }
+            } catch (RuntimeException ignored) { }
+            break;
         }
+        return false;
     }
 
     static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
                             MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension, int hudAlpha) {
+        radarMarker(batch, r, m, contact, x, y, playerY, dimension, hudAlpha, 0.0);
+    }
+
+    static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
+                            MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension, int hudAlpha, double mapRotationRadians) {
         if (hudAlpha <= 0) return;
         Double py = playerY;
         if (py == null) {
@@ -208,50 +328,70 @@ final class MapOverlayRenderer {
             py = position == null ? null : position.y();
         }
         double difference = py == null ? 0 : contact.y() - py;
-        int elevAlpha = (int) Math.max(90, 255 - Math.min(165, Math.abs(difference) * 3));
+        int elevAlpha = (int) Math.max(95, 255 - Math.min(160, Math.abs(difference) * 3));
         int alpha = Math.max(1, (int) Math.round(elevAlpha * (hudAlpha / 255.0)));
-        int markerColor = (alpha << 24) | (contact.color() & 0xffffff);
+        int baseColor = "player".equals(contact.category()) ? contact.color() : mobAccentColor(contact);
+        int markerColor = (alpha << 24) | (baseColor & 0xffffff);
+        int outlineColor = MapWidgets.withAlpha(0x0b0d10, Math.min(220, alpha));
         double sx = MapWidgets.snapPixel(x);
         double sy = MapWidgets.snapPixel(y);
-        boolean avatar = false;
-        if (MapWidgets.bool(m, "radar.showAvatars", dimension)
-                && "player".equals(contact.category())
-                && Minecraft.getInstance().level != null) {
-            for (var player : Minecraft.getInstance().level.players()) {
-                if (player.getUUID().toString().equals(contact.id())) {
-                    try {
-                        var texture = player.getSkin().body().texturePath();
-                        if (texture != null) {
-                            var rect = new PixelRect(MapWidgets.ir(sx) - 4, MapWidgets.ir(sy) - 4, 8, 8);
-                            int tint = (alpha << 24) | 0xffffff;
-                            batch.defer(() -> {
-                                try {
-                                    r.textureTinted(texture, rect, 8f / 64, 8f / 64, 16f / 64, 16f / 64, tint);
-                                    r.textureTinted(texture, rect, 40f / 64, 8f / 64, 48f / 64, 16f / 64, tint);
-                                } catch (RuntimeException ignored) { }
-                            });
-                            avatar = true;
-                        }
-                    } catch (RuntimeException ignored) { }
-                    break;
-                }
-            }
+        if (contact.hasFacing()) {
+            double rad = Math.toRadians(contact.yaw()) + mapRotationRadians;
+            double fdx = -Math.sin(rad);
+            double fdz = Math.cos(rad);
+            double tipX = sx + fdx * 6.5, tipY = sy + fdz * 6.5;
+            double baseLX = sx + fdx * 2.5 - fdz * 2.5, baseLY = sy + fdz * 2.5 + fdx * 2.5;
+            double baseRX = sx + fdx * 2.5 + fdz * 2.5, baseRY = sy + fdz * 2.5 - fdx * 2.5;
+            batch.triangle((float) tipX, (float) tipY, (float) baseLX, (float) baseLY, (float) baseRX, (float) baseRY, outlineColor);
+            batch.triangle((float) (sx + fdx * 5.2), (float) (sy + fdz * 5.2),
+                    (float) (sx + fdx * 2.5 - fdz * 1.6), (float) (sy + fdz * 2.5 + fdx * 1.6),
+                    (float) (sx + fdx * 2.5 + fdz * 1.6), (float) (sy + fdz * 2.5 - fdx * 1.6),
+                    MapWidgets.withAlpha(0xffffff, alpha));
         }
+        boolean avatar = MapWidgets.bool(m, "radar.showAvatars", dimension)
+                && "player".equals(contact.category())
+                && tryDrawPlayerHead(batch, r, contact.id(), null, sx, sy, outlineColor, alpha);
         if (!avatar) {
             if (difference > 4) {
-                batch.triangle((float) sx, (float) (sy - 4.0), (float) (sx - 4.0), (float) (sy + 3.0), (float) (sx + 4.0), (float) (sy + 3.0), markerColor);
+                batch.triangle((float) sx, (float) (sy - 5.0), (float) (sx - 5.0), (float) (sy + 4.0), (float) (sx + 5.0), (float) (sy + 4.0), outlineColor);
+                batch.triangle((float) sx, (float) (sy - 3.6), (float) (sx - 3.6), (float) (sy + 2.9), (float) (sx + 3.6), (float) (sy + 2.9), markerColor);
             } else if (difference < -4) {
-                batch.triangle((float) sx, (float) (sy + 4.0), (float) (sx - 4.0), (float) (sy - 3.0), (float) (sx + 4.0), (float) (sy - 3.0), markerColor);
+                batch.triangle((float) sx, (float) (sy + 5.0), (float) (sx - 5.0), (float) (sy - 4.0), (float) (sx + 5.0), (float) (sy - 4.0), outlineColor);
+                batch.triangle((float) sx, (float) (sy + 3.6), (float) (sx - 3.6), (float) (sy - 2.9), (float) (sx + 3.6), (float) (sy - 2.9), markerColor);
             } else {
                 int s = "player".equals(contact.category()) ? 5 : 4;
                 double half = s * 0.5;
-                batch.rect((float) MapWidgets.snapPixel(x - half), (float) MapWidgets.snapPixel(y - half), s, s, markerColor);
+                float rx = (float) MapWidgets.snapPixel(x - half);
+                float ry = (float) MapWidgets.snapPixel(y - half);
+                batch.rect(rx - 1, ry - 1, s + 2, s + 2, outlineColor);
+                batch.rect(rx, ry, s, s, markerColor);
             }
         }
         if (MapWidgets.bool(m, "radar.showHeightDifference", dimension) && py != null && Math.abs(contact.y() - py) > 4) {
             String arrow = contact.y() > py ? "↑" : "↓";
-            int tx = MapWidgets.ir(sx) + 3, ty = MapWidgets.ir(sy) - 6;
+            int tx = MapWidgets.ir(sx) + 4, ty = MapWidgets.ir(sy) - 6;
             batch.defer(() -> r.text(arrow, tx, ty, markerColor, true));
+        }
+    }
+
+    static void renderTeamAvatar(GuiQuadBatch batch, UiRenderContext r, String playerId, String name, double x, double y, int alpha) {
+        if (alpha <= 0) return;
+        double sx = MapWidgets.snapPixel(x);
+        double sy = MapWidgets.snapPixel(y);
+        if (tryDrawPlayerHead(batch, r, playerId, name, sx, sy, MapWidgets.withAlpha(0x55ccff, alpha), alpha)) {
+            return;
+        }
+        int outline = MapWidgets.withAlpha(0x0b0d10, Math.min(220, alpha));
+        float rx = (float) MapWidgets.snapPixel(x - 3.5);
+        float ry = (float) MapWidgets.snapPixel(y - 3.5);
+        batch.rect(rx - 1, ry - 1, 9, 9, outline);
+        batch.rect(rx, ry, 7, 7, MapWidgets.withAlpha(0x55ccff, alpha));
+        if (name != null && !name.isBlank()) {
+            String ch = name.substring(0, 1).toUpperCase(Locale.ROOT);
+            int tx = MapWidgets.ir(x) - Minecraft.getInstance().font.width(ch) / 2;
+            int ty = MapWidgets.ir(y) - 4;
+            int tc = MapWidgets.withAlpha(0xffffff, alpha);
+            batch.defer(() -> r.text(ch, tx, ty, tc, true));
         }
     }
 
@@ -346,13 +486,13 @@ final class MapOverlayRenderer {
     static Waypoint waypointAt(PixelRect bounds, MapClient m, MapViewState s, double x, double y) {
         String d = MapWidgets.dim(s, m);
         Waypoint best = null;
-        double bestDist = 8.0001;
-        for (Waypoint w : shownPoints(m, s, d, false)) {
-            double[] p = MapWidgets.point(bounds, s, w.x, w.z, w.y);
+        double bestDist = 9.0001;
+        for (DisplayedWaypoint dw : displayedPoints(m, s, d, false)) {
+            double[] p = MapWidgets.point(bounds, s, dw.x(), dw.z(), dw.waypoint().y);
             double dist = Math.hypot(x - p[0], y - p[1]);
             if (dist <= bestDist) {
                 bestDist = dist;
-                best = w;
+                best = dw.waypoint();
             }
         }
         return best;
@@ -391,12 +531,8 @@ final class MapOverlayRenderer {
         List<PixelRect> labels = new ArrayList<>();
         if (!s.isometric) {
             renderFlatOverlays(batch, r, b, m, s, d);
-        } else if (s.showClaims) {
-            for (var claim : m.claims()) {
-                if (Objects.equals(claim.dimension(), d)) {
-                    drawProjectedBox(batch, b, s, claim.minX(), claim.minZ(), claim.maxX() + 1, claim.maxZ() + 1, 64, MapWidgets.withAlpha(claim.color(), 220));
-                }
-            }
+        } else {
+            renderIsoOverlays(batch, b, m, s, d);
         }
         renderMeasurement(batch, r, b, s, d);
         renderChunkSelection(batch, r, b, s, d);
@@ -405,6 +541,68 @@ final class MapOverlayRenderer {
         renderEntities(c, batch, r, b, m, s, d);
         batch.flushAll(r);
         renderPlayerArrow(c, batch, r, b, m, s, d);
+    }
+
+    private static void renderIsoOverlays(GuiQuadBatch batch, PixelRect b, MapClient m, MapViewState s, String d) {
+        if ((s.chunkGrid || MapWidgets.bool(m, "worldmap.chunkGrid", d)) && 16 * s.zoom >= 6) {
+            int centerCx = Math.floorDiv(MapWidgets.floor(s.centerX), 16);
+            int centerCz = Math.floorDiv(MapWidgets.floor(s.centerZ), 16);
+            int span = Math.min(24, Math.max(4, (int) Math.ceil((b.width() + b.height()) / (32.0 * s.zoom)) + 2));
+            int minX = (centerCx - span) * 16, maxX = (centerCx + span + 1) * 16;
+            int minZ = (centerCz - span) * 16, maxZ = (centerCz + span + 1) * 16;
+            for (int cx = centerCx - span; cx <= centerCx + span + 1; cx++) {
+                double[] a = MapWidgets.project(b, s, cx * 16, minZ, MapProjection.REFERENCE_Y);
+                double[] z = MapWidgets.project(b, s, cx * 16, maxZ, MapProjection.REFERENCE_Y);
+                batch.line(b, a[0], a[1], z[0], z[1], 0x44666666);
+            }
+            for (int cz = centerCz - span; cz <= centerCz + span + 1; cz++) {
+                double[] a = MapWidgets.project(b, s, minX, cz * 16, MapProjection.REFERENCE_Y);
+                double[] z = MapWidgets.project(b, s, maxX, cz * 16, MapProjection.REFERENCE_Y);
+                batch.line(b, a[0], a[1], z[0], z[1], 0x44666666);
+            }
+        }
+        if (s.showRoutes && MapWidgets.bool(m, "navigation.routes", d)) {
+            List<Route> routes = new ArrayList<>(m.routes());
+            routes.addAll(s.routes);
+            for (Route route : routes) {
+                for (int i = 1; i < route.points.size(); i++) {
+                    Waypoint a = route.points.get(i - 1);
+                    Waypoint p = route.points.get(i);
+                    if (Objects.equals(a.dimension, d) && Objects.equals(p.dimension, d)) {
+                        double[] aa = MapWidgets.point(b, s, a.x, a.z, a.y);
+                        double[] pp = MapWidgets.point(b, s, p.x, p.z, p.y);
+                        batch.line(b, aa[0], aa[1], pp[0], pp[1], 0xfff0c050);
+                    }
+                }
+            }
+        }
+        if (s.showTrack && MapWidgets.bool(m, "navigation.track", d)) {
+            double pad = (b.width() * 0.5 + b.height()) / Math.max(0.01, s.zoom) + 64.0;
+            double vMinX = s.centerX - pad, vMaxX = s.centerX + pad;
+            double vMinZ = s.centerZ - pad, vMaxZ = s.centerZ + pad;
+            for (var segment : m.track().segments) {
+                int n = segment.size();
+                for (int i = 1; i < n; i++) {
+                    var prev = segment.get(i - 1);
+                    var cur = segment.get(i);
+                    if (!Objects.equals(prev.dimension(), d) || !Objects.equals(cur.dimension(), d)) continue;
+                    if (Math.max(prev.x(), cur.x()) < vMinX || Math.min(prev.x(), cur.x()) > vMaxX
+                            || Math.max(prev.z(), cur.z()) < vMinZ || Math.min(prev.z(), cur.z()) > vMaxZ) continue;
+                    double[] a = MapWidgets.point(b, s, prev.x(), prev.z(), prev.y());
+                    double[] p = MapWidgets.point(b, s, cur.x(), cur.z(), cur.y());
+                    if (Math.hypot(p[0] - a[0], p[1] - a[1]) >= 2.0 || i == n - 1) {
+                        batch.line(b, a[0], a[1], p[0], p[1], 0xff65c4ed);
+                    }
+                }
+            }
+        }
+        if (s.showClaims) {
+            for (var claim : m.claims()) {
+                if (Objects.equals(claim.dimension(), d)) {
+                    drawProjectedBox(batch, b, s, claim.minX(), claim.minZ(), claim.maxX() + 1, claim.maxZ() + 1, 64, MapWidgets.withAlpha(claim.color(), 220));
+                }
+            }
+        }
     }
 
     private static double[] flatViewBounds(PixelRect b, MapViewState s, double pad) {
@@ -680,17 +878,18 @@ final class MapOverlayRenderer {
         double[] vb = s.isometric ? null : flatViewBounds(b, s, 16.0 / Math.max(0.01, s.zoom));
         // Track cluster representatives (sx, sy, hiddenCount) when zoomed out.
         List<double[]> clusters = declutter ? new ArrayList<>() : null;
-        for (Waypoint w : shownPoints(m, s, d, false)) {
-            if (vb != null && (w.x < vb[0] || w.x > vb[1] || w.z < vb[2] || w.z > vb[3])) continue;
-            double[] p = MapWidgets.point(b, s, w.x, w.z, w.y);
+        for (DisplayedWaypoint dw : displayedPoints(m, s, d, false)) {
+            Waypoint w = dw.waypoint();
+            if (vb != null && (dw.x() < vb[0] || dw.x() > vb[1] || dw.z() < vb[2] || dw.z() > vb[3])) continue;
+            double[] p = MapWidgets.point(b, s, dw.x(), dw.z(), w.y);
             if (!b.contains(p[0], p[1])) continue;
             boolean selected = s.selectedWaypoint != null && Objects.equals(w.id, s.selectedWaypoint.id);
-            boolean hovered = Objects.equals(w.id, s.hoveredWaypointId);
+            boolean hovered = Objects.equals(w.id, s.hoveredWaypointId) || Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 9;
             boolean priority = w == target || selected || hovered;
             if (declutter && !priority) {
                 boolean crowded = false;
                 for (double[] existing : clusters) {
-                    if (Math.hypot(p[0] - existing[0], p[1] - existing[1]) < 8.0) {
+                    if (Math.hypot(p[0] - existing[0], p[1] - existing[1]) < 10.0) {
                         existing[2] += 1;
                         crowded = true;
                         break;
@@ -700,24 +899,23 @@ final class MapOverlayRenderer {
             }
             if (clusters != null) clusters.add(new double[]{p[0], p[1], 0});
             if (selected || hovered) {
-                batch.rectOutline(MapWidgets.ir(p[0]) - 8, MapWidgets.ir(p[1]) - 8, 17, 17, 1, selected ? 0xffffd45a : 0xff70dfff);
+                batch.rectOutline(MapWidgets.ir(p[0]) - 9, MapWidgets.ir(p[1]) - 9, 19, 19, 1, selected ? 0xffffd45a : 0xff70dfff);
             }
-            waypointMarker(batch, r, w, p[0], p[1], w == target ? 7 : 5, 255);
+            waypointMarker(batch, r, w, p[0], p[1], w == target ? 9 : 7, dw.crossDimension() ? 225 : 255, selected || hovered, dw.crossDimension());
             if (selected || hovered || w == target || MapKeys.isHeld("names")
-                    || MapWidgets.bool(m, "waypoint.showAllNames", d)
-                    || Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 8) {
-                String label = w.name;
+                    || MapWidgets.bool(m, "waypoint.showAllNames", d)) {
+                String label = dw.crossDimension() ? w.name + " [" + UiLabels.dimension(w.dimension) + "]" : w.name;
                 int width = Minecraft.getInstance().font.width(label);
-                if (width > 120) {
-                    while (label.length() > 1 && Minecraft.getInstance().font.width(label + "…") > 120) {
+                if (width > 140) {
+                    while (label.length() > 1 && Minecraft.getInstance().font.width(label + "…") > 140) {
                         label = label.substring(0, label.length() - 1);
                     }
                     label += "…";
                     width = Minecraft.getInstance().font.width(label);
                 }
-                int lx = MapWidgets.ir(p[0]) + 5;
+                int lx = MapWidgets.ir(p[0]) + 7;
                 int ly = MapWidgets.ir(p[1]) - 4;
-                if (lx + width + 4 > b.right() - 2) lx = Math.max(b.x() + 2, MapWidgets.ir(p[0]) - 5 - width);
+                if (lx + width + 4 > b.right() - 2) lx = Math.max(b.x() + 2, MapWidgets.ir(p[0]) - 7 - width);
                 ly = Math.max(b.y() + 2, Math.min(b.bottom() - r.fontHeight() - 2, ly));
                 PixelRect box = new PixelRect(lx - 2, ly - 1, width + 4, r.fontHeight() + 2);
                 boolean collision = false;
@@ -731,9 +929,10 @@ final class MapOverlayRenderer {
                     labels.add(box);
                     String finalLabel = label;
                     int finalLx = lx, finalLy = ly;
+                    int labelColor = dw.crossDimension() ? 0xffe0b8ff : 0xffffffff;
                     batch.defer(() -> {
                         r.fill(box, 0x90101318);
-                        r.text(finalLabel, finalLx, finalLy, 0xffffffff, true);
+                        r.text(finalLabel, finalLx, finalLy, labelColor, true);
                     });
                 }
             }
@@ -771,12 +970,12 @@ final class MapOverlayRenderer {
                 if (!b.contains(p[0], p[1])) continue;
                 radarMarker(batch, r, m, contact, p[0], p[1], playerY, d, 255);
                 if (Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 7) {
-                    String label = (MapWidgets.radarNames(m, d, contact.category()) ? contact.name() + "  " : "") + contact.type();
+                    String label = formatEntityLabel(m, d, contact);
                     if (playerPos != null) {
                         double px = interpolatedPlayer != null ? interpolatedPlayer.x : playerPos.x();
                         double pz = interpolatedPlayer != null ? interpolatedPlayer.z : playerPos.z();
-                        label += "  " + Math.round(Math.hypot(contact.x() - px, contact.z() - pz)) + "m"
-                                + (playerY == null ? "" : String.format(Locale.ROOT, "  %+.0f", contact.y() - playerY));
+                        label += " · " + Math.round(Math.hypot(contact.x() - px, contact.z() - pz)) + "m"
+                                + (playerY == null ? "" : String.format(Locale.ROOT, " · Δ %+.0f", contact.y() - playerY));
                     }
                     double lx = p[0], ly = p[1];
                     String finalLabel = label;
@@ -789,7 +988,7 @@ final class MapOverlayRenderer {
                 if (Objects.equals(d, contact.dimension()) && contact.expiresAt() > System.currentTimeMillis()) {
                     double[] p = MapWidgets.point(b, s, contact.x(), contact.z(), contact.y());
                     if (b.contains(p[0], p[1])) {
-                        batch.dot(p[0], p[1], 5, 0xff70d0ff);
+                        renderTeamAvatar(batch, r, contact.id(), contact.name(), p[0], p[1], 255);
                         if (MapWidgets.radarNames(m, d, "player")) {
                             double lx = p[0], ly = p[1];
                             String name = contact.name();
