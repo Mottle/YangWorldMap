@@ -57,6 +57,9 @@ final class WorldMapCanvasWidget implements WidgetType {
                          boolean dragged, boolean selecting, int startChunkX, int startChunkZ,
                          long lastDragNanos, double velX, double velZ) {}
 
+    private record IsoPickKey(String dim, double mx, double my, double cx, double cz, double zoom,
+                              int orientation, double heightScale, int layer, long dataRev) {}
+
     private record MenuContext(MapClient client, TerrainEngine terrain, Object level, int generation,
                                String instance, String dimension, int layer, String mode, boolean isometric,
                                double x, Double y, double z, Waypoint waypoint, boolean personal,
@@ -485,7 +488,17 @@ final class WorldMapCanvasWidget implements WidgetType {
         Object last = c.state("map.cursorSample");
         if (!b.contains(c.mouseX(), c.mouseY())) {
             clearCursor(s, d, "outside");
-        } else if (!s.isometric || !Objects.equals(s.cursorDimension, d) || !(last instanceof Long time) || now - time >= 50_000_000L) {
+            c.putState("map.isoPickKey", null);
+        } else if (s.isometric) {
+            IsoPickKey pickKey = new IsoPickKey(d, c.mouseX(), c.mouseY(), s.centerX, s.centerZ,
+                    s.zoom, s.orientation, s.heightScale, s.displayedLayer(), m.terrain().dataRevision());
+            if (!pickKey.equals(c.state("map.isoPickKey"))
+                    && (!Objects.equals(s.cursorDimension, d) || !(last instanceof Long time) || now - time >= 50_000_000L)) {
+                updateCursor(c, m, s, d, c.mouseX(), c.mouseY());
+                c.putState("map.cursorSample", now);
+                c.putState("map.isoPickKey", pickKey);
+            }
+        } else {
             updateCursor(c, m, s, d, c.mouseX(), c.mouseY());
             c.putState("map.cursorSample", now);
         }

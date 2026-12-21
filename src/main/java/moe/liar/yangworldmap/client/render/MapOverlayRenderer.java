@@ -840,34 +840,8 @@ final class MapOverlayRenderer {
         String dim = MapWidgets.dim(s, m);
         int[] bounds = m.terrain().recordedHeightBounds(dim, -1);
         if (bounds == null) return null;
-        double bestDepth = Double.NEGATIVE_INFINITY;
-        double bestY = Double.NEGATIVE_INFINITY;
-        double[] best = null;
-        for (int h = bounds[0] - 4; h <= bounds[1]; h++) {
-            double sum = dy + (h - 64) * 2 * s.heightScale;
-            double[] v = MapProjection.unrotate((sum + dx) / 2, (sum - dx) / 2, s.orientation);
-            int baseX = MapWidgets.floor(s.centerX + v[0]);
-            int baseZ = MapWidgets.floor(s.centerZ + v[1]);
-            for (int ox = -1; ox <= 1; ox++) {
-                for (int oz = -1; oz <= 1; oz++) {
-                    int wx = baseX + ox;
-                    int wz = baseZ + oz;
-                    MapColumn col = m.terrain().cachedColumn(dim, -1, wx, wz);
-                    if (col == null) continue;
-                    double[] rotated = MapProjection.rotate(wx - s.centerX, wz - s.centerZ, s.orientation);
-                    double order = rotated[0] + rotated[1];
-                    if (order < bestDepth) continue;
-                    double hitY = pickColumnSpan(b, s, x, y, wx, wz, col,
-                            (nx, nz) -> m.terrain().cachedColumn(dim, -1, nx, nz));
-                    if (hitY != Double.NEGATIVE_INFINITY && (order > bestDepth || hitY > bestY)) {
-                        bestDepth = order;
-                        bestY = hitY;
-                        best = new double[]{wx, wz, hitY};
-                    }
-                }
-            }
-        }
-        return best;
+        return m.terrain().pickIsometric(dim, bounds[0], bounds[1], s.centerX, s.centerZ, dx, dy, s.orientation, s.heightScale,
+                (wx, wz, col, lookup) -> pickColumnSpan(b, s, x, y, wx, wz, col, lookup));
     }
 
     /** Pure per-column isometric span hit test. Returns highest hit Y or {@link Double#NEGATIVE_INFINITY}. */
