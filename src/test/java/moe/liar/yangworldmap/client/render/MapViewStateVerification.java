@@ -593,5 +593,51 @@ public final class MapViewStateVerification {
             check((sPx >>> 24) == 255 && Math.abs(sr - sg) <= 2 && Math.abs(sg - sb) <= 2,
                     "Multi-material cliff lower face is grey stone, got=" + Integer.toHexString(sPx));
         }
+
+        // 5. LightMap output and relightable classification for isometric day/night reuse.
+        {
+            check(IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 15))
+                    && IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 4))
+                    && !IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, -1))
+                    && !IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "height", false, false, false, true, 15)),
+                    "isRelightable matches color views with active lighting level");
+            int cx = 128, cz = 64;
+            int packedLight = moe.liar.yangworldmap.terrain.MapColumn.packLight(7, 15);
+            byte expectedByte = moe.liar.yangworldmap.terrain.MapColumn.packLightByte(packedLight, true);
+            var lit = new moe.liar.yangworldmap.terrain.MapColumn(cx, cz, 64, "minecraft:grass_block", "minecraft:plains",
+                    0, packedLight, 1L, GRASS, "minecraft:grass_block", GRASS & 0xffffff, WATER & 0xffffff, GRASS & 0xffffff, "", 0xffffff, 0);
+            int[] pixels = new int[512 * 512];
+            byte[] lightMap = new byte[512 * 512];
+            java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>(java.util.List.of(lit));
+            java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
+            lookup.put(((long) cx << 32) | (cz & 0xffffffffL), lit);
+            IsometricCache.rasterizeColumns(pixels, lightMap, cols, lookup, 0, 0, 0, 1.0, Long.MAX_VALUE, () -> false);
+            double[] top = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, 0, cx, cz, 64);
+            int tx = Math.max(0, Math.min(511, (int) Math.floor(top[0])));
+            int ty = Math.max(0, Math.min(511, (int) Math.floor(top[1])));
+            check(lightMap[ty * 512 + tx] == expectedByte,
+                    "Isometric rasterizer populates lightMap for relighting");
+            int[] day = moe.liar.yangworldmap.terrain.BlockColors.relightPixels(pixels, lightMap, true, 15);
+            int[] night = moe.liar.yangworldmap.terrain.BlockColors.relightPixels(pixels, lightMap, true, 4);
+            check(day[ty * 512 + tx] != night[ty * 512 + tx] && ((day[ty * 512 + tx] >> 8) & 255) >= ((night[ty * 512 + tx] >> 8) & 255),
+                    "Isometric relightPixels darkens sky-lit pixel from day to night without re-rasterizing");
+
+            check(moe.liar.yangworldmap.core.MapProjection.depthBandIntersects(0, 0, 15, 15, 0, 0, 10)
+                    && !moe.liar.yangworldmap.core.MapProjection.depthBandIntersects(0, 0, 15, 15, 0, 40, 50)
+                    && moe.liar.yangworldmap.core.MapProjection.isometricDepthDouble(3.5, 1.5, 1) == 2.0,
+                    "MapProjection depth-band and double-depth helpers match orientation math");
+
+            int[] childPx = new int[4 * 4];
+            byte[] childLt = new byte[4 * 4];
+            childPx[0] = 0xff4080c0;
+            childPx[1] = 0xff8080c0;
+            childLt[0] = (byte) ((10 << 4) | 2);
+            childLt[1] = (byte) ((14 << 4) | 7);
+            int[] parentPx = new int[4 * 4];
+            byte[] parentLt = new byte[4 * 4];
+            boolean wrote = moe.liar.yangworldmap.terrain.BlockColors.downsampleQuadrant(childPx, childLt, parentPx, parentLt, 4, 2, 1, false);
+            check(wrote && (parentPx[1 * 4 + 2] >>> 24) == 128 && (parentLt[1 * 4 + 2] & 0xff) == ((12 << 4) | 7),
+                    "BlockColors.downsampleQuadrant averages alpha-weighted pixels and sky/max block light");
+        }
     }
 }

@@ -598,6 +598,7 @@ final class TerrainVerification {
             verifyAtomicFilesHelpers(root.resolve("atomic-helpers"));
             verifyBackfillBackpressure(root.resolve("backfill-backpressure"));
             verifyCoarseLodStreaming(root.resolve("coarse-lod"));
+            verifyIsometricStreamingAndPick(root.resolve("iso-streaming"));
             verifyXaeroParityEnhancements(root.resolve("xaero-parity"));
             System.out.println("YangWorldMap: terrain persistence, isolated views, custom heights and session-cache checks passed.");
         }finally{engine.close();try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}
@@ -2131,6 +2132,87 @@ final class TerrainVerification {
             check(healedLeft == healedRight,
                     "exportRegion heals legacy sky==0 open-sky column to match daytime sky==15: "
                             + Integer.toHexString(healedLeft) + " vs " + Integer.toHexString(healedRight));
+        }
+    }
+
+    private static void verifyIsometricStreamingAndPick(Path root) throws Exception {
+        String dim = "minecraft:overworld";
+        String inst = "inst-iso";
+        Path dir = root.resolve("terrain").resolve(hash(inst)).resolve(hash(dim)).resolve("surface");
+        Files.createDirectories(dir);
+        TerrainEngine.ViewRequest unlitReq = new TerrainEngine.ViewRequest("vanilla", "color", true, false, false, true, -1);
+        TerrainEngine.ViewRequest dayReq = new TerrainEngine.ViewRequest("vanilla", "color", true, false, false, true, 15);
+        var writeReg = method(Class.forName("moe.liar.yangworldmap.terrain.TerrainFiles"), "writeRegion", DataOutputStream.class, java.util.Collection.class);
+        var col1 = new moe.liar.yangworldmap.terrain.MapColumn(10, 10, 70, "minecraft:grass_block", "minecraft:plains", 0,
+                moe.liar.yangworldmap.terrain.MapColumn.packLight(0, 0), 1L, 0, "minecraft:grass_block", 0x44aa44, 0x3366cc, 0x44aa44, "", 0xffffff, 0);
+        var col2 = new moe.liar.yangworldmap.terrain.MapColumn(520, 10, 80, "minecraft:stone", "minecraft:mountains", 0,
+                moe.liar.yangworldmap.terrain.MapColumn.packLight(4, 15), 1L, 0, "minecraft:stone", 0x888888, 0x3366cc, 0x888888, "", 0xffffff, 0);
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(dir.resolve("0_0.ywm"))))) {
+            writeReg.invoke(null, out, List.of(col1));
+        }
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(dir.resolve("1_0.ywm"))))) {
+            writeReg.invoke(null, out, List.of(col2));
+        }
+
+        // 1. collectDepthBand matches exact depth filtering in all 4 orientations.
+        Class<?> rcClass = Class.forName("moe.liar.yangworldmap.terrain.RegionColumns");
+        var rcCtor = rcClass.getDeclaredConstructor();
+        rcCtor.setAccessible(true);
+        Object rc = rcCtor.newInstance();
+        var put = method(rcClass, "put", int.class, moe.liar.yangworldmap.terrain.MapColumn.class);
+        put.invoke(rc, 10 * 512 + 10, new moe.liar.yangworldmap.terrain.MapColumn(10, 10, 70, "minecraft:stone", "minecraft:plains", 0, 15, 1L, 0, "minecraft:stone", 0x808080, 0x334455, 0x808080, "", 0xffffff, 0));
+        put.invoke(rc, 10 * 512 + 30, new moe.liar.yangworldmap.terrain.MapColumn(30, 10, 72, "minecraft:stone", "minecraft:plains", 0, 15, 1L, 0, "minecraft:stone", 0x808080, 0x334455, 0x808080, "", 0xffffff, 0));
+        put.invoke(rc, 40 * 512 + 25, new moe.liar.yangworldmap.terrain.MapColumn(25, 40, 68, "minecraft:stone", "minecraft:plains", 0, 15, 1L, 0, "minecraft:stone", 0x808080, 0x334455, 0x808080, "", 0xffffff, 0));
+        var collectBand = method(rcClass, "collectDepthBand", int.class, int.class, int.class, int.class, int.class, int.class, int.class, long.class, long.class, java.util.function.Consumer.class);
+        var collectAll = method(rcClass, "collect", int.class, int.class, int.class, int.class, java.util.function.Consumer.class);
+        for (int o = 0; o < 4; o++) {
+            final int ori = o;
+            long dTarget = moe.liar.yangworldmap.core.MapProjection.isometricDepth(30, 10, ori);
+            List<moe.liar.yangworldmap.terrain.MapColumn> band = new ArrayList<>();
+            collectBand.invoke(rc, 0, 0, 511, 511, 0, 0, ori, dTarget, dTarget, (java.util.function.Consumer<moe.liar.yangworldmap.terrain.MapColumn>) band::add);
+            List<moe.liar.yangworldmap.terrain.MapColumn> ref = new ArrayList<>();
+            collectAll.invoke(rc, 0, 0, 511, 511, (java.util.function.Consumer<moe.liar.yangworldmap.terrain.MapColumn>) c -> {
+                if (moe.liar.yangworldmap.core.MapProjection.isometricDepth(c.x(), c.z(), ori) == dTarget) ref.add(c);
+            });
+            check(band.size() == ref.size() && band.containsAll(ref),
+                    "collectDepthBand matches full depth filter for orientation " + ori);
+        }
+
+        try (TerrainEngine engine = new TerrainEngine(root)) {
+            engine.activate(inst, dim);
+            // 2. renderIsoDepthBatch streams across unloaded regions and heals open-sky sky==0 light.
+            Object ws = new Object();
+            try {
+                long epoch = engine.terrainEpoch();
+                List<moe.liar.yangworldmap.terrain.MapColumn> streamed = engine.renderIsoDepthBatch(dim, -1, 0, 0, 600, 64,
+                        unlitReq, ws, 4096, 0, 0, 600, epoch, () -> false);
+                check(streamed.size() == 2, "renderIsoDepthBatch streams columns across multiple unloaded regions, got " + streamed.size());
+                var healed = streamed.stream().filter(c -> c.x() == 10).findFirst().orElseThrow();
+                check(healed.skyLight() == 15, "renderIsoDepthBatch preserves healed sky light 15, got " + healed.skyLight());
+            } finally {
+                moe.liar.yangworldmap.cache.CpuBudget.release(ws);
+            }
+
+            // 3. queueRenderTileWrite + readRenderTileRaw round-trips pixels and lightMap for isometric tiles.
+            TerrainEngine.TileSource isoSrc = engine.renderTileSource("iso", dim, -1, "test-iso", dayReq.cacheKey(), 0, 0, 0, -1, -1, 512, 512);
+            long isoRev = engine.renderTileRevision(isoSrc);
+            int[] px = new int[512 * 512];
+            byte[] lm = new byte[512 * 512];
+            px[0] = 0xff33aa55;
+            lm[0] = moe.liar.yangworldmap.terrain.MapColumn.packLightByte(moe.liar.yangworldmap.terrain.MapColumn.packLight(6, 15), true);
+            engine.queueRenderTileWrite(isoSrc, 0, isoRev, px, lm, true);
+            engine.flushResult();
+            TerrainEngine.RawRenderTile raw = engine.readRenderTileRaw(isoSrc, false);
+            check(raw != null && raw.current() && raw.pixels().length == px.length && raw.pixels()[0] == 0xff33aa55
+                    && raw.lightMap() != null && raw.lightMap()[0] == lm[0],
+                    "Isometric queueRenderTileWrite/readRenderTileRaw preserves unlit pixels and lightMap");
+
+            // 4. pickIsometric finds the column and stops early via single lock.
+            double[] proj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 10, 10, 1.0, 1.0, 0, 10, 10, 70);
+            double[] hit = engine.pickIsometric(dim, -64, 319, 10, 10, proj[0] / 2.0, proj[1], 0, 1.0,
+                    (wx, wz, col, lookup) -> wx == 10 && wz == 10 ? col.height() : Double.NEGATIVE_INFINITY);
+            check(hit != null && hit[0] == 10 && hit[1] == 10 && hit[2] == 70,
+                    "pickIsometric locates target column with single-lock top-down scan");
         }
     }
 
