@@ -281,9 +281,45 @@ final class BlockColors {
         return new long[]{r, g, b, a};
     }
 
+    static int biomeColor(String biome) {
+        if (biome == null || biome.isEmpty()) return 0x6f8f62;
+        String lower = biome.toLowerCase(java.util.Locale.ROOT);
+        int colon = lower.indexOf(':');
+        String path = colon >= 0 ? lower.substring(colon + 1) : lower;
+        int base;
+        if (lower.contains("deep_ocean") || lower.contains("deep_cold_ocean") || lower.contains("deep_lukewarm_ocean")) base = 0x1d4d82;
+        else if (lower.contains("frozen_ocean") || lower.contains("deep_frozen_ocean")) base = 0x4b779f;
+        else if (lower.contains("ocean")) base = 0x2c6ca8;
+        else if (lower.contains("river")) base = 0x3b84b8;
+        else if (lower.contains("beach") || lower.contains("shore")) base = 0xd8c993;
+        else if (lower.contains("badlands") || lower.contains("mesa")) base = 0xc97b4c;
+        else if (lower.contains("desert")) base = 0xdcc07a;
+        else if (path.contains("ice_") || path.contains("_ice") || path.equals("ice") || path.contains("icy") || path.contains("frozen") || path.contains("glacier")) base = 0x9fc8ea;
+        else if (lower.contains("snow") || lower.contains("grove") || lower.contains("peaks")) base = 0xd6e1e8;
+        else if (lower.contains("cherry")) base = 0xd99bb3;
+        else if (lower.contains("jungle") || lower.contains("bamboo")) base = 0x3b8034;
+        else if (lower.contains("mangrove") || lower.contains("swamp")) base = 0x4c6848;
+        else if (lower.contains("taiga") || lower.contains("spruce")) base = 0x486e54;
+        else if (lower.contains("forest") || lower.contains("wood")) base = 0x4f8446;
+        else if (lower.contains("savanna")) base = 0x9ea24f;
+        else if (lower.contains("mushroom")) base = 0x8b6e7c;
+        else if (lower.contains("nether") || lower.contains("crimson") || lower.contains("basalt") || lower.contains("soul")) base = 0x8c4438;
+        else if (path.equals("end") || path.contains("the_end") || path.startsWith("end_") || path.endsWith("_end") || path.contains("void")) base = 0x7d7a98;
+        else if (lower.contains("mountain") || lower.contains("cliff") || lower.contains("hill")) base = 0x7b8579;
+        else base = 0x6ea052;
+        int h = biome.hashCode();
+        int dr = ((h & 31) - 16);
+        int dg = (((h >>> 5) & 31) - 16);
+        int db = (((h >>> 10) & 31) - 16);
+        int r = Math.max(0, Math.min(255, ((base >> 16) & 255) + dr));
+        int g = Math.max(0, Math.min(255, ((base >> 8) & 255) + dg));
+        int b = Math.max(0, Math.min(255, (base & 255) + db));
+        return (r << 16) | (g << 8) | b;
+    }
+
     private int resolveBaseRgb(String block, String stateKey, int rawTint, int baseColor, int mapColor,
                                int waterDepth, int waterColor, String biome, int light, int heightY,
-                               TerrainEngine.ViewRequest request) {
+                               TerrainEngine.ViewRequest request, int minY, int maxY) {
         TextureColor texture = textures.get(stateKey);
         boolean textureStyle = "color".equals(request.mode())
                 && !"map".equalsIgnoreCase(request.style())
@@ -310,11 +346,15 @@ final class BlockColors {
         int rgb = request.style().equalsIgnoreCase("map") || request.style().equalsIgnoreCase("vanilla")
                 ? mapColor
                 : texture == null ? baseColor : texture.color(tint);
-        if (waterDepth > 0) rgb = blend(rgb, waterColor, Math.min(.85, .35 + waterDepth * .035));
+        if (waterDepth > 0) rgb = blend(rgb, waterColor, 0.30 + 0.62 * (1.0 - Math.exp(-waterDepth * 0.065)));
         else if (waterDepth < 0) rgb = blend(rgb, waterColor, Math.min(.95, -waterDepth / 100.0));
         switch (request.mode()) {
-            case "height" -> { int v = Math.max(0, Math.min(255, (heightY + 64) * 255 / 384)); rgb = v << 16 | v << 8 | v; }
-            case "biome" -> rgb = 0x404040 | (biome.hashCode() & 0xbfbfbf);
+            case "height" -> {
+                int span = Math.max(1, maxY - minY);
+                int v = Math.max(0, Math.min(255, (int) Math.round((heightY - minY) * 255.0 / span)));
+                rgb = v << 16 | v << 8 | v;
+            }
+            case "biome" -> rgb = biomeColor(biome);
             case "light" -> { int v = light < 0 ? 80 : (light & 0x0f) * 17; rgb = v << 16 | v << 8 | v; }
             default -> { }
         }
@@ -323,8 +363,12 @@ final class BlockColors {
 
     /** Final ARGB for one column without applying ambient/block lighting (for relightable caches). */
     int colorUnlit(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors) {
+        return colorUnlit(c, layer, layerHeight, request, neighbors, -64, 320);
+    }
+
+    int colorUnlit(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors, int minY, int maxY) {
         int rgb = resolveBaseRgb(c.underwaterBlock(), c.stateKey(), c.tintColor(), c.baseColor(), c.mapColor(),
-                c.waterDepth(), c.waterColor(), c.biome(), c.light(), c.height(), request);
+                c.waterDepth(), c.waterColor(), c.biome(), c.light(), c.height(), request, minY, maxY);
         if (layer >= 0 && request.mode().equals("color")) {
             double depthFactor;
             if (c.caveDepth() <= layerHeight) {
@@ -343,8 +387,16 @@ final class BlockColors {
         if (shade || request.contours()) {
             MapColumn north = neighbors.at(c.x(), c.z() - 1), west = neighbors.at(c.x() - 1, c.z());
             if (shade) {
-                int delta = (north == null ? 0 : c.height() - north.height()) + (west == null ? 0 : c.height() - west.height());
-                rgb = scale(rgb, 1.0 + Math.tanh(delta * 0.18) * 0.28);
+                if (c.waterDepth() > 0) {
+                    int bed = c.height() - c.waterDepth();
+                    int nBed = north == null ? bed : (north.waterDepth() > 0 ? north.height() - north.waterDepth() : north.height());
+                    int wBed = west == null ? bed : (west.waterDepth() > 0 ? west.height() - west.waterDepth() : west.height());
+                    int bedDelta = (bed - nBed) + (bed - wBed);
+                    if (bedDelta != 0) rgb = scale(rgb, 1.0 + Math.tanh(bedDelta * 0.14) * 0.16);
+                } else {
+                    int delta = (north == null ? 0 : c.height() - north.height()) + (west == null ? 0 : c.height() - west.height());
+                    rgb = scale(rgb, 1.0 + Math.tanh(delta * 0.18) * 0.28);
+                }
             }
             if (request.contours()) {
                 boolean major = crosses(c, north, 64) || crosses(c, west, 64);
@@ -357,7 +409,11 @@ final class BlockColors {
 
     /** Final ARGB for one column in the requested view. {@code layer < 0} is the surface. */
     int color(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors) {
-        int argb = colorUnlit(c, layer, layerHeight, request, neighbors);
+        return color(c, layer, layerHeight, request, neighbors, -64, 320);
+    }
+
+    int color(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors, int minY, int maxY) {
+        int argb = colorUnlit(c, layer, layerHeight, request, neighbors, minY, maxY);
         if (request.mode().equals("color") && request.lightingLevel() >= 0) {
             return 0xff000000 | applyLighting(argb & 0xffffff, c.light(), layer, request.lightingLevel());
         }
@@ -366,8 +422,12 @@ final class BlockColors {
 
     /** Final ARGB for a lower vertical span within a surface column. */
     int colorSpan(MapColumn c, MapColumn.Span span, boolean underOverhang, int layer, int layerHeight, TerrainEngine.ViewRequest request) {
+        return colorSpan(c, span, underOverhang, layer, layerHeight, request, -64, 320);
+    }
+
+    int colorSpan(MapColumn c, MapColumn.Span span, boolean underOverhang, int layer, int layerHeight, TerrainEngine.ViewRequest request, int minY, int maxY) {
         int rgb = resolveBaseRgb(span.block(), span.stateKey(), span.tintColor(), span.baseColor(), span.mapColor(),
-                span.waterDepth(), span.waterColor(), c.biome(), c.light(), span.topY(), request);
+                span.waterDepth(), span.waterColor(), c.biome(), c.light(), span.topY(), request, minY, maxY);
         if (underOverhang && request.mode().equals("color")) {
             rgb = scale(rgb, 0.85);
         }

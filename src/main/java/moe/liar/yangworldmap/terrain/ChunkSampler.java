@@ -118,15 +118,20 @@ final class ChunkSampler {
         if (discoveryIndex >= total) discoveryPending = false;
     }
 
-    /** Copies chunk sections and block-light layers incrementally within a 0.5 ms per-tick budget. */
+    /** Copies chunk sections and block-light layers incrementally within a dynamic 0.5–1.5 ms per-tick budget. */
     void stepSampling(ClientLevel level, LocalPlayer player, int playerChunkX, int playerChunkZ) {
         if (!engine.recording || engine.memoryPaused) return;
-        long deadline = System.nanoTime() + 500_000L;
+        int backlog;
+        synchronized (engine.lock) {
+            backlog = engine.dirtyChunks.size() + engine.unloadedChunks.size();
+        }
+        long budgetNanos = backlog > 64 ? 1_500_000L : 500_000L;
+        long deadline = System.nanoTime() + budgetNanos;
         do {
-            if (pendingSnapshots.get() >= 4) break;
+            if (pendingSnapshots.get() >= 12) break;
             if (snapshotBuilder == null) {
                 Long pos;
-                // Nearest pending chunk first, so the map fills outward from the player.
+                // Nearest pending chunk first; prefer unloaded chunks when the retention buffer exceeds half capacity.
                 synchronized (engine.lock) {
                     if (engine.dirtyChunks.isEmpty()) break;
                     long now = System.nanoTime();
@@ -134,15 +139,18 @@ final class ChunkSampler {
                             && playerChunkX == engine.lastDirtyScanX && playerChunkZ == engine.lastDirtyScanZ) {
                         break;
                     }
+                    boolean prioritizeUnloaded = engine.unloadedChunks.size() > TerrainEngine.MAX_UNLOADED / 2;
                     long best = 0;
                     long bestDistance = Long.MAX_VALUE;
+                    boolean bestUnloaded = false;
                     long earliestReadyAt = 0;
                     boolean hasCooldown = false;
                     for (long candidate : engine.dirtyChunks) {
                         long dx = (int) (candidate >> 32) - (long) playerChunkX;
                         long dz = (int) candidate - (long) playerChunkZ;
+                        boolean isUnloaded = engine.unloadedChunks.containsKey(candidate);
                         Long lastSample = engine.lastChunkSamples.get(candidate);
-                        if (lastSample != null && !engine.unloadedChunks.containsKey(candidate)) {
+                        if (lastSample != null && !isUnloaded) {
                             long readyAt = lastSample + TerrainEngine.refreshNanos(16 * Math.max(Math.abs(dx), Math.abs(dz)));
                             if (now - readyAt < 0) {
                                 if (!hasCooldown || readyAt - earliestReadyAt < 0) {
@@ -153,10 +161,17 @@ final class ChunkSampler {
                             }
                         }
                         long distance = dx * dx + dz * dz;
-                        if (distance < bestDistance) {
+                        boolean better;
+                        if (prioritizeUnloaded && isUnloaded != bestUnloaded) {
+                            better = isUnloaded;
+                        } else {
+                            better = distance < bestDistance;
+                        }
+                        if (better) {
                             bestDistance = distance;
+                            bestUnloaded = isUnloaded;
                             best = candidate;
-                            if (distance == 0) break;
+                            if (distance == 0 && (!prioritizeUnloaded || isUnloaded)) break;
                         }
                     }
                     if (bestDistance == Long.MAX_VALUE) {

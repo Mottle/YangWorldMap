@@ -5,7 +5,7 @@ import java.util.Map;
 
 /** Render-thread texture accounting shared by all map caches. */
 public final class GpuBudget {
-    public static final long LIMIT = 128L * 1024 * 1024;
+    public static final long LIMIT = 256L * 1024 * 1024;
     private static final class Entry {
         long bytes, touched;
         int priority, pins;

@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** On-disk formats of the terrain store. Stateless; callers own locking and memory accounting. */
 final class TerrainFiles {
-    static final int MAGIC = 0x59574d54, MIN_VERSION = 2, VERSION = 3, REGION = 512;
+    static final int MAGIC = 0x59574d54, MIN_VERSION = 2, VERSION = 4, REGION = 512;
     private static final int SIDECAR_VERSION = 1, IO_BUFFER_BYTES = 16384;
     private TerrainFiles() { }
 
@@ -64,64 +64,41 @@ final class TerrainFiles {
         }
     }
 
-    static void writeColumnRecord(DataOutputStream data, Map<String, Integer> palette,
-                                  int x, int z, int height, String block, String biome,
-                                  int waterDepth, int light, long recordedAt, String underwaterBlock,
-                                  int baseColor, int waterColor, int mapColor, String stateKey,
-                                  int tintColor, int caveDepth, List<MapColumn.Span> spans) throws IOException {
-        data.writeInt(x); data.writeInt(z); data.writeInt(height);
-        data.writeInt(palette.get(block)); data.writeInt(palette.get(biome));
-        data.writeInt(waterDepth); data.writeInt(light); data.writeLong(recordedAt);
-        data.writeInt(palette.get(underwaterBlock));
-        data.writeInt(baseColor); data.writeInt(waterColor); data.writeInt(mapColor);
-        data.writeInt(palette.get(stateKey)); data.writeInt(tintColor); data.writeInt(caveDepth);
-        data.writeByte(spans.size());
-        for (MapColumn.Span s : spans) {
-            data.writeInt(s.topY());
-            data.writeInt(s.bottomY());
-            data.writeInt(palette.get(s.block()));
-            data.writeInt(palette.get(s.stateKey()));
-            data.writeInt(s.baseColor());
-            data.writeInt(s.mapColor());
-            data.writeInt(s.tintColor());
-            data.writeInt(s.waterDepth());
-            data.writeInt(s.waterColor());
-            data.writeByte(s.grounded() ? 1 : 0);
-        }
-    }
-
     static void writeRegionSnapshots(DataOutputStream out, RegionColumns.ChunkSnapshot[] snapshots, int count) throws IOException {
         Map<String, Integer> palette = new LinkedHashMap<>();
+        int chunkCount = 0;
         for (RegionColumns.ChunkSnapshot chunk : snapshots) {
-            if (chunk != null) chunk.collectPalette(palette);
+            if (chunk != null) {
+                chunk.collectPalette(palette);
+                chunkCount++;
+            }
         }
-        writeRegionStream(out, palette, count, (data, pal) -> {
-            for (RegionColumns.ChunkSnapshot chunk : snapshots) {
-                if (chunk != null) chunk.writeColumns(data, pal);
+        int finalChunks = chunkCount;
+        writeRegionStream(out, palette, finalChunks, (data, pal) -> {
+            data.writeInt(count);
+            for (int ci = 0; ci < snapshots.length; ci++) {
+                RegionColumns.ChunkSnapshot chunk = snapshots[ci];
+                if (chunk != null) chunk.writeV4(data, ci, pal);
             }
         });
     }
 
     static void writeRegion(DataOutputStream out, Collection<MapColumn> columns) throws IOException {
-        Map<String, Integer> palette = new LinkedHashMap<>();
+        RegionColumns packed = new RegionColumns();
+        int expectedRx = 0, expectedRz = 0;
+        boolean hasRegion = false;
         for (MapColumn c : columns) {
-            palette.computeIfAbsent(c.block(), ignored -> palette.size());
-            palette.computeIfAbsent(c.biome(), ignored -> palette.size());
-            palette.computeIfAbsent(c.underwaterBlock(), ignored -> palette.size());
-            palette.computeIfAbsent(c.stateKey(), ignored -> palette.size());
-            for (MapColumn.Span s : c.spans()) {
-                palette.computeIfAbsent(s.block(), ignored -> palette.size());
-                palette.computeIfAbsent(s.stateKey(), ignored -> palette.size());
+            int crx = Math.floorDiv(c.x(), REGION), crz = Math.floorDiv(c.z(), REGION);
+            if (!hasRegion) {
+                expectedRx = crx;
+                expectedRz = crz;
+                hasRegion = true;
+            } else if (crx != expectedRx || crz != expectedRz) {
+                throw new IllegalArgumentException("columns span multiple regions");
             }
+            packed.put(Math.floorMod(c.z(), REGION) * REGION + Math.floorMod(c.x(), REGION), c);
         }
-        writeRegionStream(out, palette, columns.size(), (data, pal) -> {
-            for (MapColumn c : columns) {
-                writeColumnRecord(data, pal, c.x(), c.z(), c.height(), c.block(), c.biome(),
-                        c.waterDepth(), c.light(), c.recordedAt(), c.underwaterBlock(),
-                        c.baseColor(), c.waterColor(), c.mapColor(), c.stateKey(),
-                        c.tintColor(), c.caveDepth(), c.spans());
-            }
-        });
+        writeRegionSnapshots(out, packed.copyChunkSnapshots(), packed.size());
     }
 
     /** Thrown by a {@link LoadGate} when a region does not fit the memory budget. */
@@ -154,6 +131,100 @@ final class TerrainFiles {
                     utfStream.reset(data, length);
                     palette[i] = utfData.readUTF();
                 }
+                if (version >= 4) {
+                    int chunkCount = data.readInt();
+                    if (chunkCount < 0 || chunkCount > 1024) throw new IOException("invalid chunk count");
+                    int totalCols = data.readInt();
+                    if (totalCols < 0 || totalCols > REGION * REGION) throw new IOException("invalid count");
+                    long decodedBytes = temporary + RegionColumns.REGION_OVERHEAD_BYTES
+                            + Math.max(1L, chunkCount) * (RegionColumns.CHUNK_OVERHEAD_BYTES + RegionColumns.MATERIAL_BYTES * 2);
+                    if (!gate.admit(decodedBytes)) return ReadResult.ABANDONED;
+                    long lastReserved = decodedBytes;
+                    int readCols = 0;
+                    for (int n = 0; n < chunkCount; n++) {
+                        int ci = data.readUnsignedShort();
+                        if (ci >= 1024) throw new IOException("invalid chunk index");
+                        if (into.hasChunk(ci)) throw new IOException("duplicate chunk index");
+                        int baseX = data.readInt(), baseZ = data.readInt();
+                        int expectedX = rx * REGION + (ci & 31) * 16;
+                        int expectedZ = rz * REGION + (ci >>> 5) * 16;
+                        if (baseX != expectedX || baseZ != expectedZ) throw new IOException("invalid coordinate");
+                        long chunkTime = data.readLong();
+                        long[] present = new long[4];
+                        for (int wi = 0; wi < 4; wi++) present[wi] = data.readLong();
+                        int matCount = data.readUnsignedShort();
+                        if (matCount > 512) throw new IOException("invalid material count");
+                        int nonNullMats = 0;
+                        RegionColumns.MaterialKeyRaw[] mats = new RegionColumns.MaterialKeyRaw[matCount];
+                        for (int mi = 0; mi < matCount; mi++) {
+                            if (data.readBoolean()) {
+                                nonNullMats++;
+                                mats[mi] = new RegionColumns.MaterialKeyRaw(
+                                        paletteValue(palette, data.readInt()),
+                                        paletteValue(palette, data.readInt()),
+                                        paletteValue(palette, data.readInt()),
+                                        paletteValue(palette, data.readInt()),
+                                        data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                            }
+                        }
+                        int flags = data.readUnsignedByte();
+                        decodedBytes += Math.max(0, nonNullMats - 2) * RegionColumns.MATERIAL_BYTES
+                                + ((flags & 1) != 0 ? 512L : 0L)
+                                + ((flags & 2) != 0 ? 2048L : 0L);
+                        if (decodedBytes - lastReserved >= 65536L) {
+                            gate.reserve(decodedBytes);
+                            lastReserved = decodedBytes;
+                        }
+                        short[] height = new short[256];
+                        short[] matIdx = new short[256];
+                        short[] light = new short[256];
+                        byte[] waterDepth = new byte[256];
+                        short[] caveDepth = (flags & 1) != 0 ? new short[256] : null;
+                        long[] timeOverrides = (flags & 2) != 0 ? new long[256] : null;
+                        for (int wi = 0; wi < 4; wi++) {
+                            long word = present[wi];
+                            while (word != 0) {
+                                int bit = Long.numberOfTrailingZeros(word);
+                                word &= word - 1;
+                                int si = (wi << 6) | bit;
+                                height[si] = data.readShort();
+                                short mIdx = data.readShort();
+                                int mInt = mIdx & 0xffff;
+                                if (mInt >= matCount || mats[mInt] == null) throw new IOException("invalid material index");
+                                matIdx[si] = mIdx;
+                                light[si] = data.readShort();
+                                waterDepth[si] = data.readByte();
+                                if (caveDepth != null) caveDepth[si] = data.readShort();
+                                if (timeOverrides != null) timeOverrides[si] = data.readLong();
+                            }
+                        }
+                        Map<Integer, List<MapColumn.Span>> colSpans = null;
+                        if ((flags & 4) != 0) {
+                            int spanEntries = data.readUnsignedShort();
+                            if (spanEntries > 256) throw new IOException("invalid span entries");
+                            colSpans = new java.util.HashMap<>(spanEntries * 2);
+                            for (int se = 0; se < spanEntries; se++) {
+                                int si = data.readUnsignedByte();
+                                if ((present[si >>> 6] & (1L << (si & 63))) == 0) throw new IOException("span for absent column");
+                                if (colSpans.containsKey(si)) throw new IOException("duplicate span entry");
+                                int spanCount = data.readUnsignedByte();
+                                if (spanCount < 1 || spanCount > MapColumn.MAX_SPANS) throw new IOException("invalid span count");
+                                List<MapColumn.Span> readSpans = readSpans(data, palette, height[si], spanCount);
+                                decodedBytes += RegionColumns.spansBytes(readSpans);
+                                colSpans.put(si, readSpans);
+                            }
+                            if (decodedBytes - lastReserved >= 65536L) {
+                                gate.reserve(decodedBytes);
+                                lastReserved = decodedBytes;
+                            }
+                        }
+                        readCols += into.putChunkV4(ci, baseX, baseZ, chunkTime, present, mats, height, matIdx, light, waterDepth, caveDepth, timeOverrides, colSpans);
+                    }
+                    if (readCols != totalCols) throw new IOException("column count mismatch");
+                    if (decodedBytes > lastReserved) gate.reserve(decodedBytes);
+                    if (data.read() != -1) throw new IOException("unexpected trailing region data");
+                    return ReadResult.OK;
+                }
                 int count = data.readInt(); if (count < 0 || count > REGION * REGION) throw new IOException("invalid count");
                 long estimatedChunks = Math.min(1024L, Math.max(1L, (count + 255L) / 256L));
                 long decodedBytes = temporary + RegionColumns.REGION_OVERHEAD_BYTES
@@ -170,28 +241,7 @@ final class TerrainFiles {
                         int spanCount = data.readUnsignedByte();
                         if (spanCount > MapColumn.MAX_SPANS) throw new IOException("invalid span count");
                         if (spanCount > 0) {
-                            List<MapColumn.Span> readSpans = new ArrayList<>(spanCount);
-                            int prevBottomY = 0;
-                            for (int si = 0; si < spanCount; si++) {
-                                int topY = data.readInt();
-                                int bottomY = data.readInt();
-                                if (bottomY > topY) throw new IOException("invalid span bounds");
-                                if (si == 0 && topY > h) throw new IOException("span exceeds column height");
-                                if (si > 0 && topY >= prevBottomY) throw new IOException("overlapping or unordered spans");
-                                String spanBlock = paletteValue(palette, data.readInt());
-                                String spanStateKey = paletteValue(palette, data.readInt());
-                                int spanBase = data.readInt();
-                                int spanMapColor = data.readInt();
-                                int spanTint = data.readInt();
-                                int spanWaterDepth = data.readInt();
-                                int spanWaterColor = data.readInt();
-                                boolean grounded = data.readUnsignedByte() != 0;
-                                if (grounded && si != spanCount - 1) throw new IOException("non-terminal grounded span");
-                                readSpans.add(new MapColumn.Span(topY, bottomY, spanBlock, spanStateKey,
-                                        spanBase, spanMapColor, spanTint, spanWaterDepth, spanWaterColor,
-                                        grounded, 0xff000000 | spanBase));
-                                prevBottomY = bottomY;
-                            }
+                            List<MapColumn.Span> readSpans = readSpans(data, palette, h, spanCount);
                             decodedBytes += RegionColumns.spansBytes(readSpans);
                             if (decodedBytes - lastReserved >= 65536L) {
                                 gate.reserve(decodedBytes);
@@ -229,6 +279,32 @@ final class TerrainFiles {
             return n;
         }
     }
+    private static List<MapColumn.Span> readSpans(DataInputStream data, String[] palette, int columnHeight, int spanCount) throws IOException {
+        List<MapColumn.Span> readSpans = new ArrayList<>(spanCount);
+        int prevBottomY = 0;
+        for (int sIdx = 0; sIdx < spanCount; sIdx++) {
+            int topY = data.readInt();
+            int bottomY = data.readInt();
+            if (bottomY > topY) throw new IOException("invalid span bounds");
+            if (sIdx == 0 && topY > columnHeight) throw new IOException("span exceeds column height");
+            if (sIdx > 0 && topY >= prevBottomY) throw new IOException("overlapping or unordered spans");
+            String spanBlock = paletteValue(palette, data.readInt());
+            String spanStateKey = paletteValue(palette, data.readInt());
+            int spanBase = data.readInt();
+            int spanMapColor = data.readInt();
+            int spanTint = data.readInt();
+            int spanWaterDepth = data.readInt();
+            int spanWaterColor = data.readInt();
+            boolean grounded = data.readUnsignedByte() != 0;
+            if (grounded && sIdx != spanCount - 1) throw new IOException("non-terminal grounded span");
+            readSpans.add(new MapColumn.Span(topY, bottomY, spanBlock, spanStateKey,
+                    spanBase, spanMapColor, spanTint, spanWaterDepth, spanWaterColor,
+                    grounded, 0xff000000 | spanBase));
+            prevBottomY = bottomY;
+        }
+        return readSpans;
+    }
+
     private static String paletteValue(String[] palette, int index) throws IOException {
         if (index < 0 || index >= palette.length) throw new IOException("invalid palette index");
         return palette[index];

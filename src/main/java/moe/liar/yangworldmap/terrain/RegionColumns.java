@@ -204,21 +204,65 @@ final class RegionColumns {
             }
         }
 
-        void writeColumns(java.io.DataOutputStream data, Map<String, Integer> palette) throws java.io.IOException {
+        void writeV4(java.io.DataOutputStream data, int chunkIndex, Map<String, Integer> palette) throws java.io.IOException {
+            data.writeShort(chunkIndex);
+            data.writeInt(baseX);
+            data.writeInt(baseZ);
+            data.writeLong(chunkRecordedAt);
+            for (int wi = 0; wi < 4; wi++) data.writeLong(present[wi]);
+            int matCount = materials.length;
+            data.writeShort(matCount);
+            for (Material m : materials) {
+                if (m == null) {
+                    data.writeBoolean(false);
+                } else {
+                    data.writeBoolean(true);
+                    data.writeInt(palette.get(m.key.block));
+                    data.writeInt(palette.get(m.key.biome));
+                    data.writeInt(palette.get(m.key.underwater));
+                    data.writeInt(palette.get(m.key.stateKey));
+                    data.writeInt(m.key.baseColor);
+                    data.writeInt(m.key.waterColor);
+                    data.writeInt(m.key.mapColor);
+                    data.writeInt(m.key.tintColor);
+                }
+            }
+            int flags = (caveDepth != null ? 1 : 0) | (recordedAtOverrides != null ? 2 : 0)
+                    | (spans != null && !spans.isEmpty() ? 4 : 0);
+            data.writeByte(flags);
             for (int wi = 0; wi < 4; wi++) {
                 long word = present[wi];
                 while (word != 0) {
                     int bit = Long.numberOfTrailingZeros(word);
                     word &= word - 1;
                     int si = (wi << 6) | bit;
-                    Material m = materials[matIdx[si] & 0xffff];
-                    long time = recordedAtOverrides != null ? recordedAtOverrides[si] : chunkRecordedAt;
-                    int cd = caveDepth != null ? caveDepth[si] : 0;
-                    List<MapColumn.Span> colSpans = spans == null ? List.of() : spans.getOrDefault(si, List.of());
-                    TerrainFiles.writeColumnRecord(data, palette,
-                            baseX + (si & 15), baseZ + (si >>> 4), height[si],
-                            m.key.block, m.key.biome, waterDepth[si], light[si], time, m.key.underwater,
-                            m.key.baseColor, m.key.waterColor, m.key.mapColor, m.key.stateKey, m.key.tintColor, cd, colSpans);
+                    data.writeShort(height[si]);
+                    data.writeShort(matIdx[si]);
+                    data.writeShort(light[si]);
+                    data.writeByte(waterDepth[si]);
+                    if ((flags & 1) != 0) data.writeShort(caveDepth[si]);
+                    if ((flags & 2) != 0) data.writeLong(recordedAtOverrides[si]);
+                }
+            }
+            if ((flags & 4) != 0) {
+                data.writeShort(spans.size());
+                for (var entry : spans.entrySet()) {
+                    int si = entry.getKey();
+                    List<MapColumn.Span> colSpans = entry.getValue();
+                    data.writeByte(si);
+                    data.writeByte(colSpans.size());
+                    for (MapColumn.Span s : colSpans) {
+                        data.writeInt(s.topY());
+                        data.writeInt(s.bottomY());
+                        data.writeInt(palette.get(s.block()));
+                        data.writeInt(palette.get(s.stateKey()));
+                        data.writeInt(s.baseColor());
+                        data.writeInt(s.mapColor());
+                        data.writeInt(s.tintColor());
+                        data.writeInt(s.waterDepth());
+                        data.writeInt(s.waterColor());
+                        data.writeByte(s.grounded() ? 1 : 0);
+                    }
                 }
             }
         }
@@ -243,6 +287,10 @@ final class RegionColumns {
     boolean containsKey(int i) {
         ChunkStorage c = chunks[chunk(i)];
         return c != null && isPresent(c.present, slot(i));
+    }
+
+    boolean hasChunk(int ci) {
+        return chunks[ci] != null;
     }
 
     int size() { return size; }
@@ -449,6 +497,89 @@ final class RegionColumns {
         }
     }
 
+    /** Zero-MapColumn direct v4 chunk loader. Validates coordinates and updates region memory accounting. */
+    int putChunkV4(int ci, int baseX, int baseZ, long chunkRecordedAt, long[] present,
+                   MaterialKeyRaw[] rawMats, short[] height, short[] matIdx, short[] light, byte[] waterDepth,
+                   short[] caveDepth, long[] recordedAtOverrides, Map<Integer, List<MapColumn.Span>> colSpans) {
+        ChunkStorage cs = new ChunkStorage(baseX, baseZ, chunkRecordedAt);
+        System.arraycopy(present, 0, cs.present, 0, 4);
+        System.arraycopy(height, 0, cs.height, 0, 256);
+        System.arraycopy(matIdx, 0, cs.matIdx, 0, 256);
+        System.arraycopy(light, 0, cs.light, 0, 256);
+        System.arraycopy(waterDepth, 0, cs.waterDepth, 0, 256);
+        cs.caveDepth = caveDepth;
+        cs.recordedAtOverrides = recordedAtOverrides;
+        for (MaterialKeyRaw raw : rawMats) {
+            if (raw == null) {
+                cs.materials.add(null);
+                cs.freeSlots.push(cs.materials.size() - 1);
+                continue;
+            }
+            MaterialKey canonical = new MaterialKey(
+                    retain(raw.block()), retain(raw.biome()), retain(raw.underwater()), retain(raw.stateKey()),
+                    raw.baseColor(), raw.waterColor(), raw.mapColor(), raw.tintColor(), 0xff000000 | raw.baseColor());
+            Material mat = new Material(canonical);
+            int idx = cs.materials.size();
+            cs.materials.add(mat);
+            cs.materialIndex.put(canonical, idx);
+            materialBytes += MATERIAL_BYTES;
+        }
+        int added = 0;
+        for (int wi = 0; wi < 4; wi++) {
+            long word = cs.present[wi];
+            while (word != 0) {
+                int bit = Long.numberOfTrailingZeros(word);
+                word &= word - 1;
+                int si = (wi << 6) | bit;
+                Material m = cs.materials.get(cs.matIdx[si] & 0xffff);
+                m.refs++;
+                int h = cs.height[si];
+                int lo = h;
+                if (colSpans != null) {
+                    List<MapColumn.Span> s = colSpans.get(si);
+                    if (s != null && !s.isEmpty()) lo = s.getLast().bottomY();
+                }
+                if (lo < minHeight) minHeight = lo;
+                if (h > maxHeight) maxHeight = h;
+                long t = cs.recordedAt(si);
+                if (t > lastRecordedAt) lastRecordedAt = t;
+                added++;
+            }
+        }
+        for (int mi = 0; mi < cs.materials.size(); mi++) {
+            Material m = cs.materials.get(mi);
+            if (m != null && m.refs == 0) {
+                cs.materialIndex.remove(m.key, mi);
+                cs.materials.set(mi, null);
+                cs.freeSlots.push(mi);
+                materialBytes -= MATERIAL_BYTES;
+                release(m.key.block);
+                release(m.key.biome);
+                release(m.key.underwater);
+                release(m.key.stateKey);
+            }
+        }
+        if (colSpans != null && !colSpans.isEmpty()) {
+            Map<Integer, List<MapColumn.Span>> retained = new HashMap<>(colSpans.size() * 2);
+            for (var entry : colSpans.entrySet()) {
+                List<MapColumn.Span> rs = retainSpans(entry.getValue());
+                retained.put(entry.getKey(), rs);
+                spanBytes += spansBytes(rs);
+            }
+            cs.spans = retained;
+        }
+        cs.count = added;
+        cs.extraBytes = cs.recomputeExtraBytes();
+        extraArrayBytes += cs.extraBytes;
+        chunks[ci] = cs;
+        allocated++;
+        size += added;
+        return added;
+    }
+
+    record MaterialKeyRaw(String block, String biome, String underwater, String stateKey,
+                          int baseColor, int waterColor, int mapColor, int tintColor) { }
+
     TerrainFiles.Summary summary(long revision) {
         if (summaryDirty) {
             int[] bounds = {Integer.MAX_VALUE, Integer.MIN_VALUE};
@@ -503,6 +634,13 @@ final class RegionColumns {
     void markNonEmptyChunks(long[] chunkRevisions, long value) {
         for (int ci = 0; ci < chunks.length; ci++) {
             if (chunks[ci] != null) chunkRevisions[ci] = value;
+        }
+    }
+
+    /** Sets one bit per populated 16x16 chunk index (ci = cz * 32 + cx). */
+    void fillPresentChunks(java.util.BitSet bits) {
+        for (int ci = 0; ci < chunks.length; ci++) {
+            if (chunks[ci] != null) bits.set(ci);
         }
     }
 

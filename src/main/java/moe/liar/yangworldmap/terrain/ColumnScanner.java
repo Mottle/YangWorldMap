@@ -29,7 +29,7 @@ import java.util.function.Supplier;
 
 /** Turns a copied chunk snapshot into map columns. Pure: safe to call off the client thread. */
 final class ColumnScanner {
-    static final int MAX_OVERHANG_SCAN = 48;
+    static final int MAX_OVERHANG_SCAN = 96;
     static final int MAX_CAVE_FLOOR_SCAN = 48;
     private static final Supplier<MapColumn.Span> NULL_SPAN = () -> null;
 
@@ -301,7 +301,7 @@ final class ColumnScanner {
         int depth = 0;
         BlockState bottom = top;
         if (isWater(top)) {
-            for (int wy = startY; wy >= s.minY && depth < 32; wy--) {
+            for (int wy = startY; wy >= s.minY && depth < 64; wy--) {
                 BlockState wb = state(s, x, wy, z);
                 if (wb == null) break;
                 if (!isWater(wb)) {

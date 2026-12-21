@@ -458,8 +458,8 @@ public final class MapSettings {
         add(m,"navigation",true,"enabled","clearOnArrival"); add(m,"navigation",false,"measurement","routes","track","teleport"); integer(m,"navigation.arrivalDistance",5,0,1024); integer(m,"navigation.arrivalHeight",4,0,1024);
         add(m,"layers",false,"slimeChunks","height","biome","light","unlit"); add(m,"export",true,"enabled");
         add(m,"performance",true,"persistentCache"); integer(m,"performance.updateBudget",4,1,1000);
-        integer(m,"performance.cacheSizeMb",(int)(Math.max(64L << 20, Math.min(256L << 20, Runtime.getRuntime().maxMemory() / 100 * 15)) >> 20),64,256);
-        integer(m,"performance.gpuCacheSizeMb",128,1,65536);
+        integer(m,"performance.cacheSizeMb",(int)(Math.max(64L << 20, Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 100 * 15)) >> 20),64,1024);
+        integer(m,"performance.gpuCacheSizeMb",256,1,65536);
         add(m,"profile",false,"confirmDimensionChange"); add(m,"privacy",false,"hideCoordinates","hideServerName");
         add(m,"accessibility",true,"tooltips"); choice(m,"accessibility.language","auto","auto","zh_cn","en_us");
         return Collections.unmodifiableMap(m);

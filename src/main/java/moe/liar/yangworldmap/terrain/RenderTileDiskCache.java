@@ -15,41 +15,64 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 /** Persistent `.tile` render cache lookup, fast directory/summary stamp validation, and coalesced async writes for {@link TerrainEngine}. */
 final class RenderTileDiskCache {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
+    static final long DEFAULT_MAX_CACHE_BYTES = 1024L << 20;
+    private static final int MAX_PENDING_WRITES = 1024;
+    private static final int MAX_BRANCH_LEVEL = 6;
+    private static final int MAX_BRANCH_NODES = 16_384;
+    private static final long FNV_OFFSET = 0xcbf29ce484222325L;
+    private static final long FNV_PRIME = 0x100000001b3L;
 
     private record PendingTileWrite(TileKey key, long buildRevision, TileSource source, int[] pixels, byte[] lightMap) { }
-    private record DirIndex(FileTime dirModified, Set<Long> existingRegions) { }
+    private static final class DirIndex {
+        volatile FileTime dirModified;
+        final Set<Long> existingRegions;
+        DirIndex(FileTime dirModified, Set<Long> existingRegions) {
+            this.dirModified = dirModified;
+            this.existingRegions = Collections.synchronizedSet(existingRegions);
+        }
+    }
     private record SummaryCacheEntry(FileVersion regionVer, FileVersion summaryVer, long revision) { }
+    private record BranchKey(int level, int bx, int bz) { }
+    private static <K, V> Map<K, V> synchronizedLruMap(int initialCapacity, int maxEntries) {
+        return Collections.synchronizedMap(new LinkedHashMap<>(initialCapacity, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > maxEntries;
+            }
+        });
+    }
+
+    private static final class BranchCache {
+        volatile FileTime dirModified;
+        final Map<BranchKey, Long> nodes = synchronizedLruMap(256, MAX_BRANCH_NODES);
+        BranchCache(FileTime dirModified) { this.dirModified = dirModified; }
+    }
 
     private final TerrainEngine engine;
     private final Map<Path, PendingTileWrite> pendingTileWrites = new LinkedHashMap<>();
-    private final Map<Path, DirIndex> dirIndices = Collections.synchronizedMap(
-            new LinkedHashMap<>(64, 0.75f, true) {
-                @Override protected boolean removeEldestEntry(Map.Entry<Path, DirIndex> eldest) {
-                    return size() > 512;
-                }
-            });
+    private final Map<Path, DirIndex> dirIndices = synchronizedLruMap(64, 512);
+    private final Map<Path, BranchCache> branchCaches = synchronizedLruMap(64, 512);
     private final AtomicLong dirIndexVersion = new AtomicLong();
-    private final Map<Key, SummaryCacheEntry> summaryCache = Collections.synchronizedMap(
-            new LinkedHashMap<>(256, 0.75f, true) {
-                @Override protected boolean removeEldestEntry(Map.Entry<Key, SummaryCacheEntry> eldest) {
-                    return size() > 8192;
-                }
-            });
+    private final Map<Key, SummaryCacheEntry> summaryCache = synchronizedLruMap(256, 32_768);
     private boolean tileWriteScheduled;
 
     RenderTileDiskCache(TerrainEngine engine) {
@@ -68,14 +91,47 @@ final class RenderTileDiskCache {
         }
         dirIndexVersion.incrementAndGet();
         dirIndices.clear();
+        branchCaches.clear();
         summaryCache.clear();
+    }
+
+    private void invalidateBranchAncestors(Path dir, int rx, int rz) {
+        BranchCache cache = branchCaches.get(dir);
+        if (cache == null) return;
+        for (int level = 1; level <= MAX_BRANCH_LEVEL; level++) {
+            cache.nodes.remove(new BranchKey(level, Math.floorDiv(rx, 1 << level), Math.floorDiv(rz, 1 << level)));
+        }
+    }
+
+    private void updateDirIndexIncrementally(Path dir, Key key, FileVersion regionVer) {
+        DirIndex index = dirIndices.get(dir);
+        if (index != null) {
+            long packed = TerrainEngine.pack(key.rx(), key.rz());
+            if (regionVer != null && !regionVer.exists()) {
+                index.existingRegions.remove(packed);
+            } else {
+                index.existingRegions.add(packed);
+            }
+            try {
+                FileTime mtime = Files.getLastModifiedTime(dir);
+                index.dirModified = mtime;
+                BranchCache bc = branchCaches.get(dir);
+                if (bc != null) bc.dirModified = mtime;
+            } catch (IOException ignored) { }
+        }
+        invalidateBranchAncestors(dir, key.rx(), key.rz());
     }
 
     void invalidateRegion(Key key) {
         summaryCache.remove(key);
-        dirIndexVersion.incrementAndGet();
         Path dir = engine.path(key).getParent();
-        if (dir != null) dirIndices.remove(dir);
+        if (dir != null) {
+            if (dirIndices.get(dir) == null) dirIndexVersion.incrementAndGet();
+            FileVersion ver = TerrainEngine.fileVersion(engine.path(key));
+            updateDirIndexIncrementally(dir, key, ver);
+        } else {
+            dirIndexVersion.incrementAndGet();
+        }
     }
 
     void invalidateRegion(Key key, FileVersion regionVer, FileVersion summaryVer, long revision) {
@@ -84,9 +140,13 @@ final class RenderTileDiskCache {
         } else {
             summaryCache.remove(key);
         }
-        dirIndexVersion.incrementAndGet();
         Path dir = engine.path(key).getParent();
-        if (dir != null) dirIndices.remove(dir);
+        if (dir != null) {
+            if (dirIndices.get(dir) == null) dirIndexVersion.incrementAndGet();
+            updateDirIndexIncrementally(dir, key, regionVer);
+        } else {
+            dirIndexVersion.incrementAndGet();
+        }
     }
 
     private DirIndex getDirIndex(Path dir) {
@@ -96,15 +156,17 @@ final class RenderTileDiskCache {
         try {
             if (!Files.isDirectory(dir)) {
                 dirIndices.remove(dir);
+                branchCaches.remove(dir);
                 return null;
             }
             modified = Files.getLastModifiedTime(dir);
         } catch (IOException ex) {
             dirIndices.remove(dir);
+            branchCaches.remove(dir);
             return null;
         }
         DirIndex cached = dirIndices.get(dir);
-        if (cached != null && Objects.equals(cached.dirModified(), modified)) return cached;
+        if (cached != null && Objects.equals(cached.dirModified, modified)) return cached;
         Set<Long> regions = new HashSet<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.ywm")) {
             for (Path file : stream) {
@@ -117,6 +179,11 @@ final class RenderTileDiskCache {
         DirIndex fresh = new DirIndex(modified, regions);
         if (dirIndexVersion.get() == ver) {
             dirIndices.put(dir, fresh);
+            BranchCache bc = branchCaches.get(dir);
+            if (bc != null && !Objects.equals(bc.dirModified, modified)) {
+                bc.nodes.clear();
+                bc.dirModified = modified;
+            }
         }
         return fresh;
     }
@@ -139,22 +206,33 @@ final class RenderTileDiskCache {
         }
         Path dir = engine.path(new Key(inst, dim, layer, height, 0, 0)).getParent();
         DirIndex index = getDirIndex(dir);
-        if (index == null || index.existingRegions().isEmpty()) return false;
-        Set<Long> existing = index.existingRegions();
-        if ((long) (rx1 - rx0 + 1) * (rz1 - rz0 + 1) <= existing.size()) {
-            for (int rz = rz0; rz <= rz1; rz++) {
-                for (int rx = rx0; rx <= rx1; rx++) {
-                    if (existing.contains(TerrainEngine.pack(rx, rz))) return true;
+        if (index == null || index.existingRegions.isEmpty()) return false;
+        Set<Long> existing = index.existingRegions;
+        synchronized (existing) {
+            if ((long) (rx1 - rx0 + 1) * (rz1 - rz0 + 1) <= existing.size()) {
+                for (int rz = rz0; rz <= rz1; rz++) {
+                    for (int rx = rx0; rx <= rx1; rx++) {
+                        if (existing.contains(TerrainEngine.pack(rx, rz))) return true;
+                    }
                 }
+                return false;
             }
-            return false;
-        }
-        for (long packed : existing) {
-            int rx = (int) (packed >> 32);
-            int rz = (int) packed;
-            if (rx >= rx0 && rx <= rx1 && rz >= rz0 && rz <= rz1) return true;
+            for (long packed : existing) {
+                int rx = (int) (packed >> 32);
+                int rz = (int) packed;
+                if (rx >= rx0 && rx <= rx1 && rz >= rz0 && rz <= rz1) return true;
+            }
         }
         return false;
+    }
+
+    /** Fast check whether a single region file is known to exist in {@link DirIndex}. */
+    Set<Long> existingRegionsSnapshot(Path dir) {
+        DirIndex index = getDirIndex(dir);
+        if (index == null) return null;
+        synchronized (index.existingRegions) {
+            return new HashSet<>(index.existingRegions);
+        }
     }
 
     TileSource renderTileSource(String kind, String dim, int layer, String variant, ViewRequest request,
@@ -229,29 +307,135 @@ final class RenderTileDiskCache {
         }
     }
 
-    /** A file's saved summary uses the same revision as its in-memory data. Reading a cached tile need not load its columns. */
+    /**
+     * A file's saved summary uses the same revision as its in-memory data.
+     * Small footprints (<= 4 regions, LOD 0) stat directly so in-place external edits are caught immediately.
+     * Larger footprints (LOD >= 1) use a hierarchical O(4) quadtree branch stamp cache bounded by DirIndex mtime.
+     */
     TileStamp renderTileSourceStamp(TileSource source) {
-        long stamp = 0xcbf29ce484222325L;
+        int rx0 = Math.floorDiv(source.minX(), TerrainFiles.REGION);
+        int rx1 = Math.floorDiv(source.maxX(), TerrainFiles.REGION);
+        int rz0 = Math.floorDiv(source.minZ(), TerrainFiles.REGION);
+        int rz1 = Math.floorDiv(source.maxZ(), TerrainFiles.REGION);
+        long regionCount = (long) (rx1 - rx0 + 1) * (rz1 - rz0 + 1);
         Path dir = engine.path(new Key(source.instance(), source.dimension(), source.layer(), source.height(), 0, 0)).getParent();
         DirIndex dirIndex = getDirIndex(dir);
-        Set<Long> existing = dirIndex == null ? null : dirIndex.existingRegions();
-        for (int z = Math.floorDiv(source.minZ(), TerrainFiles.REGION); z <= Math.floorDiv(source.maxZ(), TerrainFiles.REGION); z++) {
-            for (int x = Math.floorDiv(source.minX(), TerrainFiles.REGION); x <= Math.floorDiv(source.maxX(), TerrainFiles.REGION); x++) {
-                Key key = new Key(source.instance(), source.dimension(), source.layer(), source.height(), x, z);
-                long revision = renderSourceRegionRevision(key, existing);
-                stamp = (stamp ^ revision) * 0x100000001b3L;
+        Set<Long> existing = dirIndex == null ? null : dirIndex.existingRegions;
+        long stamp = FNV_OFFSET;
+        if (regionCount <= 4 || dirIndex == null) {
+            for (int z = rz0; z <= rz1; z++) {
+                for (int x = rx0; x <= rx1; x++) {
+                    Key key = new Key(source.instance(), source.dimension(), source.layer(), source.height(), x, z);
+                    long revision = renderSourceRegionRevision(key, existing, false);
+                    stamp = (stamp ^ revision) * FNV_PRIME;
+                }
+            }
+        } else {
+            BranchCache branchCache = branchCaches.computeIfAbsent(dir, ignored -> new BranchCache(dirIndex.dirModified));
+            if (!Objects.equals(branchCache.dirModified, dirIndex.dirModified)) {
+                branchCache.nodes.clear();
+                branchCache.dirModified = dirIndex.dirModified;
+            }
+            // Snapshot all matching resident regions in the box once so recursion never acquires engine.lock.
+            Map<Long, Long> residentInBox = null;
+            synchronized (engine.lock) {
+                if (!engine.regions.isEmpty()) {
+                    for (var entry : engine.regions.entrySet()) {
+                        Key k = entry.getKey();
+                        if (k.instance().equals(source.instance()) && k.dimension().equals(source.dimension())
+                                && k.layer() == source.layer() && k.height() == source.height()
+                                && k.rx() >= rx0 && k.rx() <= rx1 && k.rz() >= rz0 && k.rz() <= rz1) {
+                            if (residentInBox == null) residentInBox = new HashMap<>();
+                            residentInBox.put(TerrainEngine.pack(k.rx(), k.rz()), entry.getValue().revision);
+                        }
+                    }
+                }
+            }
+            // Fold in-memory dirty/resident overrides deterministically on top of aligned quadtree branch stamps.
+            for (int z = rz0; z <= rz1; ) {
+                int zSpan = maxAlignedSpan(z, rz1);
+                for (int x = rx0; x <= rx1; ) {
+                    int xSpan = maxAlignedSpan(x, rx1);
+                    int block = Math.min(xSpan, zSpan);
+                    int level = Integer.numberOfTrailingZeros(block);
+                    if (level > MAX_BRANCH_LEVEL) {
+                        level = MAX_BRANCH_LEVEL;
+                        block = 1 << level;
+                    }
+                    for (int dz = 0; dz < zSpan; dz += block) {
+                        for (int dx = 0; dx < xSpan; dx += block) {
+                            long part = branchNodeStamp(branchCache, source, existing, residentInBox, level, (x + dx) >> level, (z + dz) >> level);
+                            stamp = (stamp ^ part) * FNV_PRIME;
+                        }
+                    }
+                    x += xSpan;
+                }
+                z += zSpan;
             }
         }
         return new TileStamp(stamp, source.usesPalette() ? engine.blockColors.paletteVersion() : 0);
     }
 
-    private long renderSourceRegionRevision(Key key, Set<Long> existing) {
+    private static int maxAlignedSpan(int start, int maxInclusive) {
+        int remaining = maxInclusive - start + 1;
+        int align = start == 0 ? (1 << MAX_BRANCH_LEVEL) : Integer.lowestOneBit(start);
+        int span = Math.min(align, 1 << MAX_BRANCH_LEVEL);
+        while (span > remaining) span >>>= 1;
+        return Math.max(1, span);
+    }
+
+    private static boolean hasResidentInRange(Map<Long, Long> residentInBox, int rx0, int rz0, int size) {
+        if (residentInBox == null || residentInBox.isEmpty()) return false;
+        int rx1 = rx0 + size, rz1 = rz0 + size;
+        for (long packed : residentInBox.keySet()) {
+            int rx = (int) (packed >> 32);
+            int rz = (int) packed;
+            if (rx >= rx0 && rx < rx1 && rz >= rz0 && rz < rz1) return true;
+        }
+        return false;
+    }
+
+    private long branchNodeStamp(BranchCache cache, TileSource source, Set<Long> existing,
+                                 Map<Long, Long> residentInBox, int level, int bx, int bz) {
+        if (level == 0) {
+            if (residentInBox != null) {
+                Long rev = residentInBox.get(TerrainEngine.pack(bx, bz));
+                if (rev != null) return rev;
+            }
+            Key key = new Key(source.instance(), source.dimension(), source.layer(), source.height(), bx, bz);
+            return renderDiskRegionRevision(key, existing, true);
+        }
+        BranchKey bkey = new BranchKey(level, bx, bz);
+        Long cached = cache.nodes.get(bkey);
+        int rx0 = bx << level, rz0 = bz << level;
+        int size = 1 << level;
+        boolean anyResident = hasResidentInRange(residentInBox, rx0, rz0, size);
+        if (cached != null && !anyResident) return cached;
+        // Combine 4 direct child branches (O(4)).
+        long h = FNV_OFFSET ^ level;
+        h = (h ^ branchNodeStamp(cache, source, existing, residentInBox, level - 1, bx * 2, bz * 2)) * FNV_PRIME;
+        h = (h ^ branchNodeStamp(cache, source, existing, residentInBox, level - 1, bx * 2 + 1, bz * 2)) * FNV_PRIME;
+        h = (h ^ branchNodeStamp(cache, source, existing, residentInBox, level - 1, bx * 2, bz * 2 + 1)) * FNV_PRIME;
+        h = (h ^ branchNodeStamp(cache, source, existing, residentInBox, level - 1, bx * 2 + 1, bz * 2 + 1)) * FNV_PRIME;
+        if (!anyResident) cache.nodes.put(bkey, h);
+        return h;
+    }
+
+    private long renderSourceRegionRevision(Key key, Set<Long> existing, boolean trustSummaryCache) {
         synchronized (engine.lock) {
             RegionData region = engine.regions.get(key);
             if (region != null) return region.revision;
         }
+        return renderDiskRegionRevision(key, existing, trustSummaryCache);
+    }
+
+    private long renderDiskRegionRevision(Key key, Set<Long> existing, boolean trustSummaryCache) {
         if (existing != null && !existing.contains(TerrainEngine.pack(key.rx(), key.rz()))) {
             return 0;
+        }
+        if (trustSummaryCache) {
+            SummaryCacheEntry cached = summaryCache.get(key);
+            if (cached != null) return cached.revision();
         }
         Path regionFile = engine.path(key);
         FileVersion version = TerrainEngine.fileVersion(regionFile);
@@ -300,8 +484,18 @@ final class RenderTileDiskCache {
         }
         boolean shouldSubmit = false;
         synchronized (pendingTileWrites) {
-            if (!pendingTileWrites.containsKey(source.file()) && pendingTileWrites.size() >= 256) {
-                pendingTileWrites.remove(pendingTileWrites.keySet().iterator().next());
+            if (!pendingTileWrites.containsKey(source.file()) && pendingTileWrites.size() >= MAX_PENDING_WRITES) {
+                Path victim = null;
+                int lowestLod = Integer.MAX_VALUE;
+                for (var entry : pendingTileWrites.entrySet()) {
+                    int lod = entry.getValue().key().lod();
+                    if (lod < lowestLod) {
+                        lowestLod = lod;
+                        victim = entry.getKey();
+                        if (lod == 0) break;
+                    }
+                }
+                if (victim != null) pendingTileWrites.remove(victim);
             }
             pendingTileWrites.put(source.file(), new PendingTileWrite(key, buildRevision, source, pixels, lightMap));
             if (!tileWriteScheduled) {
@@ -381,6 +575,58 @@ final class RenderTileDiskCache {
             });
         } catch (IOException ex) {
             LOG.debug("Could not save render tile {}", item.source().file(), ex);
+        }
+    }
+
+    /** Removes obsolete format directories and enforces a disk quota (LRU by lastModifiedTime) asynchronously on ioWorker. */
+    void pruneRenderCacheAsync(String ownerId, long maxBytes) {
+        if (ownerId == null || ownerId.isEmpty() || maxBytes <= 0 || engine.closed || !engine.diskWrites) return;
+        Path ownerDir = engine.renderCache(ownerId);
+        try {
+            engine.ioWorker.execute(() -> pruneRenderCache(ownerDir, maxBytes));
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private void pruneRenderCache(Path ownerDir, long maxBytes) {
+        if (engine.closed || !Files.isDirectory(ownerDir)) return;
+        try {
+            try (DirectoryStream<Path> dims = Files.newDirectoryStream(ownerDir)) {
+                for (Path dimDir : dims) {
+                    if (!Files.isDirectory(dimDir)) continue;
+                    try (DirectoryStream<Path> formats = Files.newDirectoryStream(dimDir)) {
+                        for (Path fmt : formats) {
+                            if (Files.isDirectory(fmt) && !RenderTileFiles.FORMAT.equals(fmt.getFileName().toString())) {
+                                moe.liar.yangworldmap.core.AtomicFiles.deleteTree(fmt);
+                            }
+                        }
+                    } catch (IOException ignored) { }
+                }
+            }
+            record TileFile(Path path, long size, FileTime modified) { }
+            List<TileFile> files = new ArrayList<>();
+            long totalBytes = 0;
+            try (Stream<Path> walk = Files.walk(ownerDir)) {
+                for (Path p : walk.filter(f -> f.getFileName().toString().endsWith(".tile")).toList()) {
+                    try {
+                        BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class);
+                        if (attrs.isRegularFile()) {
+                            files.add(new TileFile(p, attrs.size(), attrs.lastModifiedTime()));
+                            totalBytes += attrs.size();
+                        }
+                    } catch (IOException ignored) { }
+                }
+            }
+            if (totalBytes <= maxBytes) return;
+            long target = maxBytes * 4 / 5;
+            files.sort(Comparator.comparing(TileFile::modified));
+            for (TileFile tf : files) {
+                if (totalBytes <= target || engine.closed) break;
+                try {
+                    if (Files.deleteIfExists(tf.path())) totalBytes -= tf.size();
+                } catch (IOException ignored) { }
+            }
+        } catch (IOException ex) {
+            LOG.debug("Render tile cache prune failed for {}", ownerDir, ex);
         }
     }
 }

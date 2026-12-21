@@ -16,12 +16,17 @@ final class ExportOverlays {
     private ExportOverlays() { }
 
     static void render(BufferedImage image, int minX, int minZ, int maxX, int maxZ, TerrainEngine.ExportOptions options) {
+        render(image, minX, minZ, maxX, maxZ, 1, options);
+    }
+
+    static void render(BufferedImage image, int minX, int minZ, int maxX, int maxZ, int blocksPerPixel, TerrainEngine.ExportOptions options) {
         if (options == null) return;
         boolean hasClaims = !options.claims().isEmpty();
         boolean hasPolylines = !options.polylines().isEmpty();
         boolean hasWaypoints = !options.waypoints().isEmpty();
         if (!options.chunkGrid() && !options.regionGrid() && !hasClaims && !hasPolylines && !hasWaypoints) return;
 
+        int scale = Math.max(1, blocksPerPixel);
         int width = image.getWidth(), height = image.getHeight();
         Graphics2D g = image.createGraphics();
         try {
@@ -29,21 +34,21 @@ final class ExportOverlays {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 
-            if (hasClaims) renderClaims(g, width, height, minX, minZ, options);
-            if (options.chunkGrid() || options.regionGrid()) renderGrids(g, width, height, minX, minZ, maxX, maxZ, options);
-            if (hasPolylines) renderPolylines(g, width, height, minX, minZ, options);
-            if (hasWaypoints) renderWaypoints(g, width, height, minX, minZ, options);
+            if (hasClaims) renderClaims(g, width, height, minX, minZ, scale, options);
+            if (options.chunkGrid() || options.regionGrid()) renderGrids(g, width, height, minX, minZ, maxX, maxZ, scale, options);
+            if (hasPolylines) renderPolylines(g, width, height, minX, minZ, scale, options);
+            if (hasWaypoints) renderWaypoints(g, width, height, minX, minZ, scale, options);
         } finally {
             g.dispose();
         }
     }
 
-    private static void renderClaims(Graphics2D g, int width, int height, int minX, int minZ, TerrainEngine.ExportOptions options) {
+    private static void renderClaims(Graphics2D g, int width, int height, int minX, int minZ, int scale, TerrainEngine.ExportOptions options) {
         Font font = new Font(Font.SANS_SERIF, Font.BOLD, 10);
         g.setFont(font);
         for (TerrainEngine.ExportArea area : options.claims()) {
-            long rawX0 = (long) area.minX() - minX, rawZ0 = (long) area.minZ() - minZ;
-            long rawX1 = (long) area.maxX() - minX, rawZ1 = (long) area.maxZ() - minZ;
+            long rawX0 = Math.floorDiv((long) area.minX() - minX, scale), rawZ0 = Math.floorDiv((long) area.minZ() - minZ, scale);
+            long rawX1 = Math.floorDiv((long) area.maxX() - minX, scale), rawZ1 = Math.floorDiv((long) area.maxZ() - minZ, scale);
             if (rawX1 < rawX0 || rawZ1 < rawZ0) continue;
             long x0L = Math.max(0L, rawX0), z0L = Math.max(0L, rawZ0);
             long x1L = Math.min((long) width - 1L, rawX1), z1L = Math.min((long) height - 1L, rawZ1);
@@ -74,35 +79,36 @@ final class ExportOverlays {
         }
     }
 
-    private static void renderGrids(Graphics2D g, int width, int height, int minX, int minZ, int maxX, int maxZ, TerrainEngine.ExportOptions options) {
+    private static void renderGrids(Graphics2D g, int width, int height, int minX, int minZ, int maxX, int maxZ, int scale, TerrainEngine.ExportOptions options) {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF);
-        if (options.chunkGrid()) {
+        if (options.chunkGrid() && 16 / scale >= 2) {
             g.setStroke(new BasicStroke(1f));
             g.setColor(new Color(85, 85, 85, 110));
-            drawGridLines(g, width, height, minX, minZ, maxX, maxZ, 16);
+            drawGridLines(g, width, height, minX, minZ, maxX, maxZ, 16, scale);
         }
         if (options.regionGrid()) {
             g.setStroke(new BasicStroke(2f));
             g.setColor(new Color(255, 255, 255, 175));
-            drawGridLines(g, width, height, minX, minZ, maxX, maxZ, 512);
+            drawGridLines(g, width, height, minX, minZ, maxX, maxZ, 512, scale);
         }
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
     }
 
-    private static void drawGridLines(Graphics2D g, int width, int height, int minX, int minZ, int maxX, int maxZ, int step) {
+    private static void drawGridLines(Graphics2D g, int width, int height, int minX, int minZ, int maxX, int maxZ, int step, int scale) {
         long startX = Math.floorDiv((long) minX + step - 1L, step) * step;
         for (long gx = startX; gx <= maxX; gx += step) {
-            int px = (int) (gx - minX);
+            int px = (int) ((gx - minX) / scale);
             g.drawLine(px, 0, px, height - 1);
         }
         long startZ = Math.floorDiv((long) minZ + step - 1L, step) * step;
         for (long gz = startZ; gz <= maxZ; gz += step) {
-            int pz = (int) (gz - minZ);
+            int pz = (int) ((gz - minZ) / scale);
             g.drawLine(0, pz, width - 1, pz);
         }
     }
 
-    private static void renderPolylines(Graphics2D g, int width, int height, int minX, int minZ, TerrainEngine.ExportOptions options) {
+    private static void renderPolylines(Graphics2D g, int width, int height, int minX, int minZ, int scale, TerrainEngine.ExportOptions options) {
+        double invScale = 1.0 / scale;
         for (TerrainEngine.ExportPolyline line : options.polylines()) {
             var points = line.points();
             if (points.size() < 2) continue;
@@ -111,8 +117,8 @@ final class ExportOverlays {
             boolean open = false;
             for (int i = 1; i < points.size(); i++) {
                 double[] a = points.get(i - 1), b = points.get(i);
-                double ax = a[0] - minX, az = a[1] - minZ;
-                double bx = b[0] - minX, bz = b[1] - minZ;
+                double ax = (a[0] - minX) * invScale, az = (a[1] - minZ) * invScale;
+                double bx = (b[0] - minX) * invScale, bz = (b[1] - minZ) * invScale;
                 boolean near = !(Math.max(ax, bx) < -32 || Math.min(ax, bx) > width + 32
                         || Math.max(az, bz) < -32 || Math.min(az, bz) > height + 32);
                 if (!near) {
@@ -138,7 +144,8 @@ final class ExportOverlays {
         }
     }
 
-    private static void renderWaypoints(Graphics2D g, int width, int height, int minX, int minZ, TerrainEngine.ExportOptions options) {
+    private static void renderWaypoints(Graphics2D g, int width, int height, int minX, int minZ, int scale, TerrainEngine.ExportOptions options) {
+        double invScale = 1.0 / scale;
         Font font = new Font(Font.SANS_SERIF, Font.BOLD, 11);
         g.setFont(font);
         FontMetrics metrics = null;
@@ -147,7 +154,7 @@ final class ExportOverlays {
         } catch (RuntimeException ignored) { /* Headless fallback if metrics unavailable. */ }
 
         for (TerrainEngine.ExportMarker marker : options.waypoints()) {
-            double px = marker.x() - minX, pz = marker.z() - minZ;
+            double px = (marker.x() - minX) * invScale, pz = (marker.z() - minZ) * invScale;
             if (px < -32 || px > width + 32 || pz < -32 || pz > height + 32) continue;
             int rgb = marker.color() & 0xffffff;
 
