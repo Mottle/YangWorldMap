@@ -216,16 +216,11 @@ final class WorldMapCanvasWidget implements WidgetType {
             if (m != null && m.canTeleport(target.dimension(), target.x(), 0.0, target.z())) list.add("teleport");
             list.add("-");
             list.add("copy_coordinates");
-            if (!MapOverlayRenderer.convertedCoords(m, target.dimension(), target.x(), target.z()).isEmpty()) {
-                list.add("copy_converted_coordinates");
-            }
             list.add("share");
-            if (target.multiSelection()) {
-                if (!target.isometric() && m != null && MapWidgets.bool(m, "export.enabled", target.dimension())) {
-                    list.add("export_selection");
-                }
-                list.add("clear_chunk_selection");
+            if (!target.isometric() && m != null && MapWidgets.bool(m, "export.enabled", target.dimension())) {
+                list.add("export_selection");
             }
+            if (target.multiSelection()) list.add("clear_chunk_selection");
             if (m != null && (m.canClaimChunks() || m.canForceloadChunks())) {
                 list.add("-");
                 if (m.canClaimChunks()) {
@@ -237,11 +232,16 @@ final class WorldMapCanvasWidget implements WidgetType {
                     list.add("unforceload_chunks");
                 }
             }
+            list.add("-");
+            list.add("refresh_chunk");
         }
         return list.toArray(String[]::new);
     }
 
     private static Component menuLabel(String action, MenuContext target) {
+        if ("refresh_chunk".equals(action) && target != null && target.chunkCount() > 1) {
+            return Component.translatable("yangworldmap.ui.refresh_chunks", target.chunkCount());
+        }
         return Component.translatable("yangworldmap.ui." + action);
     }
 
@@ -267,11 +267,6 @@ final class WorldMapCanvasWidget implements WidgetType {
         String biome = target.liveBiome();
         if (!biome.isEmpty()) parts.add(biome);
         if (target.claimLabel() != null && !target.claimLabel().isBlank()) parts.add(target.claimLabel());
-        boolean hideCoords = target.client() != null && MapWidgets.bool(target.client(), "privacy.hideCoordinates", target.dimension());
-        if (parts.isEmpty() && !hideCoords) {
-            String conv = MapOverlayRenderer.convertedCoords(target.client(), target.dimension(), target.x(), target.z());
-            if (!conv.isEmpty()) parts.add(conv);
-        }
         if (parts.isEmpty()) parts.add(UiLabels.dimension(target.dimension()));
         return String.join(" · ", parts);
     }
@@ -653,6 +648,7 @@ final class WorldMapCanvasWidget implements WidgetType {
         Waypoint selected = target.waypoint();
         String action = actions[item];
         boolean personal = target.personal();
+        int actLayer = target.activeLayer();
         switch (action) {
             case "edit" -> { if (personal) m.editWaypoint(selected); }
             case "teleport" -> {
@@ -693,13 +689,6 @@ final class WorldMapCanvasWidget implements WidgetType {
                         MapWidgets.floor(target.x()), targetY == null ? "?" : Integer.toString(MapWidgets.floor(targetY)), MapWidgets.floor(target.z())));
                 m.notify("yangworldmap.ui.coordinates_copied", "", "info");
             }
-            case "copy_converted_coordinates" -> {
-                String conv = MapOverlayRenderer.convertedCoords(m, target.dimension(), target.x(), target.z()).replace(", ", " ");
-                if (!conv.isEmpty()) {
-                    Minecraft.getInstance().keyboardHandler.setClipboard(conv);
-                    m.notify("yangworldmap.ui.coordinates_copied", conv, "info");
-                }
-            }
             case "export_selection" -> ExplorationUi.openExport(
                     s, target.minChunkX() * 16, target.minChunkZ() * 16, target.maxChunkX() * 16 + 15, target.maxChunkZ() * 16 + 15);
             case "clear_chunk_selection" -> s.clearChunkSelection();
@@ -711,6 +700,17 @@ final class WorldMapCanvasWidget implements WidgetType {
                     default -> "unforceload";
                 };
                 m.sendChunkAction(act, target.dimension(), target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ());
+            }
+            case "refresh_chunk" -> {
+                long dx = (long) target.maxChunkX() - target.minChunkX() + 1L;
+                long dz = (long) target.maxChunkZ() - target.minChunkZ() + 1L;
+                if (dx <= 0 || dz <= 0 || dx > 1024 || dz > 1024 || dx * dz > 1024) {
+                    m.notify("yangworldmap.ui.chunk_action_failed", "", "warning");
+                    return false;
+                }
+                int queued = m.terrain().refreshChunks(target.dimension(), actLayer, target.minChunkX(), target.minChunkZ(), target.maxChunkX(), target.maxChunkZ());
+                if (queued > 0) m.notify("yangworldmap.ui.chunk_refreshed", Integer.toString(queued), "success");
+                else m.notify("yangworldmap.ui.chunk_not_loaded", "", "info");
             }
             default -> {}
         }
