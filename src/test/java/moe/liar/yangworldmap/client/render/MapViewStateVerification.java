@@ -249,14 +249,52 @@ public final class MapViewStateVerification {
         s.setZoom(0.001);
         near(s.zoom, 0.015625);
         s.isometric = true;
-        check(s.minZoom() == 0.125, "Isometric mode keeps minZoom at 0.125");
+        check(s.minZoom() == 0.0625, "Isometric mode allows zooming out to LOD 4 (minZoom 0.0625)");
         s.setZoom(0.03125);
-        near(s.zoom, 0.125);
+        near(s.zoom, 0.0625);
         s.isometric = false;
+        s.center(50_000_000, -40_000_000);
+        near(s.centerX, MapViewState.MAX_WORLD_COORD);
+        near(s.centerZ, -MapViewState.MAX_WORLD_COORD);
+        s.fitBounds(-1000, -500, 999, 499, new dev.fallacy.lib.ui.layout.PixelRect(0, 0, 1000, 500));
+        near(s.centerX, 0.0);
+        near(s.centerZ, 0.0);
+        check(s.zoom > 0.3 && s.zoom <= 0.5, "fitBounds chooses fitting zoom level (got " + s.zoom + ")");
         verifyMultiSpanIsometricRasterization();
         verifyMultiSpanPickingAndGuards();
         verifyBackgroundTextureAndInertiaHelpers();
+        verifyTrackSegmentCulling();
         System.out.println("Map view regression checks passed.");
+    }
+
+    private static void verifyTrackSegmentCulling() {
+        java.util.List<double[]> segs = new java.util.ArrayList<>();
+        MapOverlayRenderer.TrackCursor cur = new MapOverlayRenderer.TrackCursor();
+        MapOverlayRenderer.TrackLineSink sink = (x0, y0, x1, y1) -> segs.add(new double[]{x0, y0, x1, y1});
+
+        // 1. Outside -> inside entry segment must be emitted.
+        MapOverlayRenderer.emitTrackSegment(cur, true, false, -200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapOverlayRenderer.emitTrackSegment(cur, true, true, 0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        check(segs.size() == 1 && segs.getFirst()[0] == -100 && segs.getFirst()[2] == 100,
+                "outside->inside track entry segment is emitted: " + segs.size());
+
+        // 2. Outside -> outside viewport-crossing segment must be emitted.
+        segs.clear();
+        cur.reset();
+        MapOverlayRenderer.emitTrackSegment(cur, true, false, -200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapOverlayRenderer.emitTrackSegment(cur, true, true, 200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        check(segs.size() == 1 && segs.getFirst()[0] == -100 && segs.getFirst()[2] == 300,
+                "outside->outside viewport-crossing track segment is emitted: " + segs.size());
+
+        // 3. Inside < 2px decimation skips micro-steps but still emits final endpoint.
+        segs.clear();
+        cur.reset();
+        MapOverlayRenderer.emitTrackSegment(cur, true, false, 0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapOverlayRenderer.emitTrackSegment(cur, true, false, 0.5, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        check(segs.isEmpty(), "micro track step below 2px is decimated");
+        MapOverlayRenderer.emitTrackSegment(cur, true, true, 1.0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        check(segs.size() == 1 && segs.getFirst()[0] == 100 && segs.getFirst()[2] == 101,
+                "final endpoint is preserved even below minSegPx");
     }
 
     private static void verifyBackgroundTextureAndInertiaHelpers() {

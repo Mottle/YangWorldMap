@@ -44,7 +44,7 @@ public final class ClientContractVerification {
                     """);
             var settings = new MapSettings(root);
             check(settings.integer("performance.cacheSizeMb", null, null) == 64
-                            && settings.integer("performance.cacheSizeMb", "test", null) == 256
+                            && settings.integer("performance.cacheSizeMb", "test", null) == 1024
                             && settings.integer("terrain.recordingRadius", null, null) == 128
                             && settings.decimal("minimap.opacity", null, null) == 0.5,
                     "Legacy recorder ranges migrate without resetting unrelated settings");

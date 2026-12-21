@@ -1006,16 +1006,18 @@ final class TerrainVerification {
             engine.flushResult();
             check(!Files.exists(staleSource.file()), "Touched tile must not persist stale pixels onto disk with a newer region stamp");
 
-            // Verify flatPixels stays bounded by its entry cap.
+            // Verify flatPixels stays bounded by its dynamic budget-based entry cap.
             var cacheFlat = method(TerrainEngine.class, "cacheFlatTile", tileKeyType, long.class, long.class, long.class, int.class, int[].class, boolean.class, boolean.class, long[].class);
             long epoch = engine.terrainEpoch();
+            long budgetBytes = (long) field(engine, "cpuBudget");
+            int expectedCap = (int) Math.max(16, Math.min(256, budgetBytes / (4L * 512 * 512 * 4L)));
             int[] dummyPixels = new int[512 * 512];
-            for (int i = 0; i < 32; i++) {
+            for (int i = 0; i < expectedCap + 8; i++) {
                 var k = construct(tileKeyType, dim, -1, 0, 100 + i, 0, MAP_COLORS);
                 cacheFlat.invoke(engine, k, 1L, epoch, 0L, -1, dummyPixels, true, false, null);
             }
             var flatPixels = (moe.liar.yangworldmap.cache.CpuBudget.Pixels<?>) field(engine, "flatPixels");
-            check(flatPixels.size() <= 24, "flatPixels cache enforces bounded entry cap (" + flatPixels.size() + ")");
+            check(flatPixels.size() <= expectedCap, "flatPixels cache enforces bounded entry cap (" + flatPixels.size() + " <= " + expectedCap + ")");
         }
         verifyBlockColorLightingAndOverlays();
         verifyColumnScannerHelpers();
@@ -1972,6 +1974,172 @@ final class TerrainVerification {
             check(yielded != null && (boolean) field(yielded, "partial") && !(boolean) field(yielded, "any"),
                     "Cooperative LOD >= 2 pyramid yields partial empty sentinel instead of discarding sibling quadrants");
             check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Cooperative yield did not decode raw .ywm region when coldBudget == 0");
+
+            // 6. Verify legacy v3 file backward-compatibility read AND v4 compact round-trip + hierarchical LOD 2 stamp update.
+            Path v3File = root.resolve("legacy_v3_0_0.ywm");
+            try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(v3File)))) {
+                out.writeInt(0x59574d54); out.writeInt(3);
+                try (var data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out)))) {
+                    data.writeInt(3);
+                    for (String v : List.of("minecraft:stone", "minecraft:plains", "stone-state")) data.writeUTF(v);
+                    data.writeInt(1);
+                    data.writeInt(3); data.writeInt(4); data.writeInt(70);
+                    data.writeInt(0); data.writeInt(1); data.writeInt(0); data.writeInt(openLight); data.writeLong(1234L);
+                    data.writeInt(0); data.writeInt(0x405060); data.writeInt(0x304050); data.writeInt(0x405060);
+                    data.writeInt(2); data.writeInt(0xffffff); data.writeInt(5);
+                    data.writeByte(0); // 0 spans
+                }
+            }
+            Object v3Cols = colsCtor.newInstance();
+            check("OK".equals(readRegion.invoke(null, v3File, 0, 0, 10000L, openGate, v3Cols, idxOp).toString()),
+                    "Legacy v3 .ywm remains readable under v4 engine");
+            var v3Rt = (moe.liar.yangworldmap.terrain.MapColumn) get.invoke(v3Cols, (int) idx.invoke(null, 3, 4));
+            check(v3Rt != null && v3Rt.height() == 70 && v3Rt.caveDepth() == 5 && v3Rt.recordedAt() == 1234L,
+                    "Legacy v3 column fields round-trip accurately");
+
+            // 7. Verify hierarchical branch stamp detects a single-region modification at LOD 2.
+            var lod2Source = engine.renderTileSource("flat", dim, -1, "v4check", nightReq, 2, 0, 0, 0, 0, 2047, 2047);
+            var stampBefore = engine.renderTileSourceStamp(lod2Source);
+            var stampRepeat = engine.renderTileSourceStamp(lod2Source);
+            check(stampBefore.revision() == stampRepeat.revision(), "Hierarchical LOD 2 stamp is deterministic on cache hit");
+            Files.copy(dir.resolve("0_0.ywm"), dir.resolve("2_2.ywm"));
+            var invalidateMethod = method(Class.forName("moe.liar.yangworldmap.terrain.RenderTileDiskCache"), "invalidateRegion",
+                    Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"));
+            var keyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
+            invalidateMethod.invoke(field(engine, "renderTileCache"), construct(keyType, owner, dim, -1, 16, 2, 2));
+            var stampAfter = engine.renderTileSourceStamp(lod2Source);
+            check(stampAfter.revision() != stampBefore.revision(), "Hierarchical LOD 2 stamp updates when a child region is invalidated");
+
+            // 8. Verify dynamic height view does not clip above Y=320, semantic biome colors, and bathymetric slope shading.
+            var heightView = new TerrainEngine.ViewRequest("vanilla", "height", false, false, false, true, -1);
+            var col320 = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 320, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xff808080, "minecraft:stone", 0x808080, 0x334455, 0x808080, "s", 0xffffff, 0);
+            var col512 = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 512, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xff808080, "minecraft:stone", 0x808080, 0x334455, 0x808080, "s", 0xffffff, 0);
+            var colorDyn = method(bc.getClass(), "color", moe.liar.yangworldmap.terrain.MapColumn.class, int.class, int.class,
+                    TerrainEngine.ViewRequest.class, Class.forName("moe.liar.yangworldmap.terrain.BlockColors$Neighbors"), int.class, int.class);
+            Object emptyNeighbors = java.lang.reflect.Proxy.newProxyInstance(bc.getClass().getClassLoader(),
+                    new Class<?>[]{Class.forName("moe.liar.yangworldmap.terrain.BlockColors$Neighbors")}, (p, m, a) -> null);
+            int h320 = (int) colorDyn.invoke(bc, col320, -1, 16, heightView, emptyNeighbors, -64, 512) & 255;
+            int h512 = (int) colorDyn.invoke(bc, col512, -1, 16, heightView, emptyNeighbors, -64, 512) & 255;
+            check(h512 > h320 && h512 == 255, "Dynamic [minY, maxY] height view distinguishes Y=320 and Y=512");
+
+            var biomeView = new TerrainEngine.ViewRequest("vanilla", "biome", false, false, false, true, -1);
+            var oceanCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 62, "minecraft:water", "minecraft:deep_ocean", 20, openLight, 1L, 0xff3366aa, "minecraft:sand", 0xd0c080, 0x3366aa, 0x3366aa, "s", 0xffffff, 0);
+            var desertCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 68, "minecraft:sand", "minecraft:desert", 0, openLight, 1L, 0xffd0c080, "minecraft:sand", 0xd0c080, 0x3366aa, 0xd0c080, "s", 0xffffff, 0);
+            int oceanRgb = (int) colorDyn.invoke(bc, oceanCol, -1, 16, biomeView, emptyNeighbors, -64, 320);
+            int desertRgb = (int) colorDyn.invoke(bc, desertCol, -1, 16, biomeView, emptyNeighbors, -64, 320);
+            check((oceanRgb & 255) > ((oceanRgb >> 16) & 255) + 40, "Semantic biome color renders deep ocean blue");
+            check(((desertRgb >> 16) & 255) > (desertRgb & 255) + 40, "Semantic biome color renders desert warm/yellow");
+
+            var shadeView = new TerrainEngine.ViewRequest("vanilla", "color", true, false, false, true, 15);
+            var deepSea = new moe.liar.yangworldmap.terrain.MapColumn(1, 1, 62, "minecraft:water", "minecraft:deep_ocean", 30, openLight, 1L, 0xff3366aa, "minecraft:sand", 0x808080, 0x2050a0, 0x808080, "s", 0xffffff, 0);
+            var shallowNeighbor = new moe.liar.yangworldmap.terrain.MapColumn(1, 0, 62, "minecraft:water", "minecraft:deep_ocean", 5, openLight, 1L, 0xff3366aa, "minecraft:sand", 0x808080, 0x2050a0, 0x808080, "s", 0xffffff, 0);
+            Object slopeN = java.lang.reflect.Proxy.newProxyInstance(bc.getClass().getClassLoader(),
+                    new Class<?>[]{Class.forName("moe.liar.yangworldmap.terrain.BlockColors$Neighbors")},
+                    (p, m, a) -> shallowNeighbor);
+            int flatSeaPx = (int) colorDyn.invoke(bc, deepSea, -1, 16, shadeView, emptyNeighbors, -64, 320);
+            int slopedSeaPx = (int) colorDyn.invoke(bc, deepSea, -1, 16, shadeView, slopeN, -64, 320);
+            check(flatSeaPx != slopedSeaPx, "Underwater bathymetric slope shading differentiates seabed gradients");
+
+            // 9. Verify downsampled export (blocksPerPixel = 2) and async bounds.
+            int[] asyncBounds = engine.recordedHorizontalBoundsAsync(dim, -1).get();
+            check(asyncBounds != null && asyncBounds[0] == 0 && asyncBounds[1] == 0,
+                    "recordedHorizontalBoundsAsync returns disk-backed explored bounds");
+            Path downPng = root.resolve("downsampled.png");
+            var downOpts = new TerrainEngine.ExportOptions(shadeView, false, true, List.of(), List.of(), List.of(), 2);
+            engine.exportRegion(downPng, -1, 0, 0, 63, 63, downOpts).get();
+            var downImg = javax.imageio.ImageIO.read(downPng.toFile());
+            check(downImg != null && downImg.getWidth() == 32 && downImg.getHeight() == 32,
+                    "Downsampled export (scale=2) outputs 32x32 image for 64x64 block range");
+
+            // 10. Regression: LOD 2 west-border stamp includes all 64 rows (rx=-1, rz=0..63), not just row 0.
+            var westBorderSrc = engine.renderTileSource("flat", dim, -1, "westborder", nightReq, 2, 0, 0, -1, 0, 0, 63 * 512);
+            var wbBefore = engine.renderTileSourceStamp(westBorderSrc);
+            Files.copy(dir.resolve("0_0.ywm"), dir.resolve("-1_2.ywm"));
+            invalidateMethod.invoke(field(engine, "renderTileCache"), construct(keyType, owner, dim, -1, 16, -1, 2));
+            var wbAfter = engine.renderTileSourceStamp(westBorderSrc);
+            check(wbAfter.revision() != wbBefore.revision(), "Hierarchical stamp includes west neighbor row (-1, 2) when xSpan < zSpan");
+
+            // 11. Regression: v4 rejects duplicate chunk index, mismatched baseX, and span for absent column.
+            Path dupCi = root.resolve("v4_dup_ci.ywm");
+            writeTestV4(dupCi, 0, 0, 0, 0, true, 0);
+            boolean dupFailed = false;
+            try { readRegion.invoke(null, dupCi, 0, 0, 10000L, openGate, colsCtor.newInstance(), idxOp); }
+            catch (java.lang.reflect.InvocationTargetException ex) { dupFailed = ex.getCause() instanceof IOException; }
+            check(dupFailed, "v4 reader rejects duplicate chunk index");
+
+            Path badBase = root.resolve("v4_bad_base.ywm");
+            writeTestV4(badBase, 0, 16, 0, 0, false, 0);
+            boolean baseFailed = false;
+            try { readRegion.invoke(null, badBase, 0, 0, 10000L, openGate, colsCtor.newInstance(), idxOp); }
+            catch (java.lang.reflect.InvocationTargetException ex) { baseFailed = ex.getCause() instanceof IOException; }
+            check(baseFailed, "v4 reader rejects mismatched chunk baseX/baseZ");
+
+            Path absentSpan = root.resolve("v4_absent_span.ywm");
+            writeTestV4(absentSpan, 0, 0, 0, 5, false, 1);
+            boolean spanFailed = false;
+            try { readRegion.invoke(null, absentSpan, 0, 0, 10000L, openGate, colsCtor.newInstance(), idxOp); }
+            catch (java.lang.reflect.InvocationTargetException ex) { spanFailed = ex.getCause() instanceof IOException; }
+            check(spanFailed, "v4 reader rejects span targeting an absent column");
+
+            // 12. Regression: biomeColor does not misclassify terralith:lavender_forest as End violet.
+            var biomeColorMethod = method(bc.getClass(), "biomeColor", String.class);
+            int lavRgb = (int) biomeColorMethod.invoke(bc, "terralith:lavender_forest");
+            int lavR = (lavRgb >> 16) & 255, lavG = (lavRgb >> 8) & 255, lavB = lavRgb & 255;
+            check(lavG > lavR && lavG > lavB, "biomeColor(terralith:lavender_forest) renders forest green, not End violet: " + Integer.toHexString(lavRgb));
+
+            // 13. Regression: unaligned cross-region downsampled export (scale=2) blends (-1,-1) and (0,0) into pixel (0,0).
+            var writeReg = method(Class.forName("moe.liar.yangworldmap.terrain.TerrainFiles"), "writeRegion", DataOutputStream.class, java.util.Collection.class);
+            var redCol = new moe.liar.yangworldmap.terrain.MapColumn(-1, -1, 64, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xffff0000, "minecraft:stone", 0xff0000, 0x204080, 0xff0000, "s", 0xffffff, 0);
+            var blueCol = new moe.liar.yangworldmap.terrain.MapColumn(0, 0, 64, "minecraft:stone", "minecraft:plains", 0, openLight, 1L, 0xff0000ff, "minecraft:stone", 0x0000ff, 0x204080, 0x0000ff, "s", 0xffffff, 0);
+            try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(dir.resolve("-1_-1.ywm"))))) {
+                writeReg.invoke(null, out, List.of(redCol));
+            }
+            try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(dir.resolve("0_0.ywm"))))) {
+                writeReg.invoke(null, out, List.of(blueCol));
+            }
+            var plainView = new TerrainEngine.ViewRequest("vanilla", "color", false, false, false, false, -1);
+            Path crossPng = root.resolve("cross_downsampled.png");
+            engine.exportRegion(crossPng, -1, -1, -1, 2, 2, new TerrainEngine.ExportOptions(plainView, false, true, List.of(), List.of(), List.of(), 2)).get();
+            var crossImg = javax.imageio.ImageIO.read(crossPng.toFile());
+            int blended = crossImg.getRGB(0, 0);
+            int br = (blended >> 16) & 255, bb = blended & 255;
+            check(br > 100 && bb > 100, "Unaligned cross-region export blends (-1,-1) red and (0,0) blue into pixel (0,0): " + Integer.toHexString(blended));
+        }
+    }
+
+    private static void writeTestV4(Path file, int ci, int baseX, int baseZ, int spanSi, boolean duplicateChunk, int spanCount) throws IOException {
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(file)))) {
+            out.writeInt(0x59574d54); out.writeInt(4);
+            try (var data = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(out)))) {
+                data.writeInt(1); data.writeUTF("s");
+                data.writeInt(duplicateChunk ? 2 : 1);
+                data.writeInt(duplicateChunk ? 2 : 1);
+                int chunks = duplicateChunk ? 2 : 1;
+                for (int c = 0; c < chunks; c++) {
+                    data.writeShort(ci);
+                    data.writeInt(baseX); data.writeInt(baseZ);
+                    data.writeLong(1L);
+                    data.writeLong(1L); data.writeLong(0L); data.writeLong(0L); data.writeLong(0L);
+                    data.writeShort(1);
+                    data.writeBoolean(true);
+                    data.writeInt(0); data.writeInt(0); data.writeInt(0); data.writeInt(0);
+                    data.writeInt(0x808080); data.writeInt(0x334455); data.writeInt(0x808080); data.writeInt(0xffffff);
+                    data.writeByte(spanCount > 0 ? 4 : 0);
+                    data.writeShort(64); data.writeShort(0); data.writeShort(0); data.writeByte(0);
+                    if (spanCount > 0) {
+                        data.writeShort(1);
+                        data.writeByte(spanSi);
+                        data.writeByte(spanCount);
+                        for (int s = 0; s < spanCount; s++) {
+                            data.writeInt(64); data.writeInt(60);
+                            data.writeInt(0); data.writeInt(0);
+                            data.writeInt(0x808080); data.writeInt(0x808080); data.writeInt(0xffffff);
+                            data.writeInt(0); data.writeInt(0);
+                            data.writeByte(1);
+                        }
+                    }
+                }
+            }
         }
     }
 }
