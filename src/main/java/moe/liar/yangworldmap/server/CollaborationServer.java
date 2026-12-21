@@ -344,7 +344,7 @@ public final class CollaborationServer {
         for (ServerPlayer p : sessionPlayers()) sendItems(p, "public_points_page", POINTS.stream().filter(x -> x.dimension().equals(ServerPlatform.dimensionId(p))).toList());
     }
     private static void validatePoints(List<PublicPoint> points) {
-        if (points.size() > 128) throw new IllegalArgumentException("too many points");
+        if (points.size() > 4096) throw new IllegalArgumentException("too many points");
         Set<String> ids = new HashSet<>();
         for (PublicPoint p : points) {
             if (p == null || !ids.add(p.id()) || !ServerPlatform.isValidIdentifier(p.dimension())
@@ -357,7 +357,7 @@ public final class CollaborationServer {
         Path path = ServerPlatform.worldRoot(server).resolve("yangworldmap-public-points.json");
         if (!Files.exists(path)) return;
         try {
-            if (Files.size(path) > 1024 * 1024L) throw new IllegalArgumentException("public points file too large");
+            if (Files.size(path) > 8 * 1024 * 1024L) throw new IllegalArgumentException("public points file too large");
             PublicPoint[] loaded = GSON.fromJson(Files.readString(path), PublicPoint[].class);
             List<PublicPoint> copy = List.of(loaded); validatePoints(copy); POINTS.addAll(copy);
         } catch (IOException | RuntimeException ex) { throw new IllegalStateException("Cannot load public points", ex); }
@@ -414,7 +414,7 @@ public final class CollaborationServer {
     public static void setClaims(String dimension, Collection<Claim> claims) {
         requireServerThread();
         List<Claim> copy = List.copyOf(claims);
-        if (!ServerPlatform.isValidIdentifier(dimension) || copy.size() > 128 || dimension.length() > 128 || copy.stream().anyMatch(c -> !dimension.equals(c.dimension()) || c.id() == null || c.id().length() > 128 || c.label() == null || c.label().length() > 128 || c.minX() > c.maxX() || c.minZ() > c.maxZ())) throw new IllegalArgumentException("invalid claims");
+        if (!ServerPlatform.isValidIdentifier(dimension) || copy.size() > 4096 || dimension.length() > 128 || copy.stream().anyMatch(c -> !dimension.equals(c.dimension()) || c.id() == null || c.id().length() > 128 || c.label() == null || c.label().length() > 128 || c.minX() > c.maxX() || c.minZ() > c.maxZ())) throw new IllegalArgumentException("invalid claims");
         if (!CLAIMS.containsKey(dimension) && !copy.isEmpty() && CLAIMS.size() >= 128) throw new IllegalArgumentException("too many claim dimensions");
         if (copy.isEmpty()) CLAIMS.remove(dimension); else CLAIMS.put(dimension, copy);
         for (ServerPlayer p : sessionPlayers()) if (dimension.equals(ServerPlatform.dimensionId(p))) sendItems(p, "claims_page", copy);

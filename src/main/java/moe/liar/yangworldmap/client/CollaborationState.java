@@ -21,8 +21,10 @@ final class CollaborationState {
     private final List<Waypoint> publicView = Collections.unmodifiableList(publicPoints);
     private final Map<String, MapClient.TeamContact> team = new LinkedHashMap<>();
     private List<MapClient.Claim> claims = List.of();
-    private final PageAssembler<CollaborationMessages.PublicPointPayload> publicPages = new PageAssembler<>(128, 128);
-    private final PageAssembler<MapClient.Claim> claimPages = new PageAssembler<>(128, 128);
+    private static final int MAX_PUBLIC_ITEMS = 4096;
+    private static final int MAX_CLAIM_ITEMS = 4096;
+    private final PageAssembler<CollaborationMessages.PublicPointPayload> publicPages = new PageAssembler<>(MAX_PUBLIC_ITEMS, MAX_PUBLIC_ITEMS);
+    private final PageAssembler<MapClient.Claim> claimPages = new PageAssembler<>(MAX_CLAIM_ITEMS, MAX_CLAIM_ITEMS);
     private final PageAssembler<MapClient.TeamContact> teamPages = new PageAssembler<>(4096, 65536);
 
     List<Waypoint> publicPoints() { return publicView; }
@@ -82,7 +84,7 @@ final class CollaborationState {
         return assembler.accept(page.get("sequence").getAsLong(), page.get("index").getAsInt(), page.get("count").getAsInt(), Arrays.asList(items));
     }
     private void replacePublic(List<CollaborationMessages.PublicPointPayload> snapshot) {
-        if (snapshot.size() > 128) throw new IllegalArgumentException("Too many public points");
+        if (snapshot.size() > MAX_PUBLIC_ITEMS) throw new IllegalArgumentException("Too many public points");
         List<Waypoint> valid = new ArrayList<>(snapshot.size());
         for (var src : snapshot) {
             if (src == null || !WaypointValidator.isValidPublicPoint(src.id(), src.name(), src.dimension(), src.x(), src.y(), src.z(), false))
@@ -97,7 +99,7 @@ final class CollaborationState {
         publicPoints.addAll(valid);
     }
     private void replaceClaims(List<MapClient.Claim> snapshot) {
-        if (snapshot.size() > 128) throw new IllegalArgumentException("Too many claims");
+        if (snapshot.size() > MAX_CLAIM_ITEMS) throw new IllegalArgumentException("Too many claims");
         for (MapClient.Claim c : snapshot) {
             if (c == null || c.id() == null || c.dimension() == null || c.dimension().isBlank() || c.label() == null
                     || c.minX() > c.maxX() || c.minZ() > c.maxZ())

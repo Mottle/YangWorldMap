@@ -17,8 +17,10 @@ import static java.nio.file.StandardOpenOption.*;
 public class WorldDataStore {
     private static final System.Logger LOG = System.getLogger(WorldDataStore.class.getName());
     private static final int VERSION = 1;
-    private static final long MAX_FILE = 64L * 1024 * 1024, MAX_ARCHIVE = 512L * 1024 * 1024;
+    private static final long MAX_FILE = 64L * 1024 * 1024, MAX_ARCHIVE = 4L * 1024 * 1024 * 1024;
+    private static final int MAX_ARCHIVE_ENTRIES = 200_000;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson COMPACT_GSON = new Gson();
     public static class UnsupportedVersionException extends IOException {
         public UnsupportedVersionException(String message) { super(message); }
     }
@@ -62,7 +64,7 @@ public class WorldDataStore {
         if (!Set.of("waypoints", "groups", "routes", "track").contains(kind)) throw new IllegalArgumentException("Unknown data kind");
         Path path = data(instance, kind); if (Files.size(path) > MAX_FILE) throw new IOException("File too large"); return Files.readAllBytes(path);
     }
-    private static JsonObject envelope(Object value) { JsonObject o = new JsonObject(); o.addProperty("version", VERSION); o.add("data", GSON.toJsonTree(value)); return o; }
+    private static JsonObject envelope(Object value, Gson gson) { JsonObject o = new JsonObject(); o.addProperty("version", VERSION); o.add("data", gson.toJsonTree(value)); return o; }
     private static JsonElement read(Path path) throws IOException {
         if (Files.size(path) > MAX_FILE) throw new IOException("File too large: " + path);
         try (Reader r = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
@@ -76,13 +78,17 @@ public class WorldDataStore {
             return o.get("data");
         } catch (JsonParseException | IllegalStateException | NumberFormatException e) { throw new IOException("Invalid data: " + path, e); }
     }
-    private static byte[] bytes(Object o) { return GSON.toJson(envelope(o)).getBytes(StandardCharsets.UTF_8); }
+    private static byte[] bytes(Object o) { return GSON.toJson(envelope(o, GSON)).getBytes(StandardCharsets.UTF_8); }
+    private static byte[] bytes(Object o, String kind) {
+        Gson gson = "track".equals(kind) ? COMPACT_GSON : GSON;
+        return gson.toJson(envelope(o, gson)).getBytes(StandardCharsets.UTF_8);
+    }
     /** A backup is the previous complete version, never a partially written file. */
     private void write(Path path, String kind, Object value) throws IOException {
         byte[] bytes;
         try {
             validateObjects(value, kind);
-            bytes = bytes(value);
+            bytes = bytes(value, kind);
         } catch (JsonParseException | IllegalArgumentException | IllegalStateException | NullPointerException | ClassCastException e) {
             throw new IOException("Invalid " + kind + " data: " + path, e);
         }
@@ -312,7 +318,7 @@ public class WorldDataStore {
                 String entry = prefix + dir.relativize(f).toString().replace(File.separatorChar, '/');
                 if (terrain && TerrainLayout.isTerrainBackupEntry(entry)) continue;
                 if (terrain && !TerrainLayout.isValidTerrainArchiveEntry(entry)) throw new IOException("Invalid terrain path: " + entry);
-                long size = Files.size(f); if (size > MAX_FILE || (limits[0] += size) > MAX_ARCHIVE || ++limits[1] > 10000) throw new IOException("Archive too large");
+                long size = Files.size(f); if (size > MAX_FILE || (limits[0] += size) > MAX_ARCHIVE || ++limits[1] > MAX_ARCHIVE_ENTRIES) throw new IOException("Archive too large");
                 zip.putNextEntry(new ZipEntry(entry)); Files.copy(f, zip); zip.closeEntry();
             }
         }
@@ -354,7 +360,7 @@ public class WorldDataStore {
             try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
                 ZipEntry entry; byte[] buffer = new byte[8192];
                 while ((entry = zip.getNextEntry()) != null) {
-                    String name = entry.getName(); if (++count > 10000 || name.indexOf('\\') >= 0 || name.startsWith("/") || !names.add(name)) throw new IOException("Unsafe archive entry");
+                    String name = entry.getName(); if (++count > MAX_ARCHIVE_ENTRIES || name.indexOf('\\') >= 0 || name.startsWith("/") || !names.add(name)) throw new IOException("Unsafe archive entry");
                     String clean = entry.isDirectory() && name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
                     Path relative = Path.of(clean); Path out = staging.resolve(relative).normalize(); if (!out.startsWith(staging) || out.equals(staging) || !relative.normalize().toString().replace(File.separatorChar, '/').equals(clean)) throw new IOException("Unsafe archive path");
                     if (entry.isDirectory()) {

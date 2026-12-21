@@ -22,6 +22,11 @@ import java.nio.file.*;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
@@ -61,6 +66,13 @@ public final class MapClient implements ClientBridge {
         }
     }
     private final Map<String, Journey> unsavedJourneys = new LinkedHashMap<>();
+    private final ExecutorService journeyIo = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "yangworldmap-journey-io");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile Future<?> activeJourneyWrite;
+    private final ConcurrentLinkedQueue<Runnable> completedJourneyCallbacks = new ConcurrentLinkedQueue<>();
     private Journey activeJourney;
     private String dataError;
     private long waypointRevision;
@@ -225,8 +237,9 @@ public final class MapClient implements ClientBridge {
     }
     public void followLayer() { fixedLayer = false; updateCave(); }
     public void tick() {
+        drainJourneyCallbacks();
         ticks++;
-        if (ticks % 100 == 0) persistJourney();
+        if (ticks % 100 == 0) persistJourneyAsync();
         if (minecraft.level == null || minecraft.player == null) {
             if (lastLevel != null) ClientBridge.disconnectedFromServer();
             return;
@@ -582,17 +595,21 @@ public final class MapClient implements ClientBridge {
         ClientUi.toast(switch (kind.toLowerCase(Locale.ROOT)) { case "error" -> ToastKind.ERROR; case "warning" -> ToastKind.WARNING; case "success" -> ToastKind.SUCCESS; default -> ToastKind.INFO; }, Component.translatable(title), Component.literal(Objects.toString(message,"")));
     }
     public void report(String title, Exception ex) { YangWorldMap.LOGGER.error(title,ex); notify(title,Objects.toString(ex.getMessage(),ex.getClass().getSimpleName()),"error"); }
+    private void saveJourneyPartData(String id, int part, List<Waypoint> wp, List<WaypointManager.Group> grp,
+                                     List<Route> rte, Track trk) throws IOException {
+        switch (part) {
+            case 0 -> data.saveWaypoints(id, wp);
+            case 1 -> data.saveGroups(id, grp);
+            case 2 -> data.saveRoutes(id, rte);
+            case 3 -> data.saveTrack(id, trk);
+            default -> throw new IllegalArgumentException("Unknown journey part: " + part);
+        }
+    }
     private boolean saveJourneyPart(String id, Journey journey, int part) {
         long version = journey.versions[part];
         if (!journey.failed[part] && journey.saved[part] == version) return true;
         try {
-            switch (part) {
-                case 0 -> data.saveWaypoints(id, journey.points);
-                case 1 -> data.saveGroups(id, journey.groups);
-                case 2 -> data.saveRoutes(id, journey.routes);
-                case 3 -> data.saveTrack(id, journey.track);
-                default -> throw new IllegalArgumentException("Unknown journey part: " + part);
-            }
+            saveJourneyPartData(id, part, journey.points, journey.groups, journey.routes, journey.track);
             journey.saved[part] = version; journey.failed[part] = false;
             return true;
         } catch (IOException | RuntimeException ex) {
@@ -602,6 +619,7 @@ public final class MapClient implements ClientBridge {
         }
     }
     private boolean saveJourneyParts(String id, Journey journey, int count) {
+        awaitJourneyWrite();
         try {
             data.verifyInstance(id);
         } catch (IOException | RuntimeException ex) {
@@ -612,7 +630,109 @@ public final class MapClient implements ClientBridge {
         for (int part = 0; part < count; part++) saved &= saveJourneyPart(id, journey, part);
         return saved;
     }
+    private void drainJourneyCallbacks() {
+        Runnable cb;
+        while ((cb = completedJourneyCallbacks.poll()) != null) cb.run();
+    }
+    private void awaitJourneyWrite() {
+        Future<?> pending = activeJourneyWrite;
+        if (pending != null && !pending.isDone()) {
+            try { pending.get(); }
+            catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+            catch (Exception ex) { YangWorldMap.LOGGER.warn("Background journey save failed", ex); }
+        }
+        drainJourneyCallbacks();
+    }
+    private static List<Waypoint> snapshotWaypoints(List<Waypoint> src) {
+        List<Waypoint> copy = new ArrayList<>(src.size());
+        for (Waypoint w : src) copy.add(w == null ? null : w.copy());
+        return copy;
+    }
+    private static List<WaypointManager.Group> snapshotGroups(List<WaypointManager.Group> src) {
+        List<WaypointManager.Group> copy = new ArrayList<>(src.size());
+        for (WaypointManager.Group g : src) {
+            if (g == null) { copy.add(null); continue; }
+            WaypointManager.Group ng = new WaypointManager.Group(g.name);
+            ng.enabled = g.enabled;
+            copy.add(ng);
+        }
+        return copy;
+    }
+    private static List<Route> snapshotRoutes(List<Route> src) {
+        List<Route> copy = new ArrayList<>(src.size());
+        for (Route r : src) {
+            if (r == null) { copy.add(null); continue; }
+            Route nr = new Route();
+            nr.id = r.id;
+            nr.name = r.name;
+            nr.current = r.current;
+            nr.points = snapshotWaypoints(r.points);
+            copy.add(nr);
+        }
+        return copy;
+    }
+    private static Track snapshotTrack(Track src) {
+        Track copy = new Track();
+        copy.enabled = src.enabled;
+        copy.maxPoints = src.maxPoints;
+        List<List<Track.Point>> segs = new ArrayList<>(src.segments.size());
+        for (List<Track.Point> seg : src.segments) segs.add(new ArrayList<>(seg));
+        copy.segments = segs;
+        return copy;
+    }
+    private void persistJourneyAsync() {
+        drainJourneyCallbacks();
+        Future<?> pending = activeJourneyWrite;
+        if (pending != null && !pending.isDone()) return;
+        List<Runnable> tasks = new ArrayList<>();
+        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) {
+            String id = entry.getKey();
+            Journey journey = entry.getValue();
+            if (!journey.dirty() || (journey == activeJourney && dataError != null)) continue;
+            long[] snapVersions = journey.versions.clone();
+            boolean[] snapFailed = journey.failed.clone();
+            long[] snapSaved = journey.saved.clone();
+            // Deep-copy dirty payloads on the client thread so background serialization is race-free.
+            List<Waypoint> wpSnap = (snapFailed[0] || snapSaved[0] != snapVersions[0]) ? snapshotWaypoints(journey.points) : null;
+            List<WaypointManager.Group> grpSnap = (snapFailed[1] || snapSaved[1] != snapVersions[1]) ? snapshotGroups(journey.groups) : null;
+            List<Route> rteSnap = (snapFailed[2] || snapSaved[2] != snapVersions[2]) ? snapshotRoutes(journey.routes) : null;
+            Track trackSnap = (snapFailed[3] || snapSaved[3] != snapVersions[3]) ? snapshotTrack(journey.track) : null;
+            if (wpSnap == null && grpSnap == null && rteSnap == null && trackSnap == null) continue;
+            tasks.add(() -> {
+                try {
+                    data.verifyInstance(id);
+                } catch (IOException | RuntimeException ex) {
+                    YangWorldMap.LOGGER.warn("Async map edits retained for retry: {}", id, ex);
+                    return;
+                }
+                boolean[] ok = new boolean[4];
+                boolean[] attempted = {wpSnap != null, grpSnap != null, rteSnap != null, trackSnap != null};
+                for (int part = 0; part < 4; part++) {
+                    if (!attempted[part]) continue;
+                    try { saveJourneyPartData(id, part, wpSnap, grpSnap, rteSnap, trackSnap); ok[part] = true; }
+                    catch (IOException | RuntimeException ex) { YangWorldMap.LOGGER.warn("Async journey save part {} failed: {}", part, id, ex); }
+                }
+                completedJourneyCallbacks.add(() -> {
+                    for (int part = 0; part < 4; part++) {
+                        if (!attempted[part]) continue;
+                        if (ok[part]) {
+                            if (journey.saved[part] < snapVersions[part]) journey.saved[part] = snapVersions[part];
+                            if (journey.versions[part] == snapVersions[part]) journey.failed[part] = false;
+                        } else {
+                            journey.failed[part] = true;
+                        }
+                    }
+                    if (!journey.dirty() && journey != activeJourney) unsavedJourneys.remove(id, journey);
+                });
+            });
+        }
+        if (tasks.isEmpty()) return;
+        try {
+            activeJourneyWrite = journeyIo.submit(() -> { for (Runnable task : tasks) task.run(); });
+        } catch (RejectedExecutionException ignored) { }
+    }
     private boolean persistJourney(String id, Journey journey) {
+        awaitJourneyWrite();
         if (journey.dirty()) {
             if (journey == activeJourney && dataError != null) return false;
             if (!saveJourneyParts(id, journey, journey.saved.length)) return false;
@@ -621,11 +741,13 @@ public final class MapClient implements ClientBridge {
         return true;
     }
     private void persistJourney() {
+        awaitJourneyWrite();
         for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) persistJourney(entry.getKey(), entry.getValue());
     }
     public void saveJourney() { persistJourney(); }
     public void shutdown() {
         persistJourney();
+        journeyIo.shutdown();
         terrain.close();
         if (!settings.isReadOnly()) {
             try { settings.save(); }
