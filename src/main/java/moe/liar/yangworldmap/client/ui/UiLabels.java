@@ -44,6 +44,7 @@ public final class UiLabels {
             case "top_left", "top_right", "bottom_left", "bottom_right" -> Component.translatableWithFallback("yangworldmap.ui." + norm, raw).getString();
             case "detail" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_detail", raw).getString();
             case "area" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_area", raw).getString();
+            case "center" -> Component.translatableWithFallback("yangworldmap.ui.hud_enlarge_center", raw).getString();
             case "square", "circle", "custom", "show", "fade", "hide", "texture", "vanilla", "map", "force", "limit", "default", "relative", "absolute", "off", "on", "range", "layer", "all" ->
                     Component.translatableWithFallback("yangworldmap.ui.choice." + norm, raw).getString();
             case "zh_cn" -> "简体中文";

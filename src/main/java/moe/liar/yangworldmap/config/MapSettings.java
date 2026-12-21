@@ -426,12 +426,12 @@ public final class MapSettings {
     private static Map<String, SettingDefinition> createRegistry() {
         Map<String, SettingDefinition> m = new LinkedHashMap<>();
         add(m,"minimap", true, "enabled", "showCoordinates", "showBiome", "hideWithDebug", "showTargetArrow", "showFrame", "showNorth");
-        add(m,"minimap", false, "autoSize", "showDirection", "showDimension", "showTime", "showLight", "showConvertedCoordinates", "showAllWaypointArrows", "rotate", "syncMapType");
+        add(m,"minimap", false, "autoSize", "showDirection", "showDimension", "showTime", "showLight", "showConvertedCoordinates", "showAllWaypointArrows", "rotate", "syncMapType", "chunkGrid", "slimeChunks", "showSlimeChunk", "showWeather");
         integer(m,"minimap.size",160,32,1024); integer(m,"minimap.coverage",128,16,4096); decimal(m,"minimap.opacity",1,0,1);
         choice(m,"minimap.position","top_left","top_left","top_right","bottom_left","bottom_right","custom");
         choice(m,"minimap.shape","square","square","circle"); choice(m,"minimap.mapType","auto","auto","surface","cave");
         choice(m,"minimap.chatVisibility","show","show","hide","fade");
-        choice(m,"minimap.enlargeMode","detail","detail","area");
+        choice(m,"minimap.enlargeMode","detail","detail","area","center");
         choice(m,"minimap.preset.active","none","none","corner","large");
         for (String name : List.of("corner", "large")) {
             integer(m,"minimap.preset."+name+".size",name.equals("corner") ? 160 : 320,32,1024);
@@ -452,7 +452,7 @@ public final class MapSettings {
         add(m,"cave",true,"enabled","auto","netherEnabled","followLayer"); integer(m,"cave.minY",-2048,-2048,2048); integer(m,"cave.maxY",2048,-2048,2048); integer(m,"cave.layerHeight",16,1,256);
         add(m,"terrain",true,"recording","writeCache"); put(m,"terrain.allowedDimensions","*",null,null,List.of()); integer(m,"terrain.recordingRadius",0,0,128);
         put(m,"radar.entityOverrides","",null,null,List.of());
-        add(m,"waypoint",true,"enabled","showOnMap","showOnMinimap","worldMarkers","sharing","recognizeCoordinates"); add(m,"waypoint",false,"beams","showAllNames"); integer(m,"waypoint.maxDisplayDistance",1024,0,1000000);
+        add(m,"waypoint",true,"enabled","showOnMap","showOnMinimap","worldMarkers","sharing","recognizeCoordinates","crossDimension"); add(m,"waypoint",false,"beams","showAllNames"); integer(m,"waypoint.maxDisplayDistance",1024,0,1000000);
         decimal(m,"waypoint.nameAngleDegrees",5,0,180); integer(m,"waypoint.maxWorldMarkers",64,1,4096);
         add(m,"death",true,"autoCreate"); add(m,"death",false,"autoNavigate"); integer(m,"death.keepCount",10,0,10000);
         add(m,"navigation",true,"enabled","clearOnArrival"); add(m,"navigation",false,"measurement","routes","track","teleport"); integer(m,"navigation.arrivalDistance",5,0,1024); integer(m,"navigation.arrivalHeight",4,0,1024);

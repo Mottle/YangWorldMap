@@ -23,6 +23,10 @@ public final class SettingKeys {
     public static final SettingKey<Boolean> MINIMAP_SHOW_TARGET_ARROW = bool("minimap.showTargetArrow");
     public static final SettingKey<Boolean> MINIMAP_SHOW_ALL_WAYPOINT_ARROWS = bool("minimap.showAllWaypointArrows");
     public static final SettingKey<Boolean> MINIMAP_AUTO_SIZE = bool("minimap.autoSize");
+    public static final SettingKey<Boolean> MINIMAP_CHUNK_GRID = bool("minimap.chunkGrid");
+    public static final SettingKey<Boolean> MINIMAP_SLIME_CHUNKS = bool("minimap.slimeChunks");
+    public static final SettingKey<Boolean> MINIMAP_SHOW_SLIME_CHUNK = bool("minimap.showSlimeChunk");
+    public static final SettingKey<Boolean> MINIMAP_SHOW_WEATHER = bool("minimap.showWeather");
 
     public static final SettingKey<Boolean> WORLDMAP_ENABLED = bool("worldmap.enabled");
     public static final SettingKey<String> WORLDMAP_MAP_TYPE = text("worldmap.mapType");
@@ -58,6 +62,7 @@ public final class SettingKeys {
     public static final SettingKey<Boolean> WAYPOINT_SHOW_ON_MINIMAP = bool("waypoint.showOnMinimap");
     public static final SettingKey<Boolean> WAYPOINT_SHARING = bool("waypoint.sharing");
     public static final SettingKey<Boolean> WAYPOINT_SHOW_ALL_NAMES = bool("waypoint.showAllNames");
+    public static final SettingKey<Boolean> WAYPOINT_CROSS_DIMENSION = bool("waypoint.crossDimension");
 
     public static final SettingKey<Boolean> DEATH_AUTO_CREATE = bool("death.autoCreate");
     public static final SettingKey<Boolean> DEATH_AUTO_NAVIGATE = bool("death.autoNavigate");
