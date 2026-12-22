@@ -931,6 +931,11 @@ final class TerrainVerification {
         Object s2 = summaryMethod.invoke(cols, 8L);
         check((int) field(s2, "min") == 64 && (int) field(s2, "max") == 200 && (long) field(s2, "last") == 9000L && (int) field(s2, "count") == 2,
                 "RegionColumns summary recomputes accurately after removing an extreme");
+        // Retracting max extreme in chunk (1,0) while chunk (2,2) stays intact must recompute per-chunk summary cleanly.
+        put.invoke(cols, 16, colCtor.newInstance(16, 0, 80, "minecraft:dirt", "minecraft:plains", 0, 15, 200L, 0xff223344, "minecraft:dirt", 0x223344, 0x334455, 0x223344, "dirt", 0xffffff, 0));
+        Object s3 = summaryMethod.invoke(cols, 9L);
+        check((int) field(s3, "min") == 64 && (int) field(s3, "max") == 80 && (long) field(s3, "last") == 500L && (int) field(s3, "count") == 2,
+                "Per-chunk RegionColumns summary recomputes accurately after retracting an extreme in place");
         Collection<?> iterValues = (Collection<?>) valuesMethod.invoke(cols);
         check(iterValues.size() == 2 && iterValues.stream().count() == 2, "Sparse RegionColumns iterator visits exact populated entries");
 
@@ -980,9 +985,9 @@ final class TerrainVerification {
             Object src2 = tileSource(engine, "flat", dim, "empty");
             Class<?> tilePixelsType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TilePixels");
             long gen = ((java.util.concurrent.atomic.AtomicLong) field(engine, "generation")).get();
-            readyTiles.add(construct(tilePixelsType, pinnedKey, new int[512 * 512], 1L, gen, true, false, src1, false, -1));
+            readyTiles.add(construct(tilePixelsType, pinnedKey, new int[512 * 512], 1L, gen, true, false, src1, false, -1, null));
             long emptyStamp = (long) tileStamp.invoke(engine, unpinnedEmptyKey);
-            readyTiles.add(construct(tilePixelsType, unpinnedEmptyKey, new int[0], emptyStamp, gen, false, false, src2, false, -1));
+            readyTiles.add(construct(tilePixelsType, unpinnedEmptyKey, new int[0], emptyStamp, gen, false, false, src2, false, -1, null));
             method(TerrainEngine.class, "uploadReady").invoke(engine);
             check(((Map<?, ?>) field(engine, "emptyTiles")).containsKey(unpinnedEmptyKey), "uploadReady defers pinned tile instead of blocking later tiles");
             check(readyTiles.size() == 1 && field(readyTiles.peek(), "key").equals(pinnedKey), "uploadReady retains skipped pinned tile for retry");
@@ -1626,6 +1631,9 @@ final class TerrainVerification {
                     colCtor.newInstance(-1, 0, 90, "minecraft:gold_block", "minecraft:plains", 0, 15, 200L, 0xffffd700, "minecraft:gold_block", 0xffd700, 0x334455, 0xffd700, "gold_block", 0xffffff, 0));
             long[] chunkRevs = (long[]) field(rd, "chunkRevisions");
             chunkRevs[31] += 10;
+            var rdRevField = rd.getClass().getDeclaredField("revision");
+            rdRevField.setAccessible(true);
+            rdRevField.setLong(rd, rdRevField.getLong(rd) + 1);
             method(TerrainEngine.class, "touchTiles", Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"))
                     .invoke(engine, regionKey);
             long stamp2 = (long) tileStamp.invoke(engine, key);
@@ -1641,6 +1649,7 @@ final class TerrainVerification {
             // Compare bit-for-bit against a fresh full rebuild with flatPixelCache cleared.
             readyTiles.clear();
             method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+            rdRevField.setLong(rd, rdRevField.getLong(rd) + 1);
             requestTile.invoke(engine, key, stamp2);
             worker.submit(() -> {}).get();
             Object fullTile = null;
