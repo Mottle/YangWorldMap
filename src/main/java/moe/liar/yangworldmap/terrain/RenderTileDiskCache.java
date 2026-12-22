@@ -5,7 +5,6 @@ import moe.liar.yangworldmap.terrain.TerrainEngine.Key;
 import moe.liar.yangworldmap.terrain.TerrainEngine.RawRenderTile;
 import moe.liar.yangworldmap.terrain.TerrainEngine.RegionData;
 import moe.liar.yangworldmap.terrain.TerrainEngine.RenderTile;
-import moe.liar.yangworldmap.terrain.TerrainEngine.TileArea;
 import moe.liar.yangworldmap.terrain.TerrainEngine.TileKey;
 import moe.liar.yangworldmap.terrain.TerrainEngine.TileSource;
 import moe.liar.yangworldmap.terrain.TerrainEngine.TileStamp;
@@ -466,7 +465,7 @@ final class RenderTileDiskCache {
             long stamp = engine.colorStamp;
             for (int z = Math.floorDiv(source.minZ(), TerrainFiles.REGION); z <= Math.floorDiv(source.maxZ(), TerrainFiles.REGION); z++) {
                 for (int x = Math.floorDiv(source.minX(), TerrainFiles.REGION); x <= Math.floorDiv(source.maxX(), TerrainFiles.REGION); x++) {
-                    stamp = Math.max(stamp, engine.tileStamps.getOrDefault(new TileArea(source.dimension(), source.layer(), 0, x, z), 0L));
+                    stamp = Math.max(stamp, engine.flatTiles.lod0Stamp(source.dimension(), source.layer(), x, z));
                 }
             }
             return stamp;
