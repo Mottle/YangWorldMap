@@ -49,7 +49,14 @@ final class PolicyUi {
         class State implements InspectorProperties {
             ServerPolicy policy=live?MapClient.get().adminPolicy():new ServerPolicy(); String category="minimap", key="", selected="", status=""; boolean dirty;
             Map<String,SettingDefinition> registry(){return live?MapClient.get().settings().registry():Map.of("minimap.enabled",new SettingDefinition("minimap.enabled",true,"minimap",null,null,List.of()));}
-            ServerPolicy.Rule current(){try{int i=Integer.parseInt(selected);return i>=0&&i<policy.rules.size()?policy.rules.get(i):null;}catch(RuntimeException e){return null;}}
+            ServerPolicy.Rule current() {
+                try {
+                    int i = Integer.parseInt(selected);
+                    return i >= 0 && i < policy.rules.size() ? policy.rules.get(i) : null;
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+            }
             String field(String name){return Component.translatableWithFallback("yangworldmap.ui.policy_field_"+name,name).getString();}
             String text(String s){return s==null?"":s;}
             Map<String,Object> values(){Map<String,Object> m=new LinkedHashMap<>();var r=current();if(r==null)return m;var d=registry().get(r.key);if(d==null)return m;
@@ -69,7 +76,45 @@ final class PolicyUi {
                 for(String n:List.of("reason","dimension","player","permission"))specs.add(PropertySpec.builder(field(n),PropertyKind.STRING).defaultValue("").build());return specs;}
             public boolean writable(String target,String property){return !property.equals(field("key"));}
             String nullable(Object o){if(o==null)return null;String s=String.valueOf(o).trim();return s.isEmpty()?null:s;}
-            void write(Map m){var r=current();if(r==null)return;try{var d=registry().get(r.key);Object value=d.normalize(m.get(field("value")));Object min=Boolean.TRUE.equals(m.get(field("use_min")))?m.get(field("min")):null,max=Boolean.TRUE.equals(m.get(field("use_max")))?m.get(field("max")):null;List<Object> allowed=new ArrayList<>();for(Object choice:choices(d))if(Boolean.TRUE.equals(m.get(field("allowed")+" · "+UiLabels.choice(String.valueOf(choice)))))allowed.add(choice);if(d.defaultValue() instanceof Number){String input=Objects.toString(m.get(field("allowed")),"").trim();if(!input.isEmpty())for(String part:input.split(","))allowed.add(d.normalize(Double.parseDouble(part.trim())));}r.mode=String.valueOf(m.get(field("mode")));r.value=value;r.min=min;r.max=max;r.allowed=d.defaultValue() instanceof Number?(allowed.isEmpty()?null:allowed):(allowed.size()==choices(d).size()?null:allowed);r.reason=nullable(m.get(field("reason")));r.dimension=nullable(m.get(field("dimension")));r.player=nullable(m.get(field("player")));r.permission=nullable(m.get(field("permission")));dirty=true;status="";}catch(RuntimeException e){status=Objects.toString(e.getMessage(),"");}}
+            void write(Map m) {
+                var r = current();
+                if (r == null) return;
+                try {
+                    var d = registry().get(r.key);
+                    Object value = d.normalize(m.get(field("value")));
+                    Object min = Boolean.TRUE.equals(m.get(field("use_min"))) ? m.get(field("min")) : null;
+                    Object max = Boolean.TRUE.equals(m.get(field("use_max"))) ? m.get(field("max")) : null;
+                    List<Object> allowed = new ArrayList<>();
+                    for (Object choice : choices(d)) {
+                        if (Boolean.TRUE.equals(m.get(field("allowed") + " · " + UiLabels.choice(String.valueOf(choice))))) {
+                            allowed.add(choice);
+                        }
+                    }
+                    if (d.defaultValue() instanceof Number) {
+                        String input = Objects.toString(m.get(field("allowed")), "").trim();
+                        if (!input.isEmpty()) {
+                            for (String part : input.split(",")) {
+                                allowed.add(d.normalize(Double.parseDouble(part.trim())));
+                            }
+                        }
+                    }
+                    r.mode = String.valueOf(m.get(field("mode")));
+                    r.value = value;
+                    r.min = min;
+                    r.max = max;
+                    r.allowed = d.defaultValue() instanceof Number
+                            ? (allowed.isEmpty() ? null : allowed)
+                            : (allowed.size() == choices(d).size() ? null : allowed);
+                    r.reason = nullable(m.get(field("reason")));
+                    r.dimension = nullable(m.get(field("dimension")));
+                    r.player = nullable(m.get(field("player")));
+                    r.permission = nullable(m.get(field("permission")));
+                    dirty = true;
+                    status = "";
+                } catch (RuntimeException e) {
+                    status = Objects.toString(e.getMessage(), "");
+                }
+            }
             void validate(){
                 for(var r:policy.rules){
                     String error=ServerPolicyValidator.validateRule(r,registry(),true,true);

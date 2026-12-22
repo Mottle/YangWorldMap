@@ -13,6 +13,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 /** Searchable, typed editors; stable configuration keys remain an internal persistence detail. */
 final class SettingsUi {
     private static final String ID="yangworldmap:settings", TARGET="yangworldmap:settings_values", CATEGORIES="setting_categories";
+    private static final com.google.gson.Gson GSON = new com.google.gson.Gson();
     private static final String PREVIEW="yangworldmap:settings_preset_preview", PREVIEW_ROWS="preset_rows";
     private static final List<String> DISPLAY_CATEGORIES = List.of("minimap", "worldmap", "cave", "waypoint", "radar", "privacy", "accessibility");
     private static final Set<String> HIDDEN_KEYS = Set.of(
@@ -164,8 +165,52 @@ final class SettingsUi {
                 MapUi.refreshHud();
                 return true;
             }
-            void resetSelected(){var c=client();if(c==null||!registry().containsKey(selectedKey))return;syncWorld();try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());if(c.settings().effective(selectedKey,c.instanceId(),c.dimension()).locked())throw new IllegalStateException(t("setting_locked").getString()+": "+label(selectedKey));c.settings().saveEdit(world?c.instanceId():null,c.instanceId(),c.dimension(),selectedKey,null,true);staged.remove(selectedKey);info=t("saved").getString();MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
-            void reset(){var c=client();if(c==null)return;syncWorld();if(!Objects.equals(confirmResetCategory,category)){confirmResetCategory=category;info=t("reset_confirm").getString()+(query.isBlank()?"":" · "+categoryLabel());return;}confirmResetCategory=null;try{if(world&&c.instanceId()==null)throw new IllegalStateException(t("select_world").getString());var keys=new ArrayList<>(registry().values().stream().filter(d->!isHidden(d.key())&&category.equals(displayCategory(d))).map(SettingDefinition::key).toList());if("radar".equals(category))keys.add("radar.entityOverrides");c.settings().saveResets(world?c.instanceId():null,c.instanceId(),c.dimension(),keys);staged.clear();info=t("saved").getString()+(query.isBlank()?" · "+categoryLabel():"");MapUi.refreshHud();}catch(RuntimeException ex){info=Objects.toString(ex.getMessage(),"");}}
+            void resetSelected() {
+                var c = client();
+                if (c == null || !registry().containsKey(selectedKey)) return;
+                syncWorld();
+                try {
+                    if (world && c.instanceId() == null) {
+                        throw new IllegalStateException(t("select_world").getString());
+                    }
+                    if (c.settings().effective(selectedKey, c.instanceId(), c.dimension()).locked()) {
+                        throw new IllegalStateException(t("setting_locked").getString() + ": " + label(selectedKey));
+                    }
+                    c.settings().saveEdit(world ? c.instanceId() : null, c.instanceId(), c.dimension(), selectedKey, null, true);
+                    staged.remove(selectedKey);
+                    info = t("saved").getString();
+                    MapUi.refreshHud();
+                } catch (RuntimeException ex) {
+                    info = Objects.toString(ex.getMessage(), "");
+                }
+            }
+
+            void reset() {
+                var c = client();
+                if (c == null) return;
+                syncWorld();
+                if (!Objects.equals(confirmResetCategory, category)) {
+                    confirmResetCategory = category;
+                    info = t("reset_confirm").getString() + (query.isBlank() ? "" : " · " + categoryLabel());
+                    return;
+                }
+                confirmResetCategory = null;
+                try {
+                    if (world && c.instanceId() == null) {
+                        throw new IllegalStateException(t("select_world").getString());
+                    }
+                    var keys = new ArrayList<>(registry().values().stream()
+                            .filter(d -> !isHidden(d.key()) && category.equals(displayCategory(d)))
+                            .map(SettingDefinition::key).toList());
+                    if ("radar".equals(category)) keys.add("radar.entityOverrides");
+                    c.settings().saveResets(world ? c.instanceId() : null, c.instanceId(), c.dimension(), keys);
+                    staged.clear();
+                    info = t("saved").getString() + (query.isBlank() ? "" : " · " + categoryLabel());
+                    MapUi.refreshHud();
+                } catch (RuntimeException ex) {
+                    info = Objects.toString(ex.getMessage(), "");
+                }
+            }
 
         }
         State s=new State();
@@ -213,6 +258,30 @@ final class SettingsUi {
             .action("previewPreset",a->preview.run())
             .action("minimapLayout",a->{if(live)MapUi.openHudEditor();})
             .action("applyPreset",a->preview.run())
-            .action("entityToggle",a->{if(!live||s.entity.isBlank())return;try{var gson=new com.google.gson.Gson();String key="radar.entityOverrides";String raw=Objects.toString(s.current(key),"");var object=com.google.gson.JsonParser.parseString(raw.isBlank()?"{}":raw).getAsJsonObject();boolean visible=!object.has(s.entity)||!object.get(s.entity).isJsonPrimitive()||!object.get(s.entity).getAsJsonPrimitive().isBoolean()||object.get(s.entity).getAsBoolean();object.addProperty(s.entity,!visible);if(s.save(Map.of(key,gson.toJson(object)))){String label=BuiltInRegistries.ENTITY_TYPE.entrySet().stream().filter(e->e.getKey().identifier().toString().equals(s.entity)).findFirst().map(e->e.getValue().getDescription().getString()).orElse(s.entity);s.info=Component.translatable(!visible?"yangworldmap.ui.entity_shown":"yangworldmap.ui.entity_hidden",label).getString();}}catch(RuntimeException ex){s.info=ex.getMessage();}}).build();
+            .action("entityToggle", a -> {
+                if (!live || s.entity.isBlank()) return;
+                try {
+                    String key = "radar.entityOverrides";
+                    String raw = Objects.toString(s.current(key), "");
+                    var object = com.google.gson.JsonParser.parseString(raw.isBlank() ? "{}" : raw).getAsJsonObject();
+                    boolean visible = !object.has(s.entity)
+                            || !object.get(s.entity).isJsonPrimitive()
+                            || !object.get(s.entity).getAsJsonPrimitive().isBoolean()
+                            || object.get(s.entity).getAsBoolean();
+                    object.addProperty(s.entity, !visible);
+                    if (s.save(Map.of(key, GSON.toJson(object)))) {
+                        String label = BuiltInRegistries.ENTITY_TYPE.entrySet().stream()
+                                .filter(e -> e.getKey().identifier().toString().equals(s.entity))
+                                .findFirst()
+                                .map(e -> e.getValue().getDescription().getString())
+                                .orElse(s.entity);
+                        s.info = Component.translatable(
+                                !visible ? "yangworldmap.ui.entity_shown" : "yangworldmap.ui.entity_hidden",
+                                label).getString();
+                    }
+                } catch (RuntimeException ex) {
+                    s.info = ex.getMessage();
+                }
+            }).build();
     }
 }

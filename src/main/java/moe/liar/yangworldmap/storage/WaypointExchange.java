@@ -25,8 +25,33 @@ public final class WaypointExchange {
         return sb.toString();
     }
     public static List<Waypoint> importJson(Reader in) throws IOException {
-        try { JsonElement e = JsonParser.parseString(readBounded(in)); if (e.isJsonObject()) { JsonObject o = e.getAsJsonObject(); if (!o.has("version") || !o.get("version").isJsonPrimitive() || !o.get("version").getAsJsonPrimitive().isNumber() || !"1".equals(o.get("version").getAsString())) throw new IOException("Unsupported interchange version"); e = o.get("data"); } if (e == null || !e.isJsonArray()) throw new IOException("Expected waypoint array"); for (JsonElement item : e.getAsJsonArray()) if (!item.isJsonObject() || !item.getAsJsonObject().has("x") || !item.getAsJsonObject().has("z") || item.getAsJsonObject().get("x").isJsonNull() || item.getAsJsonObject().get("z").isJsonNull()) throw new IOException("Missing waypoint coordinates"); List<Waypoint> result = GSON.fromJson(e, new TypeToken<List<Waypoint>>() {}.getType()); validate(result); return result; }
-        catch (JsonParseException | IllegalStateException | NumberFormatException e) { throw new IOException("Invalid waypoint JSON",e); }
+        try {
+            JsonElement e = JsonParser.parseString(readBounded(in));
+            if (e.isJsonObject()) {
+                JsonObject o = e.getAsJsonObject();
+                if (!o.has("version") || !o.get("version").isJsonPrimitive()
+                        || !o.get("version").getAsJsonPrimitive().isNumber()
+                        || !"1".equals(o.get("version").getAsString())) {
+                    throw new IOException("Unsupported interchange version");
+                }
+                e = o.get("data");
+            }
+            if (e == null || !e.isJsonArray()) {
+                throw new IOException("Expected waypoint array");
+            }
+            for (JsonElement item : e.getAsJsonArray()) {
+                if (!item.isJsonObject()) throw new IOException("Missing waypoint coordinates");
+                JsonObject obj = item.getAsJsonObject();
+                if (!obj.has("x") || !obj.has("z") || obj.get("x").isJsonNull() || obj.get("z").isJsonNull()) {
+                    throw new IOException("Missing waypoint coordinates");
+                }
+            }
+            List<Waypoint> result = GSON.fromJson(e, new TypeToken<List<Waypoint>>() {}.getType());
+            validate(result);
+            return result;
+        } catch (JsonParseException | IllegalStateException | NumberFormatException e) {
+            throw new IOException("Invalid waypoint JSON", e);
+        }
     }
     private static void validate(List<Waypoint> points) throws IOException { if (points == null) throw new IOException("Invalid waypoints"); for (Waypoint p : points) WorldDataStore.validateWaypoint(p); }
     public record Preview(List<Waypoint> points, List<Integer> duplicateRows) {}
@@ -66,10 +91,57 @@ public final class WaypointExchange {
     public static void exportCsv(List<Waypoint> points, Writer out) throws IOException { writeRow(out,COLUMNS); for (Waypoint p : points) { JsonObject o = GSON.toJsonTree(p).getAsJsonObject(); List<String> values = new ArrayList<>(); for (String c : COLUMNS) values.add(o.has(c) && !o.get(c).isJsonNull() ? o.get(c).getAsString() : ""); writeRow(out,values); } }
     private static void writeRow(Writer out, List<String> values) throws IOException { for (int i=0; i<values.size(); i++) { if (i>0) out.write(','); String s = values.get(i); out.write('"'); out.write(s.replace("\"","\"\"")); out.write('"'); } out.write("\r\n"); }
     public static List<Waypoint> importCsv(Reader in) throws IOException {
-        List<List<String>> rows = parseCsv(in); if (rows.isEmpty()) throw new IOException("Missing CSV header"); List<String> header = rows.get(0); if (new HashSet<>(header).size() != header.size() || !header.containsAll(List.of("name","dimension","x","z"))) throw new IOException("Invalid CSV header");
+        List<List<String>> rows = parseCsv(in);
+        if (rows.isEmpty()) throw new IOException("Missing CSV header");
+        List<String> header = rows.get(0);
+        if (new HashSet<>(header).size() != header.size() || !header.containsAll(List.of("name", "dimension", "x", "z"))) {
+            throw new IOException("Invalid CSV header");
+        }
         List<Waypoint> points = new ArrayList<>();
-        for (int r=1; r<rows.size(); r++) { List<String> row = rows.get(r); if (row.size() != header.size() || row.get(header.indexOf("name")).isBlank() || row.get(header.indexOf("dimension")).isBlank() || row.get(header.indexOf("x")).isBlank() || row.get(header.indexOf("z")).isBlank()) throw new IOException("Invalid CSV row " + (r+1)); JsonObject o = new JsonObject(); for (int c=0;c<header.size();c++) { String k=header.get(c), v=row.get(c); if (!COLUMNS.contains(k) || (v.isEmpty() && !EMPTY_STRING_FIELDS.contains(k))) continue; try { if (List.of("x","y","z").contains(k)) o.addProperty(k, Double.parseDouble(v)); else if (List.of("color","layer").contains(k)) o.addProperty(k, Integer.parseInt(v)); else if (List.of("createdAt","updatedAt","deletedAt").contains(k)) o.addProperty(k, Long.parseLong(v)); else if (List.of("enabled","globalVisible","minimapVisible","worldVisible","beam","processed").contains(k)) { if (!v.equalsIgnoreCase("true") && !v.equalsIgnoreCase("false")) throw new IllegalArgumentException(); o.addProperty(k,Boolean.parseBoolean(v)); } else o.addProperty(k,v); } catch (IllegalArgumentException e) { throw new IOException("Invalid CSV value at row " + (r+1), e); } } try { points.add(GSON.fromJson(o,Waypoint.class)); } catch (JsonParseException e) { throw new IOException("Invalid CSV row " + (r+1),e); } }
-        validate(points); return points;
+        for (int r = 1; r < rows.size(); r++) {
+            points.add(parseCsvRow(header, rows.get(r), r + 1));
+        }
+        validate(points);
+        return points;
+    }
+
+    private static Waypoint parseCsvRow(List<String> header, List<String> row, int rowNumber) throws IOException {
+        if (row.size() != header.size()
+                || row.get(header.indexOf("name")).isBlank()
+                || row.get(header.indexOf("dimension")).isBlank()
+                || row.get(header.indexOf("x")).isBlank()
+                || row.get(header.indexOf("z")).isBlank()) {
+            throw new IOException("Invalid CSV row " + rowNumber);
+        }
+        JsonObject o = new JsonObject();
+        for (int c = 0; c < header.size(); c++) {
+            String k = header.get(c);
+            String v = row.get(c);
+            if (!COLUMNS.contains(k) || (v.isEmpty() && !EMPTY_STRING_FIELDS.contains(k))) continue;
+            try {
+                if (List.of("x", "y", "z").contains(k)) {
+                    o.addProperty(k, Double.parseDouble(v));
+                } else if (List.of("color", "layer").contains(k)) {
+                    o.addProperty(k, Integer.parseInt(v));
+                } else if (List.of("createdAt", "updatedAt", "deletedAt").contains(k)) {
+                    o.addProperty(k, Long.parseLong(v));
+                } else if (List.of("enabled", "globalVisible", "minimapVisible", "worldVisible", "beam", "processed").contains(k)) {
+                    if (!v.equalsIgnoreCase("true") && !v.equalsIgnoreCase("false")) {
+                        throw new IllegalArgumentException();
+                    }
+                    o.addProperty(k, Boolean.parseBoolean(v));
+                } else {
+                    o.addProperty(k, v);
+                }
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Invalid CSV value at row " + rowNumber, e);
+            }
+        }
+        try {
+            return GSON.fromJson(o, Waypoint.class);
+        } catch (JsonParseException e) {
+            throw new IOException("Invalid CSV row " + rowNumber, e);
+        }
     }
     private static List<List<String>> parseCsv(Reader input) throws IOException {
         PushbackReader in = new PushbackReader(new StringReader(readBounded(input)),1); List<List<String>> rows = new ArrayList<>(); List<String> row = new ArrayList<>(); StringBuilder field = new StringBuilder(); boolean quoted=false, closed=false, started=false; int c;

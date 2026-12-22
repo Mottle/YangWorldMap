@@ -11,6 +11,7 @@ import moe.liar.yangworldmap.client.render.MapWidgets;
 import moe.liar.yangworldmap.client.ui.UiLabels;
 import moe.liar.yangworldmap.core.*;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
+import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -239,9 +240,54 @@ public final class ExplorationUi {
          .action("trackClear", a -> { if (s.client() != null && s.client().active()) { if (!s.confirmTrackClear) { s.confirmTrackClear = true; s.status = t("track_clear_confirm").getString(); return; } s.confirmTrackClear = false; Track track = s.client().track(); boolean changed = !track.segments.isEmpty(); track.clear(); if (changed) s.client().markTrackChanged(); s.save(); s.message("saved"); } })
          .action("trackSave", a -> { s.confirmTrackClear = false; MapClient c = s.client(); if (c == null || !c.active()) return; try { Path path = TrackSnapshots.save(c.root(), c.instanceId(), c.track()); s.refreshSnapshots(); s.status = t("saved").getString() + ": " + path; } catch (Exception e) { c.report("yangworldmap.ui.exploration.save_failed", e); s.message("save_failed"); } })
          .action("trackNext", a -> { s.confirmTrackClear = false; s.ensureSnapshots(); if (!s.snapshots.isEmpty()) s.snapshotIndex = (s.snapshotIndex + 1) % s.snapshots.size(); })
-         .action("trackRestore", a -> { s.confirmTrackClear = false; MapClient c = s.client(); Path path = s.snapshot(); if (c == null || !c.active() || path == null) return; try { Track saved = TrackSnapshots.read(path); Track current = c.track(); boolean changed = !Objects.equals(current.segments, saved.segments) || current.maxPoints != saved.maxPoints || current.enabled != saved.enabled; current.segments = saved.segments; current.maxPoints = saved.maxPoints; current.enabled = saved.enabled; current.disconnect(); if (changed) c.markTrackChanged(); s.save(); s.message("track_restored"); } catch (Exception e) { c.report("yangworldmap.ui.exploration.snapshot_failed", e); s.message("snapshot_failed"); } })
+         .action("trackRestore", a -> {
+             s.confirmTrackClear = false;
+             MapClient c = s.client();
+             Path path = s.snapshot();
+             if (c == null || !c.active() || path == null) return;
+             try {
+                 Track saved = TrackSnapshots.read(path);
+                 Track current = c.track();
+                 boolean changed = !Objects.equals(current.segments, saved.segments)
+                         || current.maxPoints != saved.maxPoints
+                         || current.enabled != saved.enabled;
+                 current.segments = saved.segments;
+                 current.maxPoints = saved.maxPoints;
+                 current.enabled = saved.enabled;
+                 current.disconnect();
+                 if (changed) c.markTrackChanged();
+                 s.save();
+                 s.message("track_restored");
+             } catch (Exception e) {
+                 c.report("yangworldmap.ui.exploration.snapshot_failed", e);
+                 s.message("snapshot_failed");
+             }
+         })
          .action("portalFirst", a -> { Waypoint p = s.point(); if (p != null) { s.portal = p.id; s.status = Component.translatable("yangworldmap.ui.exploration.portal_first_label", p.name).getString(); } })
-         .action("portalLink", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c == null || c.readOnly() || p == null || s.portal == null) return; Waypoint first = c.waypoints().stream().filter(w -> w.id.equals(s.portal) && w.deletedAt == 0).findFirst().orElse(null); if (first == null || first == p || Objects.equals(first.dimension,p.dimension) || first.linkedPortalId != null || p.linkedPortalId != null) { s.message("portal_invalid"); return; } first.linkedPortalId = p.id; p.linkedPortalId = first.id; first.type = "portal"; p.type = "portal"; c.markWaypointsChanged(); if (c.saveAllWaypoints()) { s.portal = null; s.message("saved"); } else s.message("save_failed"); })
+         .action("portalLink", a -> {
+             MapClient c = s.client();
+             Waypoint p = s.point();
+             if (c == null || c.readOnly() || p == null || s.portal == null) return;
+             Waypoint first = c.waypoints().stream()
+                     .filter(w -> w.id.equals(s.portal) && w.deletedAt == 0)
+                     .findFirst().orElse(null);
+             if (first == null || first == p || Objects.equals(first.dimension, p.dimension)
+                     || first.linkedPortalId != null || p.linkedPortalId != null) {
+                 s.message("portal_invalid");
+                 return;
+             }
+             first.linkedPortalId = p.id;
+             p.linkedPortalId = first.id;
+             first.type = "portal";
+             p.type = "portal";
+             c.markWaypointsChanged();
+             if (c.saveAllWaypoints()) {
+                 s.portal = null;
+                 s.message("saved");
+             } else {
+                 s.message("save_failed");
+             }
+         })
          .action("portalNavigate", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && !c.navigateViaPortal(p)) s.message("portal_route_missing"); })
          .action("teleport", a -> { MapClient c = s.client(); Waypoint p = s.point(); if (c != null && p != null && c.canTeleport(p) && c.teleportTo(p)) c.notify("yangworldmap.ui.exploration.teleported", p.name, "success"); })
          .action("exportExplored", a -> {
@@ -272,7 +318,47 @@ public final class ExplorationUi {
                  s.message("explored_bounds_filled");
              }));
          })
-         .action("export", a -> { MapClient c = s.client(); if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled") || view.dimension != null && !view.dimension.equals(c.dimension()) || c.terrain().exportProgress().running() || s.export != null && !s.export.isDone()) return; try { int[] v = s.bounds(); int sc = s.parsedScale(); long w = ((long)v[2]-v[0]+1+sc-1)/sc, h = ((long)v[3]-v[1]+1+sc-1)/sc; if (w > TerrainEngine.MAX_EXPORT_PIXELS || h > TerrainEngine.MAX_EXPORT_PIXELS || w*h > TerrainEngine.MAX_EXPORT_PIXELS) throw new IllegalArgumentException(); Path dir = c.root().resolve("exports"); Files.createDirectories(dir); Path out = dir.resolve("region-" + UUID.randomUUID() + ".png"); s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1, v[0],v[1],v[2],v[3], s.buildExportOptions(c)); s.message("exporting"); CompletableFuture<Path> task = s.export; task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> { if (s.export != task) return; if (error == null) s.status = t("saved").getString() + ": " + path; else s.message(task.isCancelled() ? "cancelled" : "export_failed"); })); } catch (Exception e) { s.message("invalid_bounds"); } })
+         .action("export", a -> {
+             MapClient c = s.client();
+             if (c == null || !c.active() || !s.planar() || !c.enabled("export.enabled")
+                     || (view.dimension != null && !view.dimension.equals(c.dimension()))
+                     || c.terrain().exportProgress().running()
+                     || (s.export != null && !s.export.isDone())) {
+                 return;
+             }
+             int[] v;
+             int sc;
+             try {
+                 v = s.bounds();
+                 sc = s.parsedScale();
+                 long w = ((long) v[2] - v[0] + 1 + sc - 1) / sc;
+                 long h = ((long) v[3] - v[1] + 1 + sc - 1) / sc;
+                 if (w > TerrainEngine.MAX_EXPORT_PIXELS || h > TerrainEngine.MAX_EXPORT_PIXELS
+                         || w * h > TerrainEngine.MAX_EXPORT_PIXELS) {
+                     throw new IllegalArgumentException("Export dimensions exceed limit");
+                 }
+             } catch (IllegalArgumentException e) {
+                 s.message("invalid_bounds");
+                 return;
+             }
+             try {
+                 Path dir = c.root().resolve("exports");
+                 Files.createDirectories(dir);
+                 Path out = dir.resolve("region-" + UUID.randomUUID() + ".png");
+                 s.export = c.terrain().exportRegion(out, c.caveMode() ? c.layer() : -1,
+                         v[0], v[1], v[2], v[3], s.buildExportOptions(c));
+                 s.message("exporting");
+                 CompletableFuture<Path> task = s.export;
+                 task.whenComplete((path, error) -> net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                     if (s.export != task) return;
+                     if (error == null) s.status = t("saved").getString() + ": " + path;
+                     else s.message(task.isCancelled() ? "cancelled" : "export_failed");
+                 }));
+             } catch (IOException | RuntimeException e) {
+                 c.report("yangworldmap.ui.exploration.export_failed", e);
+                 s.message("export_failed");
+             }
+         })
          .action("cancel", a -> { if (s.export != null) s.export.cancel(false); })
          .action("chunk", a -> view.chunkGrid = !view.chunkGrid).action("region", a -> view.regionGrid = !view.regionGrid)
          .action("waypoints", a -> view.showWaypoints = !view.showWaypoints).action("radar", a -> view.showRadar = !view.showRadar)

@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Contract verification for {@link ProfilesUi#computeUsage(Path, String, List)} without a graphics context. */
+/** Contract verification for {@link ProfileStorageService#computeUsage(Path, String, List)} without a graphics context. */
 public final class ProfilesUsageVerification {
     private ProfilesUsageVerification() {}
 
@@ -50,7 +50,7 @@ public final class ProfilesUsageVerification {
             }
 
             long expectedZipSize = Files.size(matchingZip);
-            ProfilesUi.Usage usage = ProfilesUi.computeUsage(root, profileId, List.of(instanceId));
+            ProfileStorageService.Usage usage = ProfileStorageService.computeUsage(root, profileId, List.of(instanceId));
             if (usage.terrainBytes() != 165L || usage.waypointBytes() != 30L || usage.backupBytes() != 15L + expectedZipSize) {
                 throw new AssertionError("Unexpected profile usage calculation: " + usage);
             }

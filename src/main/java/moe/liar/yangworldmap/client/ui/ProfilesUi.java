@@ -1,6 +1,5 @@
 package moe.liar.yangworldmap.client.ui;
 
-import com.google.gson.JsonParser;
 import dev.fallacy.lib.ui.binding.BindingContext;
 import dev.fallacy.lib.ui.binding.BindingSchema;
 import dev.fallacy.lib.ui.binding.MutableValue;
@@ -10,39 +9,18 @@ import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.client.platform.UiWindows;
 import moe.liar.yangworldmap.core.MapInstance;
 import moe.liar.yangworldmap.core.WorldProfile;
-import moe.liar.yangworldmap.terrain.TerrainLayout;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.zip.ZipFile;
 
 final class ProfilesUi {
     private static final String ID = "yangworldmap:profiles";
-    private static final ExecutorService USAGE_EXECUTOR = new ThreadPoolExecutor(
-            0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-            r -> {
-                Thread t = new Thread(r, "yangworldmap-usage");
-                t.setDaemon(true);
-                return t;
-            });
-
-    record Usage(long terrainBytes, long waypointBytes, long backupBytes) {}
 
     private static final BindingSchema SCHEMA = BindingSchema.builder()
             .value("profiles", List.class, false)
@@ -100,250 +78,156 @@ final class ProfilesUi {
         MapUi.openDocument(ID, bindings(true));
     }
 
-    private static List<Path> files(Path dir) throws IOException {
-        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return List.of();
-        try (var walk = Files.walk(dir)) {
-            return walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).toList();
-        } catch (NoSuchFileException ignored) {
-            return List.of();
-        }
-    }
-
-    private static long safeSize(Path file) throws IOException {
-        try {
-            return Files.size(file);
-        } catch (NoSuchFileException ignored) {
-            return 0L;
-        }
-    }
-
     private static Path backup(MapClient c, String operation, String id) throws IOException {
-        Path dir = c.root().resolve("backups");
-        Files.createDirectories(dir);
-        return dir.resolve(operation + "-" + id + "-" + UUID.randomUUID() + ".zip");
+        return ProfileStorageService.backupPath(c.root(), operation, id);
     }
 
     private static void flush(MapClient c) throws IOException {
-        var result = c.terrain().flushResult();
-        if (!result.success()) {
-            throw new IOException(text("flush_failed", "Terrain could not be saved; data remains in memory") + ": " + result.error());
-        }
+        ProfileStorageService.flushTerrain(c, text("flush_failed", "Terrain could not be saved; data remains in memory"));
     }
 
-    private static String bytes(long b) {
-        if (b < 1024) return b + " B";
-        if (b < 1L << 20) return String.format(Locale.ROOT, "%.1f KB", b / 1024.0);
-        if (b < 1L << 30) return String.format(Locale.ROOT, "%.1f MB", b / 1048576.0);
-        return String.format(Locale.ROOT, "%.2f GB", b / 1073741824.0);
-    }
+    private static final class ProfileViewModel {
+        final boolean live;
+        boolean managing = false;
+        String profile = "";
+        String instance = "";
+        String source = "";
+        String profileName = "";
+        String instanceName = "";
+        String archive = "";
+        String status = "";
+        String usage = "";
+        String confirmation = "";
+        String snapshot = "";
+        private final AtomicLong usageRequestId = new AtomicLong();
 
-    static Usage computeUsage(Path root, String profileId, List<String> instanceIds) throws IOException {
-        long terrainBytes = 0;
-        long waypointBytes = 0;
-        long backupBytes = 0;
-        for (String id : instanceIds) {
-            for (Path f : files(TerrainLayout.terrainOwnerDir(root, id))) {
-                terrainBytes += safeSize(f);
-            }
-            for (Path f : files(TerrainLayout.renderTilesOwnerDir(root, id))) {
-                if (f.getFileName().toString().endsWith(".tile")) {
-                    terrainBytes += safeSize(f);
+        ProfileViewModel(boolean live) {
+            this.live = live;
+            if (live) {
+                try {
+                    var c = MapClient.get();
+                    if (c.profile() != null) profile = c.profile().id;
+                    if (c.instance() != null) instance = c.instance().id;
+                    syncNames();
+                    refresh();
+                } catch (Exception e) {
+                    status = String.valueOf(e.getMessage());
                 }
-            }
-            for (Path f : files(TerrainLayout.instanceDir(root, id))) {
-                String n = f.getFileName().toString();
-                if (n.endsWith(".bak")) {
-                    backupBytes += safeSize(f);
-                } else if ("waypoints.json".equals(n)) {
-                    waypointBytes += safeSize(f);
-                }
+            } else {
+                profile = "preview-profile";
+                instance = "preview-instance";
+                profileName = "Example";
+                instanceName = "World";
+                usage = Component.translatable("yangworldmap.ui.usage_line", "0 B", "0 B", "0 B").getString();
             }
         }
-        for (Path f : files(root.resolve("backups"))) {
-            if (!f.getFileName().toString().endsWith(".zip")) continue;
-            try (ZipFile zip = new ZipFile(f.toFile())) {
-                var entry = zip.getEntry("profiles.json");
-                if (entry != null && entry.getSize() >= 0 && entry.getSize() < 4_000_000) {
-                    try (var in = zip.getInputStream(entry)) {
-                        var json = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8))
-                                .getAsJsonObject()
-                                .getAsJsonArray("data");
-                        for (var item : json) {
-                            if (item.getAsJsonObject().get("id").getAsString().equals(profileId)) {
-                                backupBytes += safeSize(f);
-                                break;
-                            }
-                        }
-                    }
+
+        List<WorldProfile> all() throws IOException {
+            return MapClient.get().data().profiles();
+        }
+
+        WorldProfile selected() throws IOException {
+            return all().stream()
+                    .filter(p -> p.id.equals(profile))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException(text("select_profile", "Select a profile")));
+        }
+
+        MapInstance selectedInstance() throws IOException {
+            return selected().instances.stream()
+                    .filter(i -> i.id.equals(instance))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException(text("select_instance", "Select an instance")));
+        }
+
+        void syncNames() throws IOException {
+            var p = all().stream().filter(x -> x.id.equals(profile)).findFirst().orElse(null);
+            profileName = p == null ? "" : p.name;
+            instanceName = p == null ? "" : p.instances.stream()
+                    .filter(i -> i.id.equals(instance))
+                    .map(i -> i.name)
+                    .findFirst()
+                    .orElse("");
+        }
+
+        void reset() {
+            confirmation = "";
+            snapshot = "";
+        }
+
+        void error(Exception e) {
+            reset();
+            status = String.valueOf(e.getMessage());
+        }
+
+        List<Map<String, Object>> options(boolean instances, boolean sources) {
+            if (!live) {
+                return instances
+                        ? List.of(Map.of("value", "preview-instance", "label", Component.literal("World")))
+                        : List.of(Map.of("value", "preview-profile", "label", Component.literal("Example")));
+            }
+            try {
+                if (instances) {
+                    return selected().instances.stream()
+                            .map(i -> Map.<String, Object>of("value", i.id, "label", Component.literal(i.name)))
+                            .toList();
                 }
-            } catch (RuntimeException | IOException ignored) {
-                /* unrelated or damaged archive */
+                return all().stream()
+                        .filter(p -> !sources || !p.id.equals(profile))
+                        .map(p -> Map.<String, Object>of("value", p.id, "label", Component.literal(p.name)))
+                        .toList();
+            } catch (Exception e) {
+                YangWorldMap.LOGGER.warn("Failed to list profile options (instances={}, sources={})", instances, sources, e);
+                return List.of();
             }
         }
-        return new Usage(terrainBytes, waypointBytes, backupBytes);
+
+        String details(WorldProfile p) throws IOException {
+            return ProfileStorageService.instanceDetails(MapClient.get(), p, text("usage_waypoints", "Waypoints"));
+        }
+
+        void refresh() throws IOException {
+            if (!live) return;
+            var c = MapClient.get();
+            var p = all().stream().filter(x -> x.id.equals(profile)).findFirst().orElse(null);
+            if (p == null) {
+                usageRequestId.incrementAndGet();
+                usage = "";
+                return;
+            }
+            String profileId = p.id;
+            List<String> instanceIds = p.instances.stream().map(i -> i.id).toList();
+            long requestId = usageRequestId.incrementAndGet();
+            if (usage.isEmpty()) {
+                usage = text("usage_calculating", "...");
+            }
+            ProfileStorageService.computeUsageAsync(
+                    c.root(), profileId, instanceIds, requestId, usageRequestId::get,
+                    computed -> {
+                        if (!profileId.equals(profile)) return;
+                        usage = Component.translatable(
+                                "yangworldmap.ui.usage_line",
+                                ProfileStorageService.formatBytes(computed.terrainBytes()),
+                                ProfileStorageService.formatBytes(computed.waypointBytes()),
+                                ProfileStorageService.formatBytes(computed.backupBytes())).getString();
+                    },
+                    () -> {
+                        if (profileId.equals(profile)) usage = "";
+                    });
+        }
+
+        String headline() {
+            if (!live) return Component.translatable("yangworldmap.ui.headline_active", "Example", "World").getString();
+            var c = MapClient.get();
+            if (c.profile() != null && c.instance() != null && c.active()) {
+                return Component.translatable("yangworldmap.ui.headline_active", c.profile().name, c.instance().name).getString();
+            }
+            return t(c.identityChoiceReason().isEmpty() && c.profile() == null ? "headline_none" : "headline_choose").getString();
+        }
     }
 
     private static BindingContext bindings(boolean live) {
-        class State {
-            boolean managing = false;
-            String profile = "";
-            String instance = "";
-            String source = "";
-            String profileName = "";
-            String instanceName = "";
-            String archive = "";
-            String status = "";
-            String usage = "";
-            String confirmation = "";
-            String snapshot = "";
-            String binding = "";
-            private final AtomicLong usageRequestId = new AtomicLong();
-
-            State() {
-                if (live) {
-                    try {
-                        var c = MapClient.get();
-                        if (c.profile() != null) profile = c.profile().id;
-                        if (c.instance() != null) instance = c.instance().id;
-                        syncNames();
-                        refresh();
-                    } catch (Exception e) {
-                        status = String.valueOf(e.getMessage());
-                    }
-                } else {
-                    profile = "preview-profile";
-                    instance = "preview-instance";
-                    profileName = "Example";
-                    instanceName = "World";
-                    usage = Component.translatable("yangworldmap.ui.usage_line", "0 B", "0 B", "0 B").getString();
-                }
-            }
-
-            List<WorldProfile> all() throws IOException {
-                return MapClient.get().data().profiles();
-            }
-
-            WorldProfile selected() throws IOException {
-                return all().stream()
-                        .filter(p -> p.id.equals(profile))
-                        .findFirst()
-                        .orElseThrow(() -> new IllegalArgumentException(text("select_profile", "Select a profile")));
-            }
-
-            MapInstance selectedInstance() throws IOException {
-                return selected().instances.stream()
-                        .filter(i -> i.id.equals(instance))
-                        .findFirst()
-                        .orElseThrow(() -> new IllegalArgumentException(text("select_instance", "Select an instance")));
-            }
-
-            void syncNames() throws IOException {
-                var p = all().stream().filter(x -> x.id.equals(profile)).findFirst().orElse(null);
-                profileName = p == null ? "" : p.name;
-                instanceName = p == null ? "" : p.instances.stream()
-                        .filter(i -> i.id.equals(instance))
-                        .map(i -> i.name)
-                        .findFirst()
-                        .orElse("");
-            }
-
-            void reset() {
-                confirmation = "";
-                snapshot = "";
-                binding = "";
-            }
-
-            void error(Exception e) {
-                reset();
-                status = String.valueOf(e.getMessage());
-            }
-
-            List<Map<String, Object>> options(boolean instances, boolean sources) {
-                if (!live) {
-                    return instances
-                            ? List.of(Map.of("value", "preview-instance", "label", Component.literal("World")))
-                            : List.of(Map.of("value", "preview-profile", "label", Component.literal("Example")));
-                }
-                try {
-                    if (instances) {
-                        return selected().instances.stream()
-                                .map(i -> Map.<String, Object>of("value", i.id, "label", Component.literal(i.name)))
-                                .toList();
-                    }
-                    return all().stream()
-                            .filter(p -> !sources || !p.id.equals(profile))
-                            .map(p -> Map.<String, Object>of("value", p.id, "label", Component.literal(p.name)))
-                            .toList();
-                } catch (Exception e) {
-                    return List.of();
-                }
-            }
-
-            String details(WorldProfile p, boolean paths) throws Exception {
-                StringBuilder out = new StringBuilder(p.name).append('\n');
-                var c = MapClient.get();
-                String wpLabel = text("usage_waypoints", "Waypoints");
-                for (var i : p.instances) {
-                    long count = c.data().loadWaypoints(i.id).stream().filter(w -> w.deletedAt == 0).count();
-                    out.append("  ").append(i.name).append(" · ").append(wpLabel).append(' ').append(count).append('\n');
-                }
-                return out.toString();
-            }
-
-            void refresh() throws Exception {
-                if (!live) return;
-                var c = MapClient.get();
-                var p = all().stream().filter(x -> x.id.equals(profile)).findFirst().orElse(null);
-                if (p == null) {
-                    usageRequestId.incrementAndGet();
-                    usage = "";
-                    return;
-                }
-                Path root = c.root();
-                String profileId = p.id;
-                List<String> instanceIds = p.instances.stream().map(i -> i.id).toList();
-                long requestId = usageRequestId.incrementAndGet();
-                if (usage.isEmpty()) {
-                    usage = text("usage_calculating", "...");
-                }
-                USAGE_EXECUTOR.submit(() -> {
-                    if (requestId != usageRequestId.get()) return;
-                    Minecraft mc = Minecraft.getInstance();
-                    try {
-                        Usage computed = computeUsage(root, profileId, instanceIds);
-                        if (mc == null) return;
-                        mc.execute(() -> {
-                            if (requestId != usageRequestId.get() || !profileId.equals(profile)) return;
-                            usage = Component.translatable(
-                                    "yangworldmap.ui.usage_line",
-                                    bytes(computed.terrainBytes()),
-                                    bytes(computed.waypointBytes()),
-                                    bytes(computed.backupBytes())).getString();
-                        });
-                    } catch (IOException | RuntimeException ex) {
-                        YangWorldMap.LOGGER.debug("Failed to calculate profile usage for {}", profileId, ex);
-                        if (mc != null) {
-                            mc.execute(() -> {
-                                if (requestId == usageRequestId.get() && profileId.equals(profile)) {
-                                    usage = "";
-                                }
-                            });
-                        }
-                    }
-                });
-            }
-
-            String headline() {
-                if (!live) return Component.translatable("yangworldmap.ui.headline_active", "Example", "World").getString();
-                var c = MapClient.get();
-                if (c.profile() != null && c.instance() != null && c.active()) {
-                    return Component.translatable("yangworldmap.ui.headline_active", c.profile().name, c.instance().name).getString();
-                }
-                return t(c.identityChoiceReason().isEmpty() && c.profile() == null ? "headline_none" : "headline_choose").getString();
-            }
-        }
-
-        State s = new State();
+        ProfileViewModel s = new ProfileViewModel(live);
         return BindingContext.builder(SCHEMA)
                 .value("profiles", List.class, () -> s.options(false, false))
                 .value("instances", List.class, () -> s.options(true, false))
@@ -527,12 +411,11 @@ final class ProfilesUi {
                                 .toList());
                         String detail = text("current_binding", "Current connection") + ": " + binding + "\n"
                                 + text("binding_owner", "Current profile") + ": " + owners + "\n"
-                                + s.details(p, false);
+                                + s.details(p);
                         String token = p.id + "|" + binding + "|" + detail;
                         if (!"bind".equals(s.confirmation) || !s.snapshot.equals(token)) {
                             s.confirmation = "bind";
                             s.snapshot = token;
-                            s.binding = binding;
                             s.status = text("bind_confirm", "Preview: bind this connection to the profile. Press Bind again to confirm and back up.")
                                     + "\n" + detail;
                             return;
@@ -563,7 +446,7 @@ final class ProfilesUi {
                             throw new IllegalArgumentException(text("different_profiles", "Choose different profiles"));
                         }
                         var preview = MapClient.get().data().previewMerge(target, source);
-                        String detail = s.details(target, false) + "\n" + s.details(source, false);
+                        String detail = s.details(target) + "\n" + s.details(source);
                         s.confirmation = "merge";
                         s.snapshot = target.id + "|" + source.id + "|" + preview + "|" + detail;
                         s.status = text("merge_preview_details", "Merge preview") + "\n" + detail + "\n"
@@ -582,7 +465,7 @@ final class ProfilesUi {
                                 .filter(p -> p.id.equals(s.source))
                                 .findFirst()
                                 .orElseThrow(() -> new IllegalArgumentException(t("select_source").getString()));
-                        String detail = s.details(target, false) + "\n" + s.details(source, false);
+                        String detail = s.details(target) + "\n" + s.details(source);
                         if (!"merge".equals(s.confirmation)
                                 || !s.snapshot.equals(target.id + "|" + source.id + "|" + c.data().previewMerge(target, source) + "|" + detail)) {
                             throw new IllegalStateException(text("preview_first", "Preview first"));
@@ -675,7 +558,7 @@ final class ProfilesUi {
                     try {
                         var c = MapClient.get();
                         var p = s.selected();
-                        String detail = s.details(p, true);
+                        String detail = s.details(p);
                         String token = p.id + "|" + detail;
                         if (!"delete".equals(s.confirmation) || !s.snapshot.equals(token)) {
                             s.confirmation = "delete";
