@@ -382,6 +382,29 @@ final class GuiQuadBatch {
         return submitTextured(r, textureId, bx, by, (int) Math.ceil(x1) - bx, (int) Math.ceil(y1) - by, verts, 1, tint);
     }
 
+    /** Submits a 1- or 2-layer textured quad (e.g., entity head + hat overlay) with exact float screen coordinates. */
+    static boolean submitTexturedLayers(UiRenderContext r, Identifier textureId,
+                                        float x0, float y0, float x1, float y1,
+                                        float u0, float v0, float u1, float v1,
+                                        boolean hasOverlay, float ou0, float ov0, float ou1, float ov1,
+                                        int tint) {
+        if (x1 <= x0 || y1 <= y0 || (tint >>> 24) == 0) return true;
+        int bx = (int) Math.floor(x0);
+        int by = (int) Math.floor(y0);
+        int bw = (int) Math.ceil(x1) - bx;
+        int bh = (int) Math.ceil(y1) - by;
+        int quads = hasOverlay ? 2 : 1;
+        float[] verts = hasOverlay
+                ? new float[]{
+                        x0, y0, u0, v0, x0, y1, u0, v1, x1, y1, u1, v1, x1, y0, u1, v0,
+                        x0, y0, ou0, ov0, x0, y1, ou0, ov1, x1, y1, ou1, ov1, x1, y0, ou1, ov0
+                }
+                : new float[]{
+                        x0, y0, u0, v0, x0, y1, u0, v1, x1, y1, u1, v1, x1, y0, u1, v0
+                };
+        return submitTextured(r, textureId, bx, by, bw, bh, verts, quads, tint);
+    }
+
     /** Submits all horizontal circle bands of a (possibly rotated) texture as one {@link GuiElementRenderState}. */
     static boolean submitTexturedBands(UiRenderContext r, Identifier textureId, PixelRect boundsRect,
                                          int[] bandRects, int bandCount, BandUv uv, int tint) {

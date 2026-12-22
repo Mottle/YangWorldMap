@@ -485,7 +485,13 @@ final class WorldMapCanvasWidget implements WidgetType {
         }
         s.setHeightScale(m.settings().decimal("worldmap.isometric.heightScale", MapWidgets.instance(m), d));
         if (s.following && pos != null && Objects.equals(d, pos.dimension())) {
-            s.followPosition(pos.x(), pos.y(), pos.z());
+            var localPlayer = Minecraft.getInstance().player;
+            if (localPlayer != null) {
+                var interpolated = localPlayer.getPosition(MapWidgets.partialTick(c));
+                s.followPosition(interpolated.x, interpolated.y, interpolated.z);
+            } else {
+                s.followPosition(pos.x(), pos.y(), pos.z());
+            }
         }
         PixelRect b = c.bounds();
         UiRenderContext r = c.render();

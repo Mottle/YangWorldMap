@@ -288,15 +288,27 @@ final class MapOverlayRenderer {
     }
 
     private static void deferEntityIcon(GuiQuadBatch batch, UiRenderContext r,
-                                        EntityIconResolver.EntityIcon icon, PixelRect rect, int alpha) {
+                                        EntityIconResolver.EntityIcon icon,
+                                        float x0, float y0, float x1, float y1, int alpha) {
         int tint = (alpha << 24) | 0xffffff;
         var face = icon.face();
         var overlay = icon.overlay();
         var texture = icon.texture();
+        boolean hasOverlay = overlay != null;
+        float ou0 = hasOverlay ? overlay.u0() : 0f;
+        float ov0 = hasOverlay ? overlay.v0() : 0f;
+        float ou1 = hasOverlay ? overlay.u1() : 0f;
+        float ov1 = hasOverlay ? overlay.v1() : 0f;
         batch.defer(() -> {
-            r.textureTinted(texture, rect, face.u0(), face.v0(), face.u1(), face.v1(), tint);
-            if (overlay != null) {
-                r.textureTinted(texture, rect, overlay.u0(), overlay.v0(), overlay.u1(), overlay.v1(), tint);
+            if (!GuiQuadBatch.submitTexturedLayers(r, texture, x0, y0, x1, y1,
+                    face.u0(), face.v0(), face.u1(), face.v1(),
+                    hasOverlay, ou0, ov0, ou1, ov1, tint)) {
+                var rect = new PixelRect(MapWidgets.ir(x0), MapWidgets.ir(y0),
+                        Math.max(1, MapWidgets.ir(x1 - x0)), Math.max(1, MapWidgets.ir(y1 - y0)));
+                r.textureTinted(texture, rect, face.u0(), face.v0(), face.u1(), face.v1(), tint);
+                if (hasOverlay) {
+                    r.textureTinted(texture, rect, ou0, ov0, ou1, ov1, tint);
+                }
             }
         });
     }
@@ -315,6 +327,16 @@ final class MapOverlayRenderer {
     private static void emitTriangle(GuiQuadBatch batch, double[] g, int off, int color) {
         batch.triangle((float) g[off], (float) g[off + 1], (float) g[off + 2], (float) g[off + 3],
                 (float) g[off + 4], (float) g[off + 5], color);
+    }
+
+    private static void drawHeightArrow(GuiQuadBatch batch, float ax, float ay, boolean up, int color) {
+        batch.rect(ax, ay, 1f, 6f, color);
+        float row1 = up ? ay + 1f : ay + 4f;
+        float row2 = up ? ay + 2f : ay + 3f;
+        batch.rect(ax - 1f, row1, 1f, 1f, color);
+        batch.rect(ax + 1f, row1, 1f, 1f, color);
+        batch.rect(ax - 2f, row2, 1f, 1f, color);
+        batch.rect(ax + 2f, row2, 1f, 1f, color);
     }
 
     static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
@@ -338,8 +360,8 @@ final class MapOverlayRenderer {
         int outlineColor = MapWidgets.withAlpha(0x0b0d10, Math.min(220, alpha));
         double sx = MapWidgets.snapPixel(x);
         double sy = MapWidgets.snapPixel(y);
-        int ix = MapWidgets.ir(x);
-        int iy = MapWidgets.ir(y);
+        float cx = (float) sx;
+        float cy = (float) sy;
         EntityIconResolver.EntityIcon icon = null;
         if (MapWidgets.bool(m, "radar.showAvatars", dimension)) {
             icon = EntityIconResolver.resolve(m.radarEntity(contact.id()));
@@ -350,15 +372,15 @@ final class MapOverlayRenderer {
         if (contact.hasFacing()) {
             double rad = Math.toRadians(contact.yaw()) + mapRotationRadians;
             double[] g = icon != null
-                    ? facingPointerGeometry(ix, iy, rad, 4.5, 4.0, -0.5, 3.2, 2.8, 0.0, 2.0)
+                    ? facingPointerGeometry(cx, cy, rad, 4.5, 4.0, -0.5, 3.2, 2.8, 0.0, 2.0)
                     : facingPointerGeometry(sx, sy, rad, 0.0, 6.5, 2.5, 2.5, 5.2, 2.5, 1.6);
             emitTriangle(batch, g, 0, outlineColor);
             emitTriangle(batch, g, 6, MapWidgets.withAlpha(0xffffff, alpha));
         }
         if (icon != null) {
-            batch.rect(ix - 5, iy - 5, 10, 10, MapWidgets.withAlpha(contact.color(), Math.min(235, alpha)));
-            batch.rect(ix - 4, iy - 4, 8, 8, MapWidgets.withAlpha(0x101318, Math.min(220, alpha)));
-            deferEntityIcon(batch, r, icon, new PixelRect(ix - 4, iy - 4, 8, 8), alpha);
+            batch.rect(cx - 5f, cy - 5f, 10f, 10f, MapWidgets.withAlpha(contact.color(), Math.min(235, alpha)));
+            batch.rect(cx - 4f, cy - 4f, 8f, 8f, MapWidgets.withAlpha(0x101318, Math.min(220, alpha)));
+            deferEntityIcon(batch, r, icon, cx - 4f, cy - 4f, cx + 4f, cy + 4f, alpha);
         } else {
             if (difference > 4) {
                 batch.triangle((float) sx, (float) (sy - 5.0), (float) (sx - 5.0), (float) (sy + 4.0), (float) (sx + 5.0), (float) (sy + 4.0), outlineColor);
@@ -376,10 +398,11 @@ final class MapOverlayRenderer {
             }
         }
         if (MapWidgets.bool(m, "radar.showHeightDifference", dimension) && py != null && Math.abs(contact.y() - py) > 4) {
-            String arrow = contact.y() > py ? "↑" : "↓";
-            int tx = icon != null ? ix + 5 : ix + 4;
-            int ty = icon != null ? iy - 5 : iy - 6;
-            batch.defer(() -> r.text(arrow, tx, ty, markerColor, true));
+            float ax = cx + (icon != null ? 7.5f : 6.5f);
+            float ay = cy - (icon != null ? 5f : 6f);
+            boolean up = contact.y() > py;
+            drawHeightArrow(batch, ax + 1f, ay + 1f, up, outlineColor);
+            drawHeightArrow(batch, ax, ay, up, MapWidgets.withAlpha(contact.color(), alpha));
         }
     }
 
@@ -387,9 +410,10 @@ final class MapOverlayRenderer {
         if (alpha <= 0) return;
         EntityIconResolver.EntityIcon icon = findPlayerIcon(playerId, name);
         if (icon != null) {
-            var rect = new PixelRect(MapWidgets.ir(x) - 4, MapWidgets.ir(y) - 4, 8, 8);
-            batch.rect(rect.x() - 1, rect.y() - 1, rect.width() + 2, rect.height() + 2, MapWidgets.withAlpha(0x55ccff, alpha));
-            deferEntityIcon(batch, r, icon, rect, alpha);
+            float cx = (float) MapWidgets.snapPixel(x);
+            float cy = (float) MapWidgets.snapPixel(y);
+            batch.rect(cx - 5f, cy - 5f, 10f, 10f, MapWidgets.withAlpha(0x55ccff, alpha));
+            deferEntityIcon(batch, r, icon, cx - 4f, cy - 4f, cx + 4f, cy + 4f, alpha);
             return;
         }
         int outline = MapWidgets.withAlpha(0x0b0d10, Math.min(220, alpha));
@@ -435,16 +459,16 @@ final class MapOverlayRenderer {
             playerArrow(batch, clip, x, y, yaw, alpha);
             return;
         }
-        int ix = MapWidgets.ir(x);
-        int iy = MapWidgets.ir(y);
+        float cx = (float) MapWidgets.snapPixel(x);
+        float cy = (float) MapWidgets.snapPixel(y);
         int dark = MapWidgets.withAlpha(0x0b0d10, Math.min(230, alpha));
         int white = MapWidgets.withAlpha(0xffffff, alpha);
-        double[] g = playerFacingGeometry(ix, iy, yaw);
+        double[] g = playerFacingGeometry(cx, cy, yaw);
         emitTriangle(batch, g, 0, dark);
-        batch.rect(ix - 6, iy - 6, 12, 12, dark);
-        batch.rect(ix - 5, iy - 5, 10, 10, white);
+        batch.rect(cx - 6f, cy - 6f, 12f, 12f, dark);
+        batch.rect(cx - 5f, cy - 5f, 10f, 10f, white);
         emitTriangle(batch, g, 6, white);
-        deferEntityIcon(batch, r, icon, new PixelRect(ix - 4, iy - 4, 8, 8), alpha);
+        deferEntityIcon(batch, r, icon, cx - 4f, cy - 4f, cx + 4f, cy + 4f, alpha);
     }
 
     static void playerArrow(GuiQuadBatch batch, PixelRect clip, double x, double y, double yaw, int alpha) {
