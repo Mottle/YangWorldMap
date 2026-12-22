@@ -8,7 +8,7 @@ public final class MapViewStateVerification {
         check(Math.abs(actual-expected)<1e-9, actual+" != "+expected);
     }
     private static double[] terrainProjection(double x,double z,double y,int orientation,double scale) throws Exception {
-        var method=IsometricCache.class.getDeclaredMethod("project",double.class,double.class,double.class,int.class,double.class);
+        var method=IsometricRasterizer.class.getDeclaredMethod("project",double.class,double.class,double.class,int.class,double.class);
         method.setAccessible(true);
         return (double[])method.invoke(null,x,z,y,orientation,scale);
     }
@@ -277,30 +277,30 @@ public final class MapViewStateVerification {
 
     private static void verifyTrackSegmentCulling() {
         java.util.List<double[]> segs = new java.util.ArrayList<>();
-        MapOverlayRenderer.TrackCursor cur = new MapOverlayRenderer.TrackCursor();
-        MapOverlayRenderer.TrackLineSink sink = (x0, y0, x1, y1) -> segs.add(new double[]{x0, y0, x1, y1});
+        MapTrackOverlay.TrackCursor cur = new MapTrackOverlay.TrackCursor();
+        MapTrackOverlay.TrackLineSink sink = (x0, y0, x1, y1) -> segs.add(new double[]{x0, y0, x1, y1});
 
         // 1. Outside -> inside entry segment must be emitted.
-        MapOverlayRenderer.emitTrackSegment(cur, true, false, -200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
-        MapOverlayRenderer.emitTrackSegment(cur, true, true, 0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, false, -200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, true, 0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
         check(segs.size() == 1 && segs.getFirst()[0] == -100 && segs.getFirst()[2] == 100,
                 "outside->inside track entry segment is emitted: " + segs.size());
 
         // 2. Outside -> outside viewport-crossing segment must be emitted.
         segs.clear();
         cur.reset();
-        MapOverlayRenderer.emitTrackSegment(cur, true, false, -200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
-        MapOverlayRenderer.emitTrackSegment(cur, true, true, 200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, false, -200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, true, 200, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
         check(segs.size() == 1 && segs.getFirst()[0] == -100 && segs.getFirst()[2] == 300,
                 "outside->outside viewport-crossing track segment is emitted: " + segs.size());
 
         // 3. Inside < 2px decimation skips micro-steps but still emits final endpoint.
         segs.clear();
         cur.reset();
-        MapOverlayRenderer.emitTrackSegment(cur, true, false, 0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
-        MapOverlayRenderer.emitTrackSegment(cur, true, false, 0.5, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, false, 0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, false, 0.5, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
         check(segs.isEmpty(), "micro track step below 2px is decimated");
-        MapOverlayRenderer.emitTrackSegment(cur, true, true, 1.0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
+        MapTrackOverlay.emitTrackSegment(cur, true, true, 1.0, 0, -50, 50, -50, 50, 2.0, 0, 0, 1.0, 100, 100, sink);
         check(segs.size() == 1 && segs.getFirst()[0] == 100 && segs.getFirst()[2] == 101,
                 "final endpoint is preserved even below minSegPx");
     }
@@ -461,7 +461,7 @@ public final class MapViewStateVerification {
                 }
             }
             int[] pixels = new int[512 * 512];
-            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+            IsometricRasterizer.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
 
             // Canopy top at (cx, cz, 73) must be green.
             double[] topProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 73);
@@ -499,7 +499,7 @@ public final class MapViewStateVerification {
                 }
             }
             int[] pixels = new int[512 * 512];
-            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+            IsometricRasterizer.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
 
             // Trunk side at (cx, cz, 67) facing +n2 (left side, visible through the air gap under the canopy!) must be brown wood.
             double[] trunkProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 67);
@@ -529,7 +529,7 @@ public final class MapViewStateVerification {
                 lookup.put(((long) c.x() << 32) | (c.z() & 0xffffffffL), c);
             }
             int[] pixels = new int[512 * 512];
-            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+            IsometricRasterizer.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
 
             // Right face of hill at Y=66 faces canopy (cx+1, cz). Because canopy groundTopY is 64, hill side must be opaque yellow-ish (shaded HILL), not transparent!
             double[] hillFaceProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 66);
@@ -551,7 +551,7 @@ public final class MapViewStateVerification {
             cols.add(bridge);
             lookup.put(((long) cx << 32) | (cz & 0xffffffffL), bridge);
             int[] pixels = new int[512 * 512];
-            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+            IsometricRasterizer.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
 
             double[] waterProj = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 62);
             int waterPx = pixelAt(pixels, waterProj[0], waterProj[1]);
@@ -579,7 +579,7 @@ public final class MapViewStateVerification {
                 lookup.put(((long) c.x() << 32) | (c.z() & 0xffffffffL), c);
             }
             int[] pixels = new int[512 * 512];
-            IsometricCache.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
+            IsometricRasterizer.rasterizeColumns(pixels, cols, lookup, 0, 0, o, 1.0, Long.MAX_VALUE, () -> false);
 
             double[] grassTop = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 72);
             double[] dirtSide = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, o, cx, cz, 70);
@@ -611,7 +611,7 @@ public final class MapViewStateVerification {
             java.util.List<moe.liar.yangworldmap.terrain.MapColumn> cols = new java.util.ArrayList<>(java.util.List.of(lit));
             java.util.Map<Long, moe.liar.yangworldmap.terrain.MapColumn> lookup = new java.util.HashMap<>();
             lookup.put(((long) cx << 32) | (cz & 0xffffffffL), lit);
-            IsometricCache.rasterizeColumns(pixels, lightMap, cols, lookup, 0, 0, 0, 1.0, Long.MAX_VALUE, () -> false);
+            IsometricRasterizer.rasterizeColumns(pixels, lightMap, cols, lookup, 0, 0, 0, 1.0, Long.MAX_VALUE, () -> false);
             double[] top = moe.liar.yangworldmap.core.MapProjection.projectIso(0, 0, 0, 0, 1.0, 1.0, 0, cx, cz, 64);
             int tx = Math.max(0, Math.min(511, (int) Math.floor(top[0])));
             int ty = Math.max(0, Math.min(511, (int) Math.floor(top[1])));
@@ -644,11 +644,11 @@ public final class MapViewStateVerification {
             var portalWp = new moe.liar.yangworldmap.core.Waypoint(); portalWp.type = "portal"; portalWp.name = "Nether";
             var baseWp = new moe.liar.yangworldmap.core.Waypoint(); baseWp.name = "home";
             var customWp = new moe.liar.yangworldmap.core.Waypoint(); customWp.name = "Base"; customWp.icon = "★";
-            check("✕".equals(MapOverlayRenderer.waypointBadgeSymbol(deathWp))
-                    && "◎".equals(MapOverlayRenderer.waypointBadgeSymbol(tempWp))
-                    && "◈".equals(MapOverlayRenderer.waypointBadgeSymbol(portalWp))
-                    && "H".equals(MapOverlayRenderer.waypointBadgeSymbol(baseWp))
-                    && "★".equals(MapOverlayRenderer.waypointBadgeSymbol(customWp)),
+            check("✕".equals(MapMarkerPrimitives.waypointBadgeSymbol(deathWp))
+                    && "◎".equals(MapMarkerPrimitives.waypointBadgeSymbol(tempWp))
+                    && "◈".equals(MapMarkerPrimitives.waypointBadgeSymbol(portalWp))
+                    && "H".equals(MapMarkerPrimitives.waypointBadgeSymbol(baseWp))
+                    && "★".equals(MapMarkerPrimitives.waypointBadgeSymbol(customWp)),
                     "waypointBadgeSymbol returns typed glyph, uppercased initial or custom icon");
 
             try {
@@ -690,7 +690,7 @@ public final class MapViewStateVerification {
                     "GuiQuadBatch.quadInCircle clips overflowing quad corners inside circle");
 
             try {
-                var persistentMethod = moe.liar.yangworldmap.client.MapClient.class.getDeclaredMethod("persistentWaypoints", java.util.List.class);
+                var persistentMethod = Class.forName("moe.liar.yangworldmap.client.JourneyPersistence").getDeclaredMethod("persistentWaypoints", java.util.List.class);
                 persistentMethod.setAccessible(true);
                 @SuppressWarnings("unchecked")
                 var filtered = (java.util.List<moe.liar.yangworldmap.core.Waypoint>) persistentMethod.invoke(null,
@@ -702,7 +702,7 @@ public final class MapViewStateVerification {
             }
 
             for (double yaw : new double[]{0, 45, 90, 135, 180, 225, 270, 315}) {
-                double[] g = MapOverlayRenderer.playerFacingGeometry(100, 100, yaw);
+                double[] g = MapMarkerPrimitives.playerFacingGeometry(100, 100, yaw);
                 double outerCheb = Math.max(Math.abs(g[0] - 100), Math.abs(g[1] - 100));
                 double innerCheb = Math.max(Math.abs(g[6] - 100), Math.abs(g[7] - 100));
                 double outerDist = Math.hypot(g[0] - 100, g[1] - 100);
@@ -710,13 +710,13 @@ public final class MapViewStateVerification {
                 check(outerCheb > 6.0 && innerCheb > 6.0 && outerDist > innerDist,
                         "playerFacingGeometry(" + yaw + ") protrudes beyond 12x12 border with outer > inner");
             }
-            double[] south = MapOverlayRenderer.playerFacingGeometry(100, 100, 0);
+            double[] south = MapMarkerPrimitives.playerFacingGeometry(100, 100, 0);
             check(south[1] > 106.0 && Math.abs(south[0] - 100.0) < 1e-6, "yaw=0 points South");
-            double[] north = MapOverlayRenderer.playerFacingGeometry(100, 100, 180);
+            double[] north = MapMarkerPrimitives.playerFacingGeometry(100, 100, 180);
             check(north[1] < 94.0 && Math.abs(north[0] - 100.0) < 1e-6, "yaw=180 points North");
-            double[] west = MapOverlayRenderer.playerFacingGeometry(100, 100, 90);
+            double[] west = MapMarkerPrimitives.playerFacingGeometry(100, 100, 90);
             check(west[0] < 94.0 && Math.abs(west[1] - 100.0) < 1e-6, "yaw=90 points West");
-            double[] east = MapOverlayRenderer.playerFacingGeometry(100, 100, 270);
+            double[] east = MapMarkerPrimitives.playerFacingGeometry(100, 100, 270);
             check(east[0] > 106.0 && Math.abs(east[1] - 100.0) < 1e-6, "yaw=270 points East");
 
             verifyEntityIconResolver();

@@ -24,11 +24,6 @@ import java.nio.file.*;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.RejectedExecutionException;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
@@ -52,31 +47,7 @@ public final class MapClient implements ClientBridge {
     private WorldProfile profile;
     private MapInstance instance;
     private List<Waypoint> points = new ArrayList<>();
-    private static final class Journey {
-        final List<Waypoint> points;
-        final List<WaypointManager.Group> groups;
-        final List<Route> routes;
-        final Track track;
-        final long[] versions = new long[4];
-        final long[] saved = new long[4];
-        final boolean[] failed = new boolean[4];
-        Journey(List<Waypoint> points, List<WaypointManager.Group> groups, List<Route> routes, Track track) {
-            this.points = points; this.groups = groups; this.routes = routes; this.track = track;
-        }
-        boolean dirty() {
-            for (int n = 0; n < saved.length; n++) if (failed[n] || saved[n] != versions[n]) return true;
-            return false;
-        }
-    }
-    private final Map<String, Journey> unsavedJourneys = new LinkedHashMap<>();
-    private final ExecutorService journeyIo = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "yangworldmap-journey-io");
-        t.setDaemon(true);
-        return t;
-    });
-    private volatile Future<?> activeJourneyWrite;
-    private final ConcurrentLinkedQueue<Runnable> completedJourneyCallbacks = new ConcurrentLinkedQueue<>();
-    private Journey activeJourney;
+    private final JourneyPersistence journeys;
     private String dataError;
     private long waypointRevision;
     private List<WaypointManager.Group> groups = new ArrayList<>();
@@ -116,6 +87,7 @@ public final class MapClient implements ClientBridge {
         root = minecraft.gameDirectory.toPath().resolve("yangworldmap");
         settings = new MapSettings(root);
         data = new WorldDataStore(root);
+        journeys = new JourneyPersistence(data);
         terrain = new TerrainEngine(root);
         identity = new WorldIdentity(data);
         identity.setNaming(m -> m.getSingleplayerServer() != null ? m.getSingleplayerServer().getWorldData().getLevelName()
@@ -149,17 +121,17 @@ public final class MapClient implements ClientBridge {
     public long waypointRevision() { return waypointRevision + collaboration.publicPointsRevision(); }
     public void markWaypointsChanged() {
         waypointRevision++;
-        if (activeJourney != null) {
-            activeJourney.versions[0]++;
+        if (journeys.active() != null) {
+            journeys.markChanged(0);
             // Route files contain waypoint snapshots, including mutable shared objects.
             Map<String, Waypoint> byId = new HashMap<>();
             for (Waypoint point : points) if (point.id != null) byId.put(point.id, point);
             nav.onWaypointsChanged(byId, knownPersonalWaypointIds);
         }
     }
-    public void markGroupsChanged() { waypointRevision++; if (activeJourney != null) activeJourney.versions[1]++; }
-    public void markRoutesChanged() { if (activeJourney != null) activeJourney.versions[2]++; }
-    public void markTrackChanged() { if (activeJourney != null) activeJourney.versions[3]++; }
+    public void markGroupsChanged() { waypointRevision++; journeys.markChanged(1); }
+    public void markRoutesChanged() { journeys.markChanged(2); }
+    public void markTrackChanged() { journeys.markChanged(3); }
     public Navigation navigation() { return nav.navigation(); }
     public List<Waypoint> waypoints() { return points; }
     public List<WaypointManager.Group> groups() { return groups; }
@@ -241,9 +213,9 @@ public final class MapClient implements ClientBridge {
     }
     public void followLayer() { fixedLayer = false; updateCave(); }
     public void tick() {
-        drainJourneyCallbacks();
+        journeys.drainCallbacks();
         ticks++;
-        if (ticks % 100 == 0) persistJourneyAsync();
+        if (ticks % 100 == 0) journeys.persistAsync(dataError != null);
         if (minecraft.level == null || minecraft.player == null) {
             if (lastLevel != null) ClientBridge.disconnectedFromServer();
             return;
@@ -400,8 +372,7 @@ public final class MapClient implements ClientBridge {
     public void skipRecording() { identity.skip(profile); skip = true; terrain.setRecording(false); radar.clear(); nav.clearTrackedPlayer(); track.disconnect(); }
     public void deleteProfile(WorldProfile target, Path backup) throws IOException {
         for (MapInstance member : target.instances) {
-            Journey journey = unsavedJourneys.get(member.id);
-            if (journey != null && !persistJourney(member.id, journey)) {
+            if (!journeys.persistInstance(member.id, dataError != null)) {
                 throw new IOException(Component.translatable("yangworldmap.ui.save_failed_retry").getString());
             }
         }
@@ -415,7 +386,7 @@ public final class MapClient implements ClientBridge {
             if (previous != null) terrainReady = terrain.activateResult(previous.id, dimension).success();
             throw failure;
         }
-        for (MapInstance deleted : target.instances) unsavedJourneys.remove(deleted.id);
+        for (MapInstance deleted : target.instances) journeys.forget(deleted.id);
         if (activeProfile) {
             profile = null;
             skipRecording();
@@ -424,9 +395,7 @@ public final class MapClient implements ClientBridge {
     }
     private void resetInstance() {
         if (instance != null) MapChat.clearPreviews();
-        if (instance != null && activeJourney != null && !activeJourney.dirty())
-            unsavedJourneys.remove(instance.id, activeJourney);
-        activeJourney = null;
+        journeys.deactivate(instance == null ? null : instance.id);
         instance = null; terrainReady = false; points = new ArrayList<>(); groups = new ArrayList<>(); routes = new ArrayList<>(); track = new Track();
         pendingDeath = null; deathTracker.reset(); nav.reset(); radar.clear();
         waypointRevision++;
@@ -445,15 +414,14 @@ public final class MapClient implements ClientBridge {
         loadedGroups = loadData(i.id, "groups", () -> data.loadGroups(i.id));
         loadedRoutes = loadData(i.id, "routes", () -> data.loadRoutes(i.id));
         loadedTrack = loadData(i.id, "track", () -> data.loadTrack(i.id));
-        Journey loadedJourney = new Journey(loadedPoints, loadedGroups, loadedRoutes, loadedTrack);
-        Journey retained = unsavedJourneys.get(i.id);
+        JourneyPersistence.Journey loadedJourney = new JourneyPersistence.Journey(loadedPoints, loadedGroups, loadedRoutes, loadedTrack);
+        JourneyPersistence.Journey retained = journeys.retained(i.id);
         if (retained != null) { loadedPoints = retained.points; loadedGroups = retained.groups; loadedRoutes = retained.routes; loadedTrack = retained.track; }
         Waypoint loadedDeath = loadedPoints.stream().filter(w -> w.deathPending && "death".equals(w.type)).max(Comparator.comparingLong(w -> w.createdAt)).orElse(null);
         if (!Objects.equals(instanceId(), i.id)) MapChat.clearPreviews();
         resetInstance(); profile = p; instance = i; points = loadedPoints; groups = loadedGroups; routes = loadedRoutes; track = loadedTrack; pendingDeath = loadedDeath; dataError = null;
         knownPersonalWaypointIds.clear(); for (Waypoint point : points) if (point.id != null) knownPersonalWaypointIds.add(point.id);
-        activeJourney = retained != null ? retained : loadedJourney;
-        unsavedJourneys.put(i.id, activeJourney);
+        journeys.activate(i.id, retained != null ? retained : loadedJourney);
         if (loadedDeath != null) deathTracker.restore(loadedDeath.id.startsWith("death:") ? loadedDeath.id.substring(6) : loadedDeath.id);
         waypointRevision++;
         track.disconnect(); terrainReady = terrain.activateResult(i.id, dimension).success();
@@ -533,7 +501,7 @@ public final class MapClient implements ClientBridge {
         return saveWaypointEdits(false);
     }
     private boolean saveWaypointEdits(boolean includeGroups) {
-        boolean saved = saveJourneyParts(instance.id, activeJourney, includeGroups ? 2 : 1);
+        boolean saved = journeys.saveActiveParts(instance.id, includeGroups ? 2 : 1);
         if (saved) waypointRevision++;
         else notify("yangworldmap.client.waypoint_write_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
         return saved;
@@ -616,7 +584,7 @@ public final class MapClient implements ClientBridge {
             else unsavedDeaths.add(instance.id);
             pendingDeath = null;
         } else if (ticks % 20 == 0 && unsavedDeaths.contains(instance.id)) {
-            if (activeJourney == null || !activeJourney.failed[0] || saveAllWaypoints()) unsavedDeaths.remove(instance.id);
+            if (!journeys.hasFailed(0) || saveAllWaypoints()) unsavedDeaths.remove(instance.id);
         }
     }
     public void openSettings() { MapUi.openSettings(); }
@@ -631,168 +599,10 @@ public final class MapClient implements ClientBridge {
         ClientUi.toast(switch (kind.toLowerCase(Locale.ROOT)) { case "error" -> ToastKind.ERROR; case "warning" -> ToastKind.WARNING; case "success" -> ToastKind.SUCCESS; default -> ToastKind.INFO; }, Component.translatable(title), Component.literal(Objects.toString(message,"")));
     }
     public void report(String title, Exception ex) { YangWorldMap.LOGGER.error(title,ex); notify(title,Objects.toString(ex.getMessage(),ex.getClass().getSimpleName()),"error"); }
-    private void saveJourneyPartData(String id, int part, List<Waypoint> wp, List<WaypointManager.Group> grp,
-                                     List<Route> rte, Track trk) throws IOException {
-        switch (part) {
-            case 0 -> data.saveWaypoints(id, persistentWaypoints(wp));
-            case 1 -> data.saveGroups(id, grp);
-            case 2 -> data.saveRoutes(id, rte);
-            case 3 -> data.saveTrack(id, trk);
-            default -> throw new IllegalArgumentException("Unknown journey part: " + part);
-        }
-    }
-    private boolean saveJourneyPart(String id, Journey journey, int part) {
-        long version = journey.versions[part];
-        if (!journey.failed[part] && journey.saved[part] == version) return true;
-        try {
-            saveJourneyPartData(id, part, journey.points, journey.groups, journey.routes, journey.track);
-            journey.saved[part] = version; journey.failed[part] = false;
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            journey.failed[part] = true;
-            YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex);
-            return false;
-        }
-    }
-    private boolean saveJourneyParts(String id, Journey journey, int count) {
-        awaitJourneyWrite();
-        try {
-            data.verifyInstance(id);
-        } catch (IOException | RuntimeException ex) {
-            YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex);
-            return false;
-        }
-        boolean saved = true;
-        for (int part = 0; part < count; part++) saved &= saveJourneyPart(id, journey, part);
-        return saved;
-    }
-    private void drainJourneyCallbacks() {
-        Runnable cb;
-        while ((cb = completedJourneyCallbacks.poll()) != null) cb.run();
-    }
-    private void awaitJourneyWrite() {
-        Future<?> pending = activeJourneyWrite;
-        if (pending != null && !pending.isDone()) {
-            try { pending.get(); }
-            catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
-            catch (Exception ex) { YangWorldMap.LOGGER.warn("Background journey save failed", ex); }
-        }
-        drainJourneyCallbacks();
-    }
-    static List<Waypoint> persistentWaypoints(List<Waypoint> src) {
-        List<Waypoint> copy = new ArrayList<>(src.size());
-        for (Waypoint w : src) {
-            if (w == null) { copy.add(null); continue; }
-            if ("temporary".equals(w.type)) continue;
-            copy.add(w.copy());
-        }
-        return copy;
-    }
-    private static List<Waypoint> snapshotWaypoints(List<Waypoint> src) {
-        List<Waypoint> copy = new ArrayList<>(src.size());
-        for (Waypoint w : src) copy.add(w == null ? null : w.copy());
-        return copy;
-    }
-    private static List<WaypointManager.Group> snapshotGroups(List<WaypointManager.Group> src) {
-        List<WaypointManager.Group> copy = new ArrayList<>(src.size());
-        for (WaypointManager.Group g : src) {
-            if (g == null) { copy.add(null); continue; }
-            WaypointManager.Group ng = new WaypointManager.Group(g.name);
-            ng.enabled = g.enabled;
-            copy.add(ng);
-        }
-        return copy;
-    }
-    private static List<Route> snapshotRoutes(List<Route> src) {
-        List<Route> copy = new ArrayList<>(src.size());
-        for (Route r : src) {
-            if (r == null) { copy.add(null); continue; }
-            Route nr = new Route();
-            nr.id = r.id;
-            nr.name = r.name;
-            nr.current = r.current;
-            nr.points = snapshotWaypoints(r.points);
-            copy.add(nr);
-        }
-        return copy;
-    }
-    private static Track snapshotTrack(Track src) {
-        Track copy = new Track();
-        copy.enabled = src.enabled;
-        copy.maxPoints = src.maxPoints;
-        List<List<Track.Point>> segs = new ArrayList<>(src.segments.size());
-        for (List<Track.Point> seg : src.segments) segs.add(new ArrayList<>(seg));
-        copy.segments = segs;
-        return copy;
-    }
-    private void persistJourneyAsync() {
-        drainJourneyCallbacks();
-        Future<?> pending = activeJourneyWrite;
-        if (pending != null && !pending.isDone()) return;
-        List<Runnable> tasks = new ArrayList<>();
-        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) {
-            String id = entry.getKey();
-            Journey journey = entry.getValue();
-            if (!journey.dirty() || (journey == activeJourney && dataError != null)) continue;
-            long[] snapVersions = journey.versions.clone();
-            boolean[] snapFailed = journey.failed.clone();
-            long[] snapSaved = journey.saved.clone();
-            // Deep-copy dirty payloads on the client thread so background serialization is race-free.
-            List<Waypoint> wpSnap = (snapFailed[0] || snapSaved[0] != snapVersions[0]) ? snapshotWaypoints(journey.points) : null;
-            List<WaypointManager.Group> grpSnap = (snapFailed[1] || snapSaved[1] != snapVersions[1]) ? snapshotGroups(journey.groups) : null;
-            List<Route> rteSnap = (snapFailed[2] || snapSaved[2] != snapVersions[2]) ? snapshotRoutes(journey.routes) : null;
-            Track trackSnap = (snapFailed[3] || snapSaved[3] != snapVersions[3]) ? snapshotTrack(journey.track) : null;
-            if (wpSnap == null && grpSnap == null && rteSnap == null && trackSnap == null) continue;
-            tasks.add(() -> {
-                try {
-                    data.verifyInstance(id);
-                } catch (IOException | RuntimeException ex) {
-                    YangWorldMap.LOGGER.warn("Async map edits retained for retry: {}", id, ex);
-                    return;
-                }
-                boolean[] ok = new boolean[4];
-                boolean[] attempted = {wpSnap != null, grpSnap != null, rteSnap != null, trackSnap != null};
-                for (int part = 0; part < 4; part++) {
-                    if (!attempted[part]) continue;
-                    try { saveJourneyPartData(id, part, wpSnap, grpSnap, rteSnap, trackSnap); ok[part] = true; }
-                    catch (IOException | RuntimeException ex) { YangWorldMap.LOGGER.warn("Async journey save part {} failed: {}", part, id, ex); }
-                }
-                completedJourneyCallbacks.add(() -> {
-                    for (int part = 0; part < 4; part++) {
-                        if (!attempted[part]) continue;
-                        if (ok[part]) {
-                            if (journey.saved[part] < snapVersions[part]) journey.saved[part] = snapVersions[part];
-                            if (journey.versions[part] == snapVersions[part]) journey.failed[part] = false;
-                        } else {
-                            journey.failed[part] = true;
-                        }
-                    }
-                    if (!journey.dirty() && journey != activeJourney) unsavedJourneys.remove(id, journey);
-                });
-            });
-        }
-        if (tasks.isEmpty()) return;
-        try {
-            activeJourneyWrite = journeyIo.submit(() -> { for (Runnable task : tasks) task.run(); });
-        } catch (RejectedExecutionException ignored) { }
-    }
-    private boolean persistJourney(String id, Journey journey) {
-        awaitJourneyWrite();
-        if (journey.dirty()) {
-            if (journey == activeJourney && dataError != null) return false;
-            if (!saveJourneyParts(id, journey, journey.saved.length)) return false;
-        }
-        if (journey != activeJourney) unsavedJourneys.remove(id, journey);
-        return true;
-    }
-    private void persistJourney() {
-        awaitJourneyWrite();
-        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) persistJourney(entry.getKey(), entry.getValue());
-    }
+    private void persistJourney() { journeys.persistAll(dataError != null); }
     public void saveJourney() { persistJourney(); }
     public void shutdown() {
-        persistJourney();
-        journeyIo.shutdown();
+        journeys.shutdown(dataError != null);
         terrain.close();
         if (!settings.isReadOnly()) {
             try { settings.save(); }

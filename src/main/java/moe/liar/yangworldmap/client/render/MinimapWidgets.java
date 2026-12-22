@@ -204,7 +204,7 @@ final class MinimapWidgets {
             drawMinimapRadarAndTeam(overlayBatch, r, b, m, view, d, pos, zoom, circle, angle, cosA, sinA, cxCenter, cyCenter, mapLimit, partialTick, alpha);
             overlayBatch.flushAll(r);
             double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(partialTick);
-            MapOverlayRenderer.playerMarker(overlayBatch, r, b, cxCenter, cyCenter, playerYaw, alpha);
+            MapMarkerPrimitives.playerMarker(overlayBatch, r, b, cxCenter, cyCenter, playerYaw, alpha);
             overlayBatch.flushAll(r);
             r.popClip();
             if (MapWidgets.bool(m, "minimap.showFrame", d)) frame(r, b, circle, alpha);
@@ -348,7 +348,7 @@ final class MinimapWidgets {
                     continue;
                 }
                 int wpAlpha = dw.crossDimension() ? Math.min(alpha, 200) : alpha;
-                MapOverlayRenderer.waypointMarker(overlayBatch, r, w, cxCenter + px, cyCenter + py, w == target ? 9 : 8, wpAlpha, w == target, dw.crossDimension());
+                MapMarkerPrimitives.waypointMarker(overlayBatch, r, w, cxCenter + px, cyCenter + py, w == target ? 9 : 8, wpAlpha, w == target, dw.crossDimension());
                 if (!dw.crossDimension() && w.y != null && pos.y() != null && Math.abs(w.y - pos.y()) > 4) {
                     int direction = w.y > pos.y() ? -1 : 1;
                     overlayBatch.line(b, cxCenter + px + 7, cyCenter + py, cxCenter + px + 7, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, wpAlpha));
@@ -375,7 +375,7 @@ final class MinimapWidgets {
                     double px = dx * cosA - dz * sinA;
                     double py = dx * sinA + dz * cosA;
                     if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) > limit) continue;
-                    MapOverlayRenderer.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha, angle, showAvatars, showHeightDiff);
+                    MapMarkerPrimitives.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha, angle, showAvatars, showHeightDiff);
                     if (!MapWidgets.radarNames(showRadarNames, showPlayerNames, contact.category()) || contact.name() == null || contact.name().isBlank()) continue;
                     String name = contact.name();
                     int nw = r.textWidth(name);
@@ -405,7 +405,7 @@ final class MinimapWidgets {
                     double px = dx * cosA - dz * sinA;
                     double py = dx * sinA + dz * cosA;
                     if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) <= limit) {
-                        MapOverlayRenderer.renderTeamAvatar(overlayBatch, r, contact.id(), contact.name(), cxCenter + px, cyCenter + py, alpha);
+                        MapMarkerPrimitives.renderTeamAvatar(overlayBatch, r, contact.id(), contact.name(), cxCenter + px, cyCenter + py, alpha);
                     }
                 }
             }

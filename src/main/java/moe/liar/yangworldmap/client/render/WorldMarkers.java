@@ -175,7 +175,7 @@ public final class WorldMarkers {
             String vertical=entry.crossDimension?"":w.y==null?" ?":w.y>playerY+4?" ↑":w.y<playerY-4?" ↓":"";
             double dotFwd=distance>0?(dx*forward.x+dy*forward.y+dz*forward.z)/distance:-1;
             boolean aimed=dotFwd>=aimCos;
-            String symbol=MapOverlayRenderer.waypointBadgeSymbol(w);
+            String symbol=MapMarkerPrimitives.waypointBadgeSymbol(w);
             String dimTag=entry.crossDimension?" ["+UiLabels.dimension(w.dimension)+"]":"";
             String label=symbol+vertical+(w==target || aimed || showAllNames?" "+w.name+dimTag+"  "+Math.round(distance)+"m":"");
             if(stackOffsets[i]>0) {
