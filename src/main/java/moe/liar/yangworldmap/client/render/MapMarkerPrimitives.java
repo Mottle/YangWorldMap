@@ -130,8 +130,8 @@ final class MapMarkerPrimitives {
         batch.rect(ax + 2f, row2, 1f, 1f, color);
     }
 
-    static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
-                            MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension,
+    static void radarMarker(GuiQuadBatch batch,
+                            MapClient m, RadarContact contact, double x, double y, Double playerY,
                             int hudAlpha, double mapRotationRadians, boolean showAvatars, boolean showHeightDiff) {
         if (hudAlpha <= 0) return;
         Double py = playerY;
@@ -239,7 +239,7 @@ final class MapMarkerPrimitives {
         return facingPointerGeometry(cx, cy, Math.toRadians(yaw), 5.0, 5.5, -0.5, 4.0, 4.0, -0.2, 2.6);
     }
 
-    static void playerMarker(GuiQuadBatch batch, UiRenderContext r, PixelRect clip, double x, double y, double yaw, int alpha) {
+    static void playerMarker(GuiQuadBatch batch, PixelRect clip, double x, double y, double yaw, int alpha) {
         if (alpha <= 0) return;
         EntityIconResolver.EntityIcon icon = EntityIconResolver.resolve(Minecraft.getInstance().player);
         if (icon == null) {

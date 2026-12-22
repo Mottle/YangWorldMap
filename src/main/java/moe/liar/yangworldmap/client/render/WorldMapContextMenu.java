@@ -67,7 +67,8 @@ final class WorldMapContextMenu {
 
     static boolean validMenu(WidgetContext c, MapViewState s, MapClient m, Object session) {
         if (!s.ownsContextMenu(session)) return false;
-        if (!(c.state("map.menuContext") instanceof MenuContext menu) || m == null || !m.active() || m.terrain() == null
+        MenuContext menu = WorldMapCanvasWidget.nodeState(c).menuContext;
+        if (menu == null || m == null || !m.active() || m.terrain() == null
                 || menu.client() != m || menu.terrain() != m.terrain() || menu.level() != Minecraft.getInstance().level
                 || menu.generation() != connectionGeneration() || !Objects.equals(menu.instance(), m.instanceId())
                 || !Objects.equals(menu.dimension(), MapWidgets.dim(s, m)) || menu.layer() != s.layer
@@ -83,36 +84,35 @@ final class WorldMapContextMenu {
     }
 
     private static int menuHeaderHeight(MenuContext target) {
-        return target != null && target.waypoint() == null ? 24 : 14;
+        return target.waypoint() == null ? 24 : 14;
     }
 
-    private static String[] menuActions(WidgetContext c, MapViewState s) {
-        MenuContext target = (MenuContext) c.state("map.menuContext");
-        MapClient m = target == null ? MapClient.get() : target.client();
+    private static String[] menuActions(MenuContext target) {
+        MapClient m = target.client();
         List<String> list = new ArrayList<>();
-        if (target != null && target.waypoint() != null) {
+        if (target.waypoint() != null) {
             if (target.personal()) {
                 list.add("edit");
-                if (m != null && m.canTeleport(target.waypoint())) list.add("teleport");
+                if (m.canTeleport(target.waypoint())) list.add("teleport");
                 list.add("hide");
                 list.add("delete");
                 list.add("share");
             } else {
-                if (m != null && m.canTeleport(target.waypoint())) list.add("teleport");
+                if (m.canTeleport(target.waypoint())) list.add("teleport");
                 list.add("share");
             }
-        } else if (target != null) {
+        } else {
             list.add("create");
             list.add("create_temporary");
-            if (m != null && m.canTeleport(target.dimension(), target.x(), 0.0, target.z())) list.add("teleport");
+            if (m.canTeleport(target.dimension(), target.x(), 0.0, target.z())) list.add("teleport");
             list.add("-");
             list.add("copy_coordinates");
             list.add("share");
-            if (!target.isometric() && m != null && MapWidgets.bool(m, "export.enabled", target.dimension())) {
+            if (!target.isometric() && MapWidgets.bool(m, "export.enabled", target.dimension())) {
                 list.add("export_selection");
             }
             if (target.multiSelection()) list.add("clear_chunk_selection");
-            if (m != null && (m.canClaimChunks() || m.canForceloadChunks())) {
+            if (m.canClaimChunks() || m.canForceloadChunks()) {
                 list.add("-");
                 if (m.canClaimChunks()) {
                     list.add("claim_chunks");
@@ -130,7 +130,7 @@ final class WorldMapContextMenu {
     }
 
     private static Component menuLabel(String action, MenuContext target) {
-        if ("refresh_chunk".equals(action) && target != null && target.chunkCount() > 1) {
+        if ("refresh_chunk".equals(action) && target.chunkCount() > 1) {
             return Component.translatable("yangworldmap.ui.refresh_chunks", target.chunkCount());
         }
         return Component.translatable("yangworldmap.ui." + action);
@@ -177,7 +177,7 @@ final class WorldMapContextMenu {
                      Consumer<MouseButtonEvent> onRightClickOutside) {
         var point = c.screenPoint(x, y);
         Object session = new Object();
-        c.putState("map.menuSession", session);
+        WorldMapCanvasWidget.nodeState(c).menuSession = session;
         s.openContextMenu(session, () -> c.view().popups().close());
         c.view().popups().open(new PixelRect(MapWidgets.ir(point.x()), MapWidgets.ir(point.y()), 1, 1), new PopupLayer.PopupContent() {
             private double mouseX = Double.NaN, mouseY = Double.NaN;
@@ -186,24 +186,25 @@ final class WorldMapContextMenu {
 
             @Override
             public int measureWidth(Font font, int cellSize) {
-                MenuContext target = (MenuContext) c.state("map.menuContext");
+                MenuContext target = WorldMapCanvasWidget.nodeState(c).menuContext;
                 int width = 168;
                 if (target != null) {
                     width = Math.max(width, font.width(menuHeaderPrimary(target)) + 16);
                     String sub = menuHeaderSecondary(target);
                     if (!sub.isEmpty()) width = Math.max(width, font.width(sub) + 16);
-                }
-                for (String action : menuActions(c, s)) {
-                    if ("-".equals(action)) continue;
-                    width = Math.max(width, font.width(menuLabel(action, target)) + 20);
+                    for (String action : menuActions(target)) {
+                        if ("-".equals(action)) continue;
+                        width = Math.max(width, font.width(menuLabel(action, target)) + 20);
+                    }
                 }
                 return Math.min(250, width);
             }
 
             @Override
             public int measureHeight(Font font, int cellSize) {
-                MenuContext target = (MenuContext) c.state("map.menuContext");
-                return menuHeaderHeight(target) + 2 + menuContentHeight(menuActions(c, s));
+                MenuContext target = WorldMapCanvasWidget.nodeState(c).menuContext;
+                if (target == null) return 0;
+                return menuHeaderHeight(target) + 2 + menuContentHeight(menuActions(target));
             }
 
             @Override
@@ -213,14 +214,14 @@ final class WorldMapContextMenu {
                 r.fill(menu.x() + 2, menu.y() + 2, menu.width(), menu.height(), 0x60000000);
                 r.fill(menu, 0xf01b1e23);
                 r.outline(menu, 1, 0xff3c424c);
-                MenuContext target = (MenuContext) c.state("map.menuContext");
+                MenuContext target = WorldMapCanvasWidget.nodeState(c).menuContext;
                 int headerH = menuHeaderHeight(target);
                 r.text(r.ellipsize(menuHeaderPrimary(target), menu.width() - 10), menu.x() + 5, menu.y() + 4, 0xffd0d7e2, false);
                 if (headerH > 16) {
                     r.text(r.ellipsize(menuHeaderSecondary(target), menu.width() - 10), menu.x() + 5, menu.y() + 14, 0xff8e98a8, false);
                 }
                 r.fill(menu.x() + 1, menu.y() + headerH - 1, menu.width() - 2, 1, 0xff3c424c);
-                String[] actions = menuActions(c, s);
+                String[] actions = menuActions(target);
                 int bodyTop = menu.y() + headerH;
                 int bodyHeight = Math.max(0, menu.bottom() - bodyTop - 2);
                 int contentHeight = menuContentHeight(actions);
@@ -237,7 +238,7 @@ final class WorldMapContextMenu {
                         continue;
                     }
                     PixelRect row = new PixelRect(menu.x() + 1, yPos, menu.width() - (maxScroll > 0 ? 6 : 2), MENU_ROW);
-                    boolean disabled = "teleport".equals(action) && target != null && target.waypoint() == null && target.liveY() == null;
+                    boolean disabled = "teleport".equals(action) && target.waypoint() == null && target.liveY() == null;
                     if (!disabled && insideBody && row.contains(mouseX, mouseY)) r.fill(row, 0x40f2b33d);
                     boolean danger = "delete".equals(action);
                     int textColor = disabled ? 0xff707885 : danger ? 0xffff7070 : 0xffe9edf5;
@@ -264,9 +265,10 @@ final class WorldMapContextMenu {
             public boolean mouseScrolled(double mx, double my, double sx, double sy, PixelRect bounds) {
                 if (sy == 0) return true;
                 PixelRect menu = bounds != null && bounds.height() > 0 ? bounds : lastMenu;
-                MenuContext target = (MenuContext) c.state("map.menuContext");
+                MenuContext target = WorldMapCanvasWidget.nodeState(c).menuContext;
+                if (target == null) return true;
                 int bodyHeight = Math.max(0, menu.height() - menuHeaderHeight(target) - 2);
-                int maxScroll = Math.max(0, menuContentHeight(menuActions(c, s)) - bodyHeight);
+                int maxScroll = Math.max(0, menuContentHeight(menuActions(target)) - bodyHeight);
                 scrollY = Math.max(0, Math.min(maxScroll, scrollY - (int) Math.round(sy * MENU_ROW)));
                 return true;
             }
@@ -295,13 +297,13 @@ final class WorldMapContextMenu {
 
     private static boolean menuClick(WidgetContext c, MapClient m, MapViewState s, PixelRect menu, double x, double y, int scrollY) {
         if (!menu.contains(x, y)) return false;
-        MenuContext target = (MenuContext) c.state("map.menuContext");
+        MenuContext target = WorldMapCanvasWidget.nodeState(c).menuContext;
         if (target == null) return false;
         int headerH = menuHeaderHeight(target);
         int bodyTop = menu.y() + headerH;
         if (y < bodyTop || y >= menu.bottom() - 2) return true;
         int offset = (int) (y - bodyTop) + Math.max(0, scrollY);
-        String[] actions = menuActions(c, s);
+        String[] actions = menuActions(target);
         int item = -1;
         int cur = 0;
         for (int i = 0; i < actions.length; i++) {

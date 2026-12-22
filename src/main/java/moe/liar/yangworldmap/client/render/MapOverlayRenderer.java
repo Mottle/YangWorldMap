@@ -17,7 +17,6 @@ import moe.liar.yangworldmap.terrain.MapTile;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import net.minecraft.client.Minecraft;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -102,21 +101,12 @@ final class MapOverlayRenderer {
 
     static double scaleForDimension(MapClient m, String d) {
         if (m != null && m.terrain() != null && d != null) {
-            try {
-                var meta = m.terrain().dimensionMetadata(d);
-                if (meta != null && Double.isFinite(meta.coordinateScale()) && meta.coordinateScale() > 0) {
-                    return meta.coordinateScale();
-                }
-            } catch (IOException ignored) { }
+            var meta = m.terrain().dimensionMetadata(d);
+            if (meta != null && Double.isFinite(meta.coordinateScale()) && meta.coordinateScale() > 0) {
+                return meta.coordinateScale();
+            }
         }
         return MapProjection.fallbackCoordinateScale(d);
-    }
-
-    static String convertedCoords(MapClient m, String d, double x, double z) {
-        String target = MapProjection.counterpartDimension(d);
-        if (target == null) return "";
-        double factor = scaleForDimension(m, d) / scaleForDimension(m, target);
-        return String.format(Locale.ROOT, "%d, %d", MapWidgets.floor(x * factor), MapWidgets.floor(z * factor));
     }
 
     /**
@@ -403,7 +393,7 @@ final class MapOverlayRenderer {
             for (RadarContact contact : m.radar(pt)) {
                 double[] p = MapWidgets.point(b, s, contact.x(), contact.z(), contact.y());
                 if (!b.contains(p[0], p[1])) continue;
-                MapMarkerPrimitives.radarMarker(batch, r, m, contact, p[0], p[1], playerY, d, 255, 0.0, showAvatars, showHeightDiff);
+                MapMarkerPrimitives.radarMarker(batch, m, contact, p[0], p[1], playerY, 255, 0.0, showAvatars, showHeightDiff);
                 if (Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 7) {
                     String label = MapMarkerPrimitives.formatEntityLabel(m, d, contact);
                     if (playerPos != null) {
@@ -456,7 +446,7 @@ final class MapOverlayRenderer {
                 double dy = v[0] + v[1];
                 yaw = Math.toDegrees(Math.atan2(-dx, dy));
             }
-            MapMarkerPrimitives.playerMarker(batch, r, b, p[0], p[1], yaw, 255);
+            MapMarkerPrimitives.playerMarker(batch, b, p[0], p[1], yaw, 255);
             batch.flushAll(r);
         }
     }

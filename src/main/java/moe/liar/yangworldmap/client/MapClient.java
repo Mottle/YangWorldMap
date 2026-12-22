@@ -174,8 +174,8 @@ public final class MapClient implements ClientBridge {
             if(dimensionModes.size()>=256)dimensionModes.clear();cached=new CachedModes(json,Map.copyOf(modes));dimensionModes.put(key,cached);
         }
         String selected=cached.modes().get(dim);if(selected!=null)return selected;
-        try { var info=terrain.dimensionMetadata(dim); if(info!=null && Set.of("surface","cave").contains(info.defaultMode())) return info.defaultMode(); }
-        catch(IOException ignored) { }
+        var info = terrain.dimensionMetadata(dim);
+        if (info != null && Set.of("surface", "cave").contains(info.defaultMode())) return info.defaultMode();
         if(minecraft.level!=null && dim.equals(dimension))return minecraft.level.dimensionType().hasCeiling()?"cave":"surface";
         return "surface";
     }

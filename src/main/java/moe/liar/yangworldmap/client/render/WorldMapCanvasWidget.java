@@ -48,6 +48,24 @@ final class WorldMapCanvasWidget implements WidgetType {
                          boolean dragged, boolean selecting, int startChunkX, int startChunkZ,
                          long lastDragNanos, double velX, double velZ) {}
 
+    static final class CanvasNodeState {
+        Press press;
+        Long hoverRegion;
+        Long hoverSince;
+        long cursorSampleAt;
+        boolean cursorSampled;
+        IsoPickKey isoPickKey;
+        WorldMapContextMenu.MenuContext menuContext;
+        Object menuSession;
+    }
+
+    static CanvasNodeState nodeState(WidgetContext c) {
+        if (c.state("map.canvasState") instanceof CanvasNodeState ns) return ns;
+        CanvasNodeState ns = new CanvasNodeState();
+        c.putState("map.canvasState", ns);
+        return ns;
+    }
+
     private record IsoPickKey(String dim, double mx, double my, double cx, double cz, double zoom,
                               int orientation, double heightScale, int layer, long dataRev) {}
 
@@ -100,23 +118,24 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.cursorDimension = dimension;
         MapColumn column = m.terrain().cachedColumn(dimension, s.displayedLayer(), MapWidgets.floor(p[0]), MapWidgets.floor(p[1]));
         s.cursorY = column == null ? null : Double.valueOf(p.length > 2 ? p[2] : (double) column.height());
+        CanvasNodeState ns = nodeState(c);
         if (column != null) {
             s.cursorStatus = "recorded";
-            c.putState("map.hoverRegion", null);
-            c.putState("map.hoverSince", null);
+            ns.hoverRegion = null;
+            ns.hoverSince = null;
         } else {
             int rx = Math.floorDiv(MapWidgets.floor(p[0]), 512);
             int rz = Math.floorDiv(MapWidgets.floor(p[1]), 512);
             TerrainEngine.RegionState state = m.terrain().regionState(dimension, s.displayedLayer(), rx, rz);
             s.cursorStatus = state.name().toLowerCase(Locale.ROOT);
             if ((state == TerrainEngine.RegionState.RECORDED || state == TerrainEngine.RegionState.UNKNOWN)
-                    && !(c.state("map.press") instanceof Press press && press.dragged())) {
+                    && !(ns.press != null && ns.press.dragged())) {
                 long regionKey = ((long) rx << 32) | (rz & 0xffffffffL);
                 long now = System.nanoTime();
-                if (!Long.valueOf(regionKey).equals(c.state("map.hoverRegion"))) {
-                    c.putState("map.hoverRegion", regionKey);
-                    c.putState("map.hoverSince", now);
-                } else if (c.state("map.hoverSince") instanceof Long since && now - since >= 150_000_000L) {
+                if (!Long.valueOf(regionKey).equals(ns.hoverRegion)) {
+                    ns.hoverRegion = regionKey;
+                    ns.hoverSince = now;
+                } else if (ns.hoverSince != null && now - ns.hoverSince >= 150_000_000L) {
                     m.terrain().prefetchRegion(dimension, s.displayedLayer(), rx, rz);
                 }
             }
@@ -125,12 +144,13 @@ final class WorldMapCanvasWidget implements WidgetType {
 
     @Override
     public void unmounted(WidgetContext c) {
-        if (MapWidgets.state(c).ownsContextMenu(c.state("map.menuSession"))) {
+        CanvasNodeState ns = nodeState(c);
+        if (MapWidgets.state(c).ownsContextMenu(ns.menuSession)) {
             MapWidgets.state(c).closeContextMenu();
         }
+        c.putState("map.canvasState", null);
         suspendOrCloseIso(c);
-        if (c.state("map.flatPins") instanceof MapOverlayRenderer.FlatPins pins) pins.close();
-        c.putState("map.flatPins", null);
+        closeFlatPins(c);
         clearCursor(MapWidgets.state(c), null, "outside");
     }
 
@@ -191,7 +211,8 @@ final class WorldMapCanvasWidget implements WidgetType {
         s.advanceZoom();
         String focusedId = c.view() == null ? null : c.view().focusedNodeId();
         boolean textFocus = "search".equals(focusedId) || "manager_path".equals(focusedId);
-        if (!textFocus && !s.contextMenuOpen() && !s.showHelp && !(c.state("map.press") instanceof Press press && press.dragged())) {
+        CanvasNodeState ns = nodeState(c);
+        if (!textFocus && !s.contextMenuOpen() && !s.showHelp && !(ns.press != null && ns.press.dragged())) {
             double panX = (MapKeys.isHeld("pan_right") ? 1 : 0) - (MapKeys.isHeld("pan_left") ? 1 : 0);
             double panY = (MapKeys.isHeld("pan_down") ? 1 : 0) - (MapKeys.isHeld("pan_up") ? 1 : 0);
             s.advanceMotion(panX, panY);
@@ -226,22 +247,23 @@ final class WorldMapCanvasWidget implements WidgetType {
         UiRenderContext r = c.render();
         r.pushClip(b);
         long now = System.nanoTime();
-        Object last = c.state("map.cursorSample");
         if (!b.contains(c.mouseX(), c.mouseY())) {
             clearCursor(s, d, "outside");
-            c.putState("map.isoPickKey", null);
+            ns.isoPickKey = null;
         } else if (s.isometric) {
             IsoPickKey pickKey = new IsoPickKey(d, c.mouseX(), c.mouseY(), s.centerX, s.centerZ,
                     s.zoom, s.orientation, s.heightScale, s.displayedLayer(), m.terrain().dataRevision());
-            if (!pickKey.equals(c.state("map.isoPickKey"))
-                    && (!Objects.equals(s.cursorDimension, d) || !(last instanceof Long time) || now - time >= 50_000_000L)) {
+            if (!pickKey.equals(ns.isoPickKey)
+                    && (!Objects.equals(s.cursorDimension, d) || !ns.cursorSampled || now - ns.cursorSampleAt >= 50_000_000L)) {
                 updateCursor(c, m, s, d, c.mouseX(), c.mouseY());
-                c.putState("map.cursorSample", now);
-                c.putState("map.isoPickKey", pickKey);
+                ns.cursorSampleAt = now;
+                ns.cursorSampled = true;
+                ns.isoPickKey = pickKey;
             }
         } else {
             updateCursor(c, m, s, d, c.mouseX(), c.mouseY());
-            c.putState("map.cursorSample", now);
+            ns.cursorSampleAt = now;
+            ns.cursorSampled = true;
         }
         if (s.isometric) {
             closeFlatPins(c);
@@ -392,11 +414,11 @@ final class WorldMapCanvasWidget implements WidgetType {
                     int cx = Math.floorDiv(MapWidgets.floor(p[0]), 16);
                     int cz = Math.floorDiv(MapWidgets.floor(p[1]), 16);
                     s.setChunkSelection(d, cx, cz, cx, cz);
-                    c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), false, false, true, cx, cz, System.nanoTime(), 0, 0));
+                    nodeState(c).press = new Press(e.x(), e.y(), e.x(), e.y(), false, false, true, cx, cz, System.nanoTime(), 0, 0);
                     return true;
                 }
             }
-            c.putState("map.press", new Press(e.x(), e.y(), e.x(), e.y(), doubleClick, false, false, 0, 0, System.nanoTime(), 0, 0));
+            nodeState(c).press = new Press(e.x(), e.y(), e.x(), e.y(), doubleClick, false, false, 0, 0, System.nanoTime(), 0, 0);
             return true;
         }
         if (e.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
@@ -435,10 +457,10 @@ final class WorldMapCanvasWidget implements WidgetType {
             s.menuBlockX = bx;
             s.menuBlockZ = bz;
             if (!c.fire("contextMenu", new Coordinates.Position(p[0], contextY, p[1], d))) {
-                c.putState("map.menuContext", new WorldMapContextMenu.MenuContext(
+                nodeState(c).menuContext = new WorldMapContextMenu.MenuContext(
                         m, m.terrain(), Minecraft.getInstance().level, WorldMapContextMenu.connectionGeneration(), m.instanceId(), d,
                         s.layer, s.mode, s.isometric, p[0], contextY, p[1], selected, selected != null && m.waypoints().contains(selected),
-                        minCx, minCz, maxCx, maxCz, biome, claimLabel, multi));
+                        minCx, minCz, maxCx, maxCz, biome, claimLabel, multi);
                 WorldMapContextMenu.open(c, s, e.x(), e.y(), ev -> mousePressed(c, ev, false));
             }
             return true;
@@ -448,8 +470,10 @@ final class WorldMapCanvasWidget implements WidgetType {
 
     @Override
     public boolean mouseReleased(WidgetContext c, MouseButtonEvent e) {
-        if (e.button() != InputConstants.MOUSE_BUTTON_LEFT || !(c.state("map.press") instanceof Press press)) return false;
-        c.putState("map.press", null);
+        CanvasNodeState ns = nodeState(c);
+        if (e.button() != InputConstants.MOUSE_BUTTON_LEFT || ns.press == null) return false;
+        Press press = ns.press;
+        ns.press = null;
         if (press.selecting()) return true;
         MapClient m = MapClient.get();
         MapViewState s = MapWidgets.state(c);
@@ -482,7 +506,9 @@ final class WorldMapCanvasWidget implements WidgetType {
         double stepDx = dx;
         double stepDy = dy;
         long nowNanos = System.nanoTime();
-        if (c.state("map.press") instanceof Press press) {
+        CanvasNodeState ns = nodeState(c);
+        if (ns.press != null) {
+            Press press = ns.press;
             if (press.selecting()) {
                 double[] p = MapOverlayRenderer.pick(c, m, s, e.x(), e.y());
                 if (p != null) {
@@ -490,7 +516,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                     int cz = Math.floorDiv(MapWidgets.floor(p[1]), 16);
                     s.setChunkSelection(MapWidgets.dim(s, m), press.startChunkX(), press.startChunkZ(), cx, cz);
                 }
-                c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), false, true, true, press.startChunkX(), press.startChunkZ(), nowNanos, 0, 0));
+                ns.press = new Press(press.x(), press.y(), e.x(), e.y(), false, true, true, press.startChunkX(), press.startChunkZ(), nowNanos, 0, 0);
                 return true;
             }
             if (!press.dragged() && Math.hypot(e.x() - press.x(), e.y() - press.y()) < 4.0) return true;
@@ -503,7 +529,7 @@ final class WorldMapCanvasWidget implements WidgetType {
             double instVz = (s.centerZ - prevZ) / dt;
             double velX = press.dragged() ? press.velX() * 0.45 + instVx * 0.55 : instVx;
             double velZ = press.dragged() ? press.velZ() * 0.45 + instVz * 0.55 : instVz;
-            c.putState("map.press", new Press(press.x(), press.y(), e.x(), e.y(), press.doubleClick(), true, false, 0, 0, nowNanos, velX, velZ));
+            ns.press = new Press(press.x(), press.y(), e.x(), e.y(), press.doubleClick(), true, false, 0, 0, nowNanos, velX, velZ);
             return true;
         }
         panByScreenDelta(s, stepDx, stepDy);

@@ -667,8 +667,8 @@ final class IsometricCache implements AutoCloseable {
         return false;
     }
     static boolean useLinearFilter(double zoom,int sourceLod) { return useLinearFilter(zoom,sourceLod,1); }
-    static boolean useLinearFilter(double zoom,int sourceLod,int guiScale) { return zoom*Math.max(1,guiScale)*(1<<sourceLod)<0.99; }
-    static boolean useMipmaps(double zoom,int sourceLod,int guiScale) { return zoom*Math.max(1,guiScale)*(1<<sourceLod)<0.5; }
+    static boolean useLinearFilter(double zoom,int sourceLod,int guiScale) { return MapWidgets.useLinearFilter(zoom, SIZE << sourceLod, guiScale); }
+    static boolean useMipmaps(double zoom,int sourceLod,int guiScale) { return MapWidgets.useMipmaps(zoom, SIZE << sourceLod, guiScale); }
     private void drawView(UiRenderContext out,PixelRect b,MapViewState s,View v,List<Selection> plan) {
         double[] center=IsometricRasterizer.project(s.centerX,s.centerZ,64,v.orientation,v.heightScale);
         double originX=b.x()+b.width()/2.0-center[0]*s.zoom, originY=b.y()+b.height()/2.0-center[1]*s.zoom;

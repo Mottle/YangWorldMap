@@ -194,15 +194,6 @@ public final class MapViewState {
         zoomStart=zoom; zoomTarget=target; zoomAt=System.nanoTime(); zoomActive=true;
     }
     public void setZoom(double value) { if (Double.isFinite(value)) { zoom = Math.max(minZoom(), Math.min(32, value)); zoomActive = false; } }
-    private static double dimensionCoordinateScale(MapClient client, String dim) {
-        if (client != null && client.terrain() != null && dim != null) {
-            try {
-                var meta = client.terrain().dimensionMetadata(dim);
-                if (meta != null && Double.isFinite(meta.coordinateScale()) && meta.coordinateScale() > 0) return meta.coordinateScale();
-            } catch (java.io.IOException ignored) { }
-        }
-        return MapProjection.fallbackCoordinateScale(dim);
-    }
     public void setDimension(String value) {
         if (java.util.Objects.equals(dimension,value)) return;
         closeContextMenu();
@@ -214,7 +205,7 @@ public final class MapViewState {
         if(saved!=null) { centerX=saved.x; centerZ=saved.z; zoom=saved.zoom; mode=saved.mode; layer=saved.layer; following=saved.following; }
         else {
             if (previous != null && Double.isFinite(centerX) && Double.isFinite(centerZ)) {
-                double ratio = dimensionCoordinateScale(client, previous) / Math.max(1e-6, dimensionCoordinateScale(client, value));
+                double ratio = MapOverlayRenderer.scaleForDimension(client, previous) / Math.max(1e-6, MapOverlayRenderer.scaleForDimension(client, value));
                 centerX = clampCoord(centerX * ratio); centerZ = clampCoord(centerZ * ratio);
             }
             following=false; layer=-1; mode="auto";
@@ -298,7 +289,7 @@ public final class MapViewState {
     public int displayedLayer() { return isometric || "surface".equals(mode) ? -1 : layer; }
     public moe.liar.yangworldmap.terrain.TerrainEngine.DimensionMetadata dimensionMetadata() {
         MapClient m=client(); if(m==null || m.terrain()==null) return null;
-        try { return m.terrain().dimensionMetadata(dimension==null?m.dimension():dimension); } catch(java.io.IOException e) { return null; }
+        return m.terrain().dimensionMetadata(dimension==null?m.dimension():dimension);
     }
     public void retryCursorRegion() {
         MapClient m=client(); if(m==null || m.terrain()==null || cursorX==null || cursorZ==null) return;

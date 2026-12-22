@@ -21,14 +21,14 @@ public final class MapWidgets {
 
     public static void register(RegisterUiEvent event) {
         event.registerWidget(new WorldMapCanvasWidget());
-        event.registerWidget(new MinimapWidgets.Minimap());
-        event.registerWidget(new MinimapWidgets.Preview());
-        event.registerWidget(new MinimapWidgets.Info());
+        event.registerWidget(new MinimapWidget());
+        event.registerWidget(new HudPreviewWidget());
+        event.registerWidget(new MinimapInfoWidget());
     }
 
     /** Releases the shared live minimap ring cache on disconnect. */
     public static void closeMinimapCache() {
-        MinimapWidgets.Minimap.closeSharedCache();
+        MinimapWidget.closeSharedCache();
     }
 
     /** Releases the shared live isometric cache on disconnect. */

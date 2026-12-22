@@ -37,9 +37,7 @@ public final class MapUi {
                                  long settingsRevision, String instance, String dimension) {}
     private static MinimapFitKey cachedFitKey;
     private static MinimapSizing.Fit cachedFit;
-    private static String scaleCacheKey = "";
-    private static long scaleCacheAt;
-    private static Double targetScale;
+    private static final com.google.gson.Gson PRETTY_GSON = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
     private static boolean sidebarOpen = false;
     private static final BindingSchema HUD_SCHEMA = BindingSchema.builder().value("information", String.class, false).value("opacity", Double.class, false).build();
     private static final BindingSchema NAV_SCHEMA = BindingSchema.builder().value("target", String.class, false).value("opacity", Double.class, false).build();
@@ -105,26 +103,55 @@ public final class MapUi {
                 .add(Ui.node("minimap", "yangworldmap:minimap_view").at(0, 0).size(160, 160))
                 .add(Ui.node("information","yangworldmap:minimap_info").at(0,160).size(160,24).bind("text","information").bind("opacity","opacity")).build();
     }
+    private static final class MapScreenState {
+        boolean previewSidebar;
+        String dimension;
+        String search = "";
+        String message = "";
+        String group = "";
+        long messageExpiresAt;
+        boolean hasMessageExpiry;
+        Object selectionView;
+
+        MapScreenState(String initialDimension) {
+            this.dimension = initialDimension;
+        }
+
+        void setMessage(String text) {
+            message = java.util.Objects.toString(text, "");
+            hasMessageExpiry = !message.isEmpty();
+            if (hasMessageExpiry) messageExpiresAt = System.nanoTime() + 4_000_000_000L;
+        }
+
+        String activeMessage() {
+            if (!message.isEmpty()) {
+                if (hasMessageExpiry && System.nanoTime() - messageExpiresAt >= 0) {
+                    message = "";
+                    hasMessageExpiry = false;
+                } else {
+                    return message;
+                }
+            }
+            return null;
+        }
+    }
+
     private static BindingContext mapBindings(boolean live) {
         MapViewState view = live ? STATE : new MapViewState();
-        boolean[] previewSidebar={false};
-        String[] dimension = {live && STATE.dimension != null ? STATE.dimension : live ? MapClient.get().dimension() : "minecraft:overworld"}, search={""}, message={""}, group={""};
-        long[] messageExpiresAt={0};
-        boolean[] hasMessageExpiry={false};
-        java.util.function.Consumer<String> setMessage = text -> { message[0] = java.util.Objects.toString(text, ""); hasMessageExpiry[0] = !message[0].isEmpty(); if (hasMessageExpiry[0]) messageExpiresAt[0] = System.nanoTime() + 4_000_000_000L; };
-        Object[] selectionView={null};
+        MapScreenState uiState = new MapScreenState(
+                live && STATE.dimension != null ? STATE.dimension : live ? MapClient.get().dimension() : "minecraft:overworld");
         if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; if(STATE.showHelp) sidebarOpen=false; STATE.sidebarOpen=sidebarOpen; }
         BindingContext manager=WaypointManagerUi.bindings(live, MapUi::openDocument,
                 moe.liar.yangworldmap.client.platform.UiWindows::closeActive,
                 MapUi::editWaypoint, () -> ExplorationUi.openPortals(STATE), () -> {
-                    if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; FallacyTableView.select(selectionView[0],"results",null); }
+                    if(live) { STATE.selectedWaypoint=null; STATE.hoveredWaypointId=null; FallacyTableView.select(uiState.selectionView,"results",null); }
                 }, true);
         @SuppressWarnings("unchecked") ItemSource<Waypoint> results=(ItemSource<Waypoint>)manager.source("waypoint_rows");
         @SuppressWarnings("unchecked") TreeSource<String> managerGroups=(TreeSource<String>)manager.treeSource("waypoint_groups");
         if(live) STATE.canvasSelection=(point,ui) -> {
             var current=net.minecraft.client.Minecraft.getInstance().gui.screen();
             if(!(current instanceof dev.fallacy.lib.ui.client.WindowHostScreen host) || host.window(MAP)==null || host.window(MAP).view()!=ui) return;
-            selectionView[0]=ui;
+            uiState.selectionView=ui;
             var client=MapClient.get();
             boolean personal=point!=null && point.deletedAt==0 && client!=null && client.waypoints().contains(point);
             if(!personal) {
@@ -135,7 +162,7 @@ public final class MapUi {
             results.version();
             if(results.items().stream().noneMatch(p -> java.util.Objects.equals(p.id,point.id))) {
                 if(manager.read("inTrash",Boolean.class)) manager.invoke("trash",new dev.fallacy.lib.ui.binding.ActionContext(ui,"canvas","select",null,null));
-                search[0]=""; manager.write("query",""); group[0]="";
+                uiState.search=""; manager.write("query",""); uiState.group="";
                 manager.invoke("selectGroup",new dev.fallacy.lib.ui.binding.ActionContext(ui,"groups","select",WaypointManagerUi.ALL_GROUPS,null));
             }
             manager.invoke("selectSingle",new dev.fallacy.lib.ui.binding.ActionContext(ui,"canvas","select",point.id,null));
@@ -144,7 +171,7 @@ public final class MapUi {
             FallacyTableView.scrollToKey(ui,"results",point.id,results);
         };
         java.util.function.BiConsumer<Waypoint,Object> select=(p,ui) -> {
-            selectionView[0]=ui;
+            uiState.selectionView=ui;
             manager.invoke("select",new dev.fallacy.lib.ui.binding.ActionContext(ui,"results","select",p.id,null));
             if(p.deletedAt==0 && !WaypointManagerUi.controlDown()) { STATE.setDimension(p.dimension); STATE.selectedWaypoint=p; STATE.center(p.x,p.z); }
             else if(p.deletedAt!=0) STATE.selectedWaypoint=null;
@@ -186,39 +213,37 @@ public final class MapUi {
                     if (c == null) return "Preview";
                     String profile = c.enabled("privacy.hideServerName") ? "" : c.profile() == null ? "?" : c.profile().name;
                     String instance = c.instance() == null ? "?" : c.instance().name;
-                    if (!message[0].isEmpty()) {
-                        if (hasMessageExpiry[0] && System.nanoTime() - messageExpiresAt[0] >= 0) { message[0] = ""; hasMessageExpiry[0] = false; }
-                        else return message[0];
-                    }
+                    String activeMsg = uiState.activeMessage();
+                    if (activeMsg != null) return activeMsg;
                     String cursor = STATE.status;
                     if (!cursor.isEmpty()) return cursor;
                     return profile.isEmpty() ? instance : profile + " / " + instance;
                 })
                 .value("admin", Boolean.class, () -> live && MapClient.get().administrator())
-                .value("dimension",String.class,MutableValue.of(() -> live && STATE.dimension != null ? STATE.dimension : dimension[0],v -> { dimension[0]=v; if(live && v!=null) { STATE.setDimension(v); setMessage.accept(""); } }))
-                .value("search",String.class,MutableValue.of(() -> search[0],v -> {
-                    search[0]=java.util.Objects.toString(v,"");manager.write("query",search[0]);
+                .value("dimension",String.class,MutableValue.of(() -> live && STATE.dimension != null ? STATE.dimension : uiState.dimension,v -> { uiState.dimension=v; if(live && v!=null) { STATE.setDimension(v); uiState.setMessage(""); } }))
+                .value("search",String.class,MutableValue.of(() -> uiState.search,v -> {
+                    uiState.search=java.util.Objects.toString(v,"");manager.write("query",uiState.search);
                     // Typing a place name reveals the results; coordinates (and partial coordinates) wait for commit.
-                    boolean coordInput = search[0].trim().matches("[-+]?\\d+([.,\\s]+[-+]?\\d*)*");
-                    if(live && !search[0].isBlank() && !coordInput && Coordinates.parse(search[0]).isEmpty()) { setSidebarOpen(true); }
+                    boolean coordInput = uiState.search.trim().matches("[-+]?\\d+([.,\\s]+[-+]?\\d*)*");
+                    if(live && !uiState.search.isBlank() && !coordInput && Coordinates.parse(uiState.search).isEmpty()) { setSidebarOpen(true); }
                 }))
-                .value("sidebar",Boolean.class,() -> live ? sidebarOpen : previewSidebar[0])
+                .value("sidebar",Boolean.class,() -> live ? sidebarOpen : uiState.previewSidebar)
                 .value("modeSwitchEnabled",Boolean.class,()->!view.isometric)
                 .value("mode",String.class,MutableValue.of(() -> { if(live) { view.synchronize(); view.setIsometric(view.isometric); } return view.isometric ? "isometric" : view.mode; }, v -> {
                     if(v==null) return;
                     if(!live) { view.isometric="isometric".equals(v); if(!view.isometric) view.mode=v; return; }
                     if("isometric".equals(v)) {
                         String reason=STATE.isometricDisabledReason();
-                        if(!reason.isEmpty()) { setMessage.accept(reason); return; }
+                        if(!reason.isEmpty()) { uiState.setMessage(reason); return; }
                         STATE.setIsometric(true);
                     } else if(java.util.Set.of("auto","surface","cave").contains(v)) {
                         var isoPolicy=MapClient.get().settings().effective("worldmap.isometric",MapClient.get().instanceId(),STATE.dimension==null?MapClient.get().dimension():STATE.dimension);
-                        if(STATE.isometric && isoPolicy.locked() && Boolean.TRUE.equals(isoPolicy.value())) { setMessage.accept(text("setting_locked").getString()); return; }
-                        if (!STATE.setMode(v)) { setMessage.accept(text("setting_locked").getString()); return; }
+                        if(STATE.isometric && isoPolicy.locked() && Boolean.TRUE.equals(isoPolicy.value())) { uiState.setMessage(text("setting_locked").getString()); return; }
+                        if (!STATE.setMode(v)) { uiState.setMessage(text("setting_locked").getString()); return; }
                         STATE.setIsometric(false);
-                        if(STATE.isometric) { setMessage.accept(text("setting_locked").getString()); return; }
+                        if(STATE.isometric) { uiState.setMessage(text("setting_locked").getString()); return; }
                     } else return;
-                    setMessage.accept("");
+                    uiState.setMessage("");
                 }))
                 .value("isometric",Boolean.class,()->view.isometric)
                 .value("layersVisible",Boolean.class,()->!view.isometric&&!"surface".equals(view.mode))
@@ -237,25 +262,25 @@ public final class MapUi {
                 .action("selectResult",a -> {if(!live)return;String id=java.util.Objects.toString(a.value(),"");results.items().stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().ifPresent(p -> select.accept(p,a.view()));})
                 .action("targetResult",a -> {if(live) manager.invoke("navigate",a);})
                 .action("editResult",a -> {if(live) manager.invoke("edit",a);})
-                .value("group",String.class,MutableValue.of(() -> group[0].isEmpty()?"\u0001all":group[0],v -> {
-                    group[0]="\u0001all".equals(v)?"":java.util.Objects.toString(v,"");
-                    manager.invoke("selectGroup",new dev.fallacy.lib.ui.binding.ActionContext(null,"groups","select",group[0].isEmpty()?WaypointManagerUi.ALL_GROUPS:group[0],null));
+                .value("group",String.class,MutableValue.of(() -> uiState.group.isEmpty()?"\u0001all":uiState.group,v -> {
+                    uiState.group="\u0001all".equals(v)?"":java.util.Objects.toString(v,"");
+                    manager.invoke("selectGroup",new dev.fallacy.lib.ui.binding.ActionContext(null,"groups","select",uiState.group.isEmpty()?WaypointManagerUi.ALL_GROUPS:uiState.group,null));
                 }))
                 .value("groupOptions",java.util.List.class,()->managerGroups.roots().stream().map(g->java.util.Map.of(
                         "value",g.equals(WaypointManagerUi.ALL_GROUPS)?"\u0001all":g,"label",managerGroups.field(g,"label"))).toList())
                 .action("menu",a -> { if(live && a.value() instanceof java.util.Map<?,?> chosen) menu(java.util.Objects.toString(chosen.get("id"),"")); })
                 .action("searchCommit",a -> {
-                    if(!live || search[0].isBlank()) return;
-                    var position=Coordinates.parse(search[0]);
-                    if(position.isPresent()) { var p=position.get(); if(p.dimension()!=null) STATE.setDimension(p.dimension()); STATE.center(p.x(),p.z()); setMessage.accept(""); if(a.view() instanceof dev.fallacy.lib.ui.runtime.UiView v) v.requestFocus("canvas"); return; }
-                    if(search[0].trim().matches("[-+]?\\d+([.,\\s]+[-+]?\\d*)*") && results.items().isEmpty()) { setMessage.accept(text("invalid_coordinates").getString()); return; }
+                    if(!live || uiState.search.isBlank()) return;
+                    var position=Coordinates.parse(uiState.search);
+                    if(position.isPresent()) { var p=position.get(); if(p.dimension()!=null) STATE.setDimension(p.dimension()); STATE.center(p.x(),p.z()); uiState.setMessage(""); if(a.view() instanceof dev.fallacy.lib.ui.runtime.UiView v) v.requestFocus("canvas"); return; }
+                    if(uiState.search.trim().matches("[-+]?\\d+([.,\\s]+[-+]?\\d*)*") && results.items().isEmpty()) { uiState.setMessage(text("invalid_coordinates").getString()); return; }
                     setSidebarOpen(true);
                     results.items().stream().findFirst().ifPresent(p -> select.accept(p,a.view()));
                     FallacyTableView.scrollToStart(a.view(),"results");
                 })
-                .action("sidebar",a -> { if(live) { setSidebarOpen(!sidebarOpen); } else previewSidebar[0]=!previewSidebar[0]; })
+                .action("sidebar",a -> { if(live) { setSidebarOpen(!sidebarOpen); } else uiState.previewSidebar=!uiState.previewSidebar; })
                 .action("closeMap",a -> {if(live)closeMap();})
-                .action("follow", a -> { if (live) { STATE.followPlayer(); setMessage.accept(""); } })
+                .action("follow", a -> { if (live) { STATE.followPlayer(); uiState.setMessage(""); } })
                 .action("rotateLeft",a -> { if(live && STATE.isometric) STATE.rotate(-1); })
                 .action("rotateRight",a -> { if(live && STATE.isometric) STATE.rotate(1); })
                 .action("layerUp",a -> { if(live) STATE.stepLayer(1); })
@@ -274,13 +299,13 @@ public final class MapUi {
                 .action("toggleRadar",a -> { if(live) view.showRadar = !view.showRadar; })
                 .action("toggleGrid",a -> {
                     if(!live) return;
-                    if (saveQuickBool("worldmap.chunkGrid", !gridActive(view, true), activeDim(view), setMessage)) {
+                    if (saveQuickBool("worldmap.chunkGrid", !gridActive(view, true), activeDim(view), uiState::setMessage)) {
                         view.chunkGrid = false;
                     }
                 })
                 .action("toggleLighting",a -> {
                     if(!live) return;
-                    saveQuickBool("worldmap.lighting", !lightingActive(view, true), activeDim(view), setMessage);
+                    saveQuickBool("worldmap.lighting", !lightingActive(view, true), activeDim(view), uiState::setMessage);
                 })
                 .action("openSettings",a -> { if(live) openSettings(); }).build();
     }
@@ -343,17 +368,12 @@ public final class MapUi {
     public static String convertedCoordinates(MapClient c, Coordinates.Position p) {
         String target = moe.liar.yangworldmap.core.MapProjection.counterpartDimension(p.dimension());
         if (target == null) return "";
-        String key=java.util.Objects.toString(c.instanceId(),"")+"/"+target;
-        long now=System.nanoTime();
-        if(!key.equals(scaleCacheKey) || now-scaleCacheAt>5_000_000_000L) {
-            scaleCacheKey=key; scaleCacheAt=now; targetScale=null;
-            try { var metadata=c.terrain().dimensionMetadata(target); if(metadata!=null) targetScale=metadata.coordinateScale(); }
-            catch(java.io.IOException ignored) { }
-        }
-        String label=UiLabels.dimension(target);
-        if(targetScale==null) return label+": ?";
-        double factor=c.coordinateScale()/targetScale;
-        return label+": "+String.format(java.util.Locale.ROOT,"%d, %d",(long)Math.floor(p.x()*factor),(long)Math.floor(p.z()*factor));
+        String label = UiLabels.dimension(target);
+        var metadata = c.terrain().dimensionMetadata(target);
+        if (metadata == null) return label + ": ?";
+        double factor = c.coordinateScale() / metadata.coordinateScale();
+        return label + ": " + String.format(java.util.Locale.ROOT, "%d, %d",
+                (long) Math.floor(p.x() * factor), (long) Math.floor(p.z() * factor));
     }
     private static BindingContext hudBindings(boolean live) {
         return BindingContext.builder(HUD_SCHEMA).service(MapViewState.class, STATE)
@@ -474,7 +494,7 @@ public final class MapUi {
             var worldmap=state.has("worldmap") ? state.getAsJsonObject("worldmap") : new com.google.gson.JsonObject();
             worldmap.addProperty("firstHelpSeen",true); state.add("worldmap",worldmap);
             moe.liar.yangworldmap.core.AtomicFiles.writeAtomic(file,
-                    new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(state).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    PRETTY_GSON.toJson(state).getBytes(java.nio.charset.StandardCharsets.UTF_8),
                     false, true);
         } catch(java.io.IOException | RuntimeException ex) { moe.liar.yangworldmap.YangWorldMap.LOGGER.warn("Could not save map help state: {}", ex.getMessage()); }
     }

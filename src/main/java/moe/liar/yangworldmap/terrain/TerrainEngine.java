@@ -736,7 +736,7 @@ public final class TerrainEngine implements AutoCloseable {
     Set<Long> existingRegionsSnapshot(Path dir) {
         return renderTileCache.existingRegionsSnapshot(dir);
     }
-    public DimensionMetadata dimensionMetadata(String dim) throws IOException {
+    public DimensionMetadata dimensionMetadata(String dim) {
         return metadata.dimensionMetadata(dim);
     }
     public long dataRevision() { synchronized (lock) { return revision; } }
@@ -1361,7 +1361,23 @@ public final class TerrainEngine implements AutoCloseable {
     private void invalidateColors() { flatTiles.invalidateColors(); }
     private void releaseTextures() { flatTiles.releaseTextures(); }
     public CpuBudget.Usage cpuBudgetUsage() { return CpuBudget.usage(); }
-    public String status() { synchronized (lock) { BackfillProgress p = backfillProgress(); var budget = cpuBudgetUsage(); return message + (saveError.isEmpty() ? "" : translate("status_separator") + saveError) + (recording ? "" : translate("status_recording_paused")) + (diskWrites ? "" : translate("status_disk_writes_disabled")) + (memoryPaused ? translate("status_memory_paused") : "") + (budget.shrinkPending() ? translate("status_budget_pending", budget.usedBytes(), budget.requestedLimitBytes(), budget.effectiveLimitBytes()) : "") + translate("status_counts", droppedRegions, missedChunks, dirtyChunks.size(), unloadedChunks.size(), MAX_UNLOADED, failed.size(), readOnly.size()) + (p.running() ? translate("status_backfill", p.completed(), p.total()) : ""); } }
+    public String status() {
+        synchronized (lock) {
+            BackfillProgress p = backfillProgress();
+            var budget = cpuBudgetUsage();
+            StringBuilder sb = new StringBuilder(message);
+            if (!saveError.isEmpty()) sb.append(translate("status_separator")).append(saveError);
+            if (!recording) sb.append(translate("status_recording_paused"));
+            if (!diskWrites) sb.append(translate("status_disk_writes_disabled"));
+            if (memoryPaused) sb.append(translate("status_memory_paused"));
+            if (budget.shrinkPending()) {
+                sb.append(translate("status_budget_pending", budget.usedBytes(), budget.requestedLimitBytes(), budget.effectiveLimitBytes()));
+            }
+            sb.append(translate("status_counts", droppedRegions, missedChunks, dirtyChunks.size(), unloadedChunks.size(), MAX_UNLOADED, failed.size(), readOnly.size()));
+            if (p.running()) sb.append(translate("status_backfill", p.completed(), p.total()));
+            return sb.toString();
+        }
+    }
     /** Clears the active instance only. An unknown identity never means all instances. */
     public void clearCache() { clearCache(instance); }
     private void cancelExport() { exporter.cancel(); }
