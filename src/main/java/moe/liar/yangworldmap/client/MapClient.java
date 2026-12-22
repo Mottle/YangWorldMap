@@ -5,6 +5,7 @@ import moe.liar.yangworldmap.YangWorldMap;
 import moe.liar.yangworldmap.client.identity.WorldIdentity;
 import moe.liar.yangworldmap.client.radar.EntityRadar;
 import moe.liar.yangworldmap.client.render.EntityIconResolver;
+import moe.liar.yangworldmap.client.render.WorldMarkers;
 import moe.liar.yangworldmap.client.ui.MapUi;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.ServerPolicy;
@@ -145,7 +146,7 @@ public final class MapClient implements ClientBridge {
     public String dataReadOnlyReason() { return dataError; }
     public boolean readOnly() { return dataReadOnly(); }
     public String readOnlyReason() { return dataError != null ? dataError : instance == null ? Component.translatable("yangworldmap.client.select_profile_instance").getString() : ""; }
-    public long waypointRevision() { return waypointRevision; }
+    public long waypointRevision() { return waypointRevision + collaboration.publicPointsRevision(); }
     public void markWaypointsChanged() {
         waypointRevision++;
         if (activeJourney != null) {
@@ -156,7 +157,7 @@ public final class MapClient implements ClientBridge {
             nav.onWaypointsChanged(byId, knownPersonalWaypointIds);
         }
     }
-    public void markGroupsChanged() { if (activeJourney != null) activeJourney.versions[1]++; }
+    public void markGroupsChanged() { waypointRevision++; if (activeJourney != null) activeJourney.versions[1]++; }
     public void markRoutesChanged() { if (activeJourney != null) activeJourney.versions[2]++; }
     public void markTrackChanged() { if (activeJourney != null) activeJourney.versions[3]++; }
     public Navigation navigation() { return nav.navigation(); }
@@ -800,6 +801,7 @@ public final class MapClient implements ClientBridge {
     }
     @Override public void disconnected() {
         EntityIconResolver.clearEntityCache();
+        WorldMarkers.clearCache();
         if (points.removeIf(w -> "temporary".equals(w.type))) markWaypointsChanged();
         dimensionModes.clear();
         MapChat.clearPreviews();

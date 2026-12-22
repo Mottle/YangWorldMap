@@ -8,7 +8,9 @@ import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
@@ -49,10 +51,94 @@ final class GuiQuadBatch {
     private float[] coords = new float[256];
     private int[] colors = new int[32];
     private final double[] clipRange = new double[2];
+    private Map<Identifier, TexturedRun> texturedRuns;
     private List<Runnable> deferred;
     private int quadCount;
     private float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
     private float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+
+    private static final class TexturedRun {
+        float[] verts = new float[64];
+        int[] tints = new int[4];
+        int quadCount;
+        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+
+        void add(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, int tint) {
+            if (quadCount == tints.length) {
+                int cap = tints.length * 2;
+                verts = Arrays.copyOf(verts, cap * 16);
+                tints = Arrays.copyOf(tints, cap);
+            }
+            int o = quadCount * 16;
+            verts[o]      = x0; verts[o + 1]  = y0; verts[o + 2]  = u0; verts[o + 3]  = v0;
+            verts[o + 4]  = x0; verts[o + 5]  = y1; verts[o + 6]  = u0; verts[o + 7]  = v1;
+            verts[o + 8]  = x1; verts[o + 9]  = y1; verts[o + 10] = u1; verts[o + 11] = v1;
+            verts[o + 12] = x1; verts[o + 13] = y0; verts[o + 14] = u1; verts[o + 15] = v0;
+            tints[quadCount++] = tint;
+            if (x0 < minX) minX = x0;
+            if (x1 > maxX) maxX = x1;
+            if (y0 < minY) minY = y0;
+            if (y1 > maxY) maxY = y1;
+        }
+        void reset() {
+            quadCount = 0;
+            minX = Float.POSITIVE_INFINITY;
+            minY = Float.POSITIVE_INFINITY;
+            maxX = Float.NEGATIVE_INFINITY;
+            maxY = Float.NEGATIVE_INFINITY;
+        }
+    }
+
+    int texturedGroupCount() {
+        if (texturedRuns == null) return 0;
+        int groups = 0;
+        for (TexturedRun run : texturedRuns.values()) if (run.quadCount > 0) groups++;
+        return groups;
+    }
+
+    int texturedQuadCount() {
+        if (texturedRuns == null) return 0;
+        int total = 0;
+        for (TexturedRun run : texturedRuns.values()) total += run.quadCount;
+        return total;
+    }
+
+    void texturedQuad(Identifier textureId, float x0, float y0, float x1, float y1,
+                      float u0, float v0, float u1, float v1, int tint) {
+        if (textureId == null || x1 <= x0 || y1 <= y0 || (tint >>> 24) == 0) return;
+        if (texturedRuns == null) texturedRuns = new LinkedHashMap<>();
+        texturedRuns.computeIfAbsent(textureId, ignored -> new TexturedRun())
+                .add(x0, y0, x1, y1, u0, v0, u1, v1, tint);
+    }
+
+    void flushTextured(UiRenderContext r) {
+        if (texturedRuns == null || texturedRuns.isEmpty()) return;
+        for (var entry : texturedRuns.entrySet()) {
+            Identifier texId = entry.getKey();
+            TexturedRun run = entry.getValue();
+            if (run.quadCount == 0) continue;
+            int bx = (int) Math.floor(run.minX);
+            int by = (int) Math.floor(run.minY);
+            int bw = (int) Math.ceil(run.maxX) - bx;
+            int bh = (int) Math.ceil(run.maxY) - by;
+            if (!submitTextured(r, texId, bx, by, bw, bh,
+                    Arrays.copyOf(run.verts, run.quadCount * 16), run.quadCount, 0xffffffff,
+                    Arrays.copyOf(run.tints, run.quadCount))) {
+                for (int i = 0; i < run.quadCount; i++) {
+                    int o = i * 16;
+                    float qx0 = run.verts[o], qy0 = run.verts[o + 1];
+                    float qx1 = run.verts[o + 8], qy1 = run.verts[o + 9];
+                    var rect = new PixelRect(MapWidgets.ir(qx0), MapWidgets.ir(qy0),
+                            Math.max(1, MapWidgets.ir(qx1 - qx0)), Math.max(1, MapWidgets.ir(qy1 - qy0)));
+                    r.textureTinted(texId, rect, run.verts[o + 2], run.verts[o + 3],
+                            run.verts[o + 10], run.verts[o + 11], run.tints[i]);
+                }
+            }
+            run.reset();
+        }
+        if (texturedRuns.size() > 64) texturedRuns.clear();
+    }
 
     boolean isEmpty() { return quadCount == 0; }
     int quadCount() { return quadCount; }
@@ -222,6 +308,7 @@ final class GuiQuadBatch {
 
     void flushAll(UiRenderContext r) {
         flush(r);
+        flushTextured(r);
         if (deferred != null && !deferred.isEmpty()) {
             for (Runnable task : deferred) task.run();
             deferred.clear();
@@ -332,7 +419,13 @@ final class GuiQuadBatch {
     private static boolean submitTextured(UiRenderContext r, Identifier textureId,
                                           int bx, int by, int bw, int bh,
                                           float[] verts, int quadCount, int tint) {
-        if (bw <= 0 || bh <= 0 || quadCount <= 0 || (tint >>> 24) == 0) return true;
+        return submitTextured(r, textureId, bx, by, bw, bh, verts, quadCount, tint, null);
+    }
+
+    private static boolean submitTextured(UiRenderContext r, Identifier textureId,
+                                          int bx, int by, int bw, int bh,
+                                          float[] verts, int quadCount, int tint, @Nullable int[] tints) {
+        if (bw <= 0 || bh <= 0 || quadCount <= 0 || (tints == null && (tint >>> 24) == 0)) return true;
         GuiGraphicsExtractor graphics = r.graphics();
         Minecraft mc = Minecraft.getInstance();
         if (graphics == null || mc == null || textureId == null) return false;
@@ -354,7 +447,7 @@ final class GuiQuadBatch {
 
         graphics.submitGuiElementRenderState(new TexturedQuadsState(
                 TextureSetup.singleTexture(view, sampler),
-                pose, scissor, bounds, verts, quadCount, tint));
+                pose, scissor, bounds, verts, quadCount, tint, tints));
         return true;
     }
 
@@ -380,29 +473,6 @@ final class GuiQuadBatch {
                 x1, y0, u1, v0
         };
         return submitTextured(r, textureId, bx, by, (int) Math.ceil(x1) - bx, (int) Math.ceil(y1) - by, verts, 1, tint);
-    }
-
-    /** Submits a 1- or 2-layer textured quad (e.g., entity head + hat overlay) with exact float screen coordinates. */
-    static boolean submitTexturedLayers(UiRenderContext r, Identifier textureId,
-                                        float x0, float y0, float x1, float y1,
-                                        float u0, float v0, float u1, float v1,
-                                        boolean hasOverlay, float ou0, float ov0, float ou1, float ov1,
-                                        int tint) {
-        if (x1 <= x0 || y1 <= y0 || (tint >>> 24) == 0) return true;
-        int bx = (int) Math.floor(x0);
-        int by = (int) Math.floor(y0);
-        int bw = (int) Math.ceil(x1) - bx;
-        int bh = (int) Math.ceil(y1) - by;
-        int quads = hasOverlay ? 2 : 1;
-        float[] verts = hasOverlay
-                ? new float[]{
-                        x0, y0, u0, v0, x0, y1, u0, v1, x1, y1, u1, v1, x1, y0, u1, v0,
-                        x0, y0, ou0, ov0, x0, y1, ou0, ov1, x1, y1, ou1, ov1, x1, y0, ou1, ov0
-                }
-                : new float[]{
-                        x0, y0, u0, v0, x0, y1, u0, v1, x1, y1, u1, v1, x1, y0, u1, v0
-                };
-        return submitTextured(r, textureId, bx, by, bw, bh, verts, quads, tint);
     }
 
     /** Submits all horizontal circle bands of a (possibly rotated) texture as one {@link GuiElementRenderState}. */
@@ -486,16 +556,18 @@ final class GuiQuadBatch {
             @Nullable ScreenRectangle bounds,
             float[] verts,
             int count,
-            int tint
+            int tint,
+            @Nullable int[] tints
     ) implements GuiElementRenderState {
         @Override
         public void buildVertices(VertexConsumer vc) {
             for (int i = 0; i < count; i++) {
                 int o = i * 16;
-                vc.addVertexWith2DPose(pose, verts[o], verts[o + 1]).setUv(verts[o + 2], verts[o + 3]).setColor(tint);
-                vc.addVertexWith2DPose(pose, verts[o + 4], verts[o + 5]).setUv(verts[o + 6], verts[o + 7]).setColor(tint);
-                vc.addVertexWith2DPose(pose, verts[o + 8], verts[o + 9]).setUv(verts[o + 10], verts[o + 11]).setColor(tint);
-                vc.addVertexWith2DPose(pose, verts[o + 12], verts[o + 13]).setUv(verts[o + 14], verts[o + 15]).setColor(tint);
+                int c = tints != null ? tints[i] : tint;
+                vc.addVertexWith2DPose(pose, verts[o], verts[o + 1]).setUv(verts[o + 2], verts[o + 3]).setColor(c);
+                vc.addVertexWith2DPose(pose, verts[o + 4], verts[o + 5]).setUv(verts[o + 6], verts[o + 7]).setColor(c);
+                vc.addVertexWith2DPose(pose, verts[o + 8], verts[o + 9]).setUv(verts[o + 10], verts[o + 11]).setColor(c);
+                vc.addVertexWith2DPose(pose, verts[o + 12], verts[o + 13]).setUv(verts[o + 14], verts[o + 15]).setColor(c);
             }
         }
 

@@ -121,9 +121,12 @@ public final class MapWidgets {
     static int integer(MapClient m, String key, String d) { return m.settings().integer(key, instance(m), d); }
     static String text(MapClient m, String key, String d) { return m.settings().text(key, instance(m), d); }
 
+    static boolean radarNames(boolean showRadarNames, boolean showPlayerNames, String category) {
+        return showRadarNames && (!"player".equals(category) || showPlayerNames);
+    }
+
     static boolean radarNames(MapClient m, String d, String category) {
-        return setting(m, SettingKeys.RADAR_SHOW_NAMES, d)
-                && (!"player".equals(category) || setting(m, SettingKeys.PLAYER_SHOW_NAMES, d));
+        return radarNames(setting(m, SettingKeys.RADAR_SHOW_NAMES, d), setting(m, SettingKeys.PLAYER_SHOW_NAMES, d), category);
     }
 
     static Waypoint target(MapClient m, String d) {

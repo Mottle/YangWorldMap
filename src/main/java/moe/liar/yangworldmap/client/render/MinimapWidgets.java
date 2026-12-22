@@ -363,6 +363,10 @@ final class MinimapWidgets {
                                                     float partialTick, int alpha) {
             double limit = Math.min(b.width(), b.height()) / 2.0 - 6;
             if (view.showRadar) {
+                boolean showAvatars = MapWidgets.bool(m, "radar.showAvatars", d);
+                boolean showHeightDiff = MapWidgets.bool(m, "radar.showHeightDifference", d);
+                boolean showRadarNames = MapWidgets.setting(m, SettingKeys.RADAR_SHOW_NAMES, d);
+                boolean showPlayerNames = MapWidgets.setting(m, SettingKeys.PLAYER_SHOW_NAMES, d);
                 List<PixelRect> entityLabels = new ArrayList<>();
                 double labelR2 = (mapLimit - 1) * (mapLimit - 1);
                 for (RadarContact contact : m.radar(partialTick)) {
@@ -371,8 +375,8 @@ final class MinimapWidgets {
                     double px = dx * cosA - dz * sinA;
                     double py = dx * sinA + dz * cosA;
                     if ((circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py))) > limit) continue;
-                    MapOverlayRenderer.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha, angle);
-                    if (!MapWidgets.radarNames(m, d, contact.category()) || contact.name() == null || contact.name().isBlank()) continue;
+                    MapOverlayRenderer.radarMarker(overlayBatch, r, m, contact, cxCenter + px, cyCenter + py, pos.y(), d, alpha, angle, showAvatars, showHeightDiff);
+                    if (!MapWidgets.radarNames(showRadarNames, showPlayerNames, contact.category()) || contact.name() == null || contact.name().isBlank()) continue;
                     String name = contact.name();
                     int nw = r.textWidth(name);
                     int tx = MapWidgets.ir(cxCenter + px) - nw / 2;
@@ -510,6 +514,8 @@ final class MinimapWidgets {
 
     /** Minimap information band: shadowed lines on a translucent backing so they stay legible over bright terrain. */
     static final class Info implements WidgetType {
+        private record WrappedInfo(String text, int width, List<net.minecraft.util.FormattedCharSequence> lines, int[] widths) {}
+
         @Override
         public String id() { return "yangworldmap:minimap_info"; }
 
@@ -536,13 +542,22 @@ final class MinimapWidgets {
             int textColor = (Math.max(4, (int) Math.round(255 * op)) << 24) | 0xffffff;
             UiRenderContext r = c.render();
             PixelRect b = c.bounds();
+            WrappedInfo wrapped = c.state("minimap.wrappedInfo") instanceof WrappedInfo w
+                    && w.width == b.width() && text.equals(w.text) ? w : null;
+            if (wrapped == null) {
+                var lines = Minecraft.getInstance().font.split(Component.literal(text), Math.max(1, b.width() - 6));
+                int[] widths = new int[lines.size()];
+                for (int i = 0; i < lines.size(); i++) widths[i] = r.textWidth(lines.get(i));
+                wrapped = new WrappedInfo(text, b.width(), lines, widths);
+                c.putState("minimap.wrappedInfo", wrapped);
+            }
             int y = b.y() + 1;
-            for (var seq : Minecraft.getInstance().font.split(Component.literal(text), Math.max(1, b.width() - 6))) {
+            for (int i = 0; i < wrapped.lines.size(); i++) {
                 if (y + r.fontHeight() > b.bottom()) return;
-                int w = r.textWidth(seq);
+                int w = wrapped.widths[i];
                 int x = b.x() + Math.max(0, (b.width() - w) / 2);
                 r.fill(x - 3, y - 1, w + 6, r.fontHeight() + 2, bgColor);
-                r.text(seq, x, y, textColor, true);
+                r.text(wrapped.lines.get(i), x, y, textColor, true);
                 y += r.fontHeight() + 3;
             }
         }

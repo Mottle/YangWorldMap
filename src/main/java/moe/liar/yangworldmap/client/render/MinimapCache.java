@@ -6,8 +6,8 @@ import moe.liar.yangworldmap.client.platform.DynamicMapTexture;
 import moe.liar.yangworldmap.terrain.MapTile;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -17,6 +17,7 @@ import net.minecraft.resources.Identifier;
 final class MinimapCache implements AutoCloseable {
     private static final int ROW_SHIFT=10, CELL_SHIFT=5, CELLS_SHIFT=ROW_SHIFT-CELL_SHIFT;
     private static final int SIZE=1<<ROW_SHIFT, PIXEL_BUDGET=SIZE*32, CELL=1<<CELL_SHIFT, CELLS_MASK=(1<<CELLS_SHIFT)-1, SINGLE_UPLOAD_MAX=384;
+    private static final long FRAME_BUDGET_NANOS=1_000_000L;
     record Window(int firstX, int firstZ, int span) {}
     /** Builds a 32x32 cell dirty bitmask in one forward scan over the pixel BitSet. */
     static long[] dirtyCellMask(BitSet dirty) {
@@ -44,6 +45,7 @@ final class MinimapCache implements AutoCloseable {
     private final BitSet clearPending=new BitSet(SIZE*SIZE);
     private final BitSet clearedPendingUpload=new BitSet(SIZE*SIZE);
     private final BitSet sampledPendingUpload=new BitSet(SIZE*SIZE);
+    private final long[] dirtyCells=new long[(SIZE>>>CELL_SHIFT)*(SIZE>>>CELL_SHIFT)];
     private long lastTerrainSyncNanos;
     private boolean hasTerrainSync, hadMissingTiles;
     private List<MapTile> previousTiles=List.of();
@@ -114,12 +116,13 @@ final class MinimapCache implements AutoCloseable {
         lastTerrainSyncNanos=nowNanos;
         hadMissingTiles=terrain.lastQueryIncomplete();
         planTiles(tiles);
-        int remaining=clearExposed(output,PIXEL_BUDGET);
+        long deadline=System.nanoTime()+FRAME_BUDGET_NANOS;
+        int remaining=clearExposed(output,PIXEL_BUDGET,deadline);
         if(!clearPending.isEmpty()) {
             flushCleared();
             return;
         }
-        if(remaining==0) {
+        if(remaining==0 || (!clearedPendingUpload.isEmpty() && System.nanoTime()>=deadline)) {
             if(!clearedPendingUpload.isEmpty()) flushCleared();
             return;
         }
@@ -138,7 +141,7 @@ final class MinimapCache implements AutoCloseable {
             int originX=Math.floorMod(firstX,SIZE), originZ=Math.floorMod(firstZ,SIZE);
             double playerX=centerX-(double)firstX, playerZ=centerZ-(double)firstZ;
             long[] dirtyMask=dirtyCellMask(dirty);
-            List<int[]> cells=new ArrayList<>();
+            int cellCount=0;
             for(int wi=0;wi<dirtyMask.length;wi++) {
                 long word=dirtyMask[wi];
                 while(word!=0) {
@@ -147,14 +150,18 @@ final class MinimapCache implements AutoCloseable {
                     int idx=(wi<<6)|bit;
                     int cx=(idx&CELLS_MASK)<<CELL_SHIFT, cz=(idx>>>CELLS_SHIFT)<<CELL_SHIFT;
                     double lx=Math.floorMod(cx+CELL/2-originX,SIZE)-playerX, lz=Math.floorMod(cz+CELL/2-originZ,SIZE)-playerZ;
-                    cells.add(new int[]{cx,cz,(int)Math.min(Integer.MAX_VALUE,lx*lx+lz*lz)});
+                    long dist=(long)Math.min(Integer.MAX_VALUE,lx*lx+lz*lz);
+                    dirtyCells[cellCount++]=(dist<<20)|idx;
                 }
             }
-            cells.sort(Comparator.comparingInt(c->c[2]));
+            Arrays.sort(dirtyCells,0,cellCount);
             List<Source> cellSources=new ArrayList<>(sources.size());
-            for(int[] cell:cells) {
-                if(remaining<=0) break;
-                int px=cell[0], py=cell[1];
+            int sampledCells=0;
+            for(int ci=0;ci<cellCount;ci++) {
+                if(remaining<=0 || (sampledCells>0 && System.nanoTime()>=deadline)) break;
+                int idx=(int)(dirtyCells[ci]&0xfffffL);
+                int px=(idx&CELLS_MASK)<<CELL_SHIFT, py=(idx>>>CELLS_SHIFT)<<CELL_SHIFT;
+                sampledCells++;
                 filterCellSources(sources,cellSources,px,py,originX,originZ);
                 int minDx=CELL, maxDx=-1, minDy=CELL, maxDy=-1;
                 for(int dy=0;dy<CELL;dy++) {
@@ -273,8 +280,9 @@ final class MinimapCache implements AutoCloseable {
     }
     // Clear newly exposed physical slots before publishing the new window. Clearing
     // consumes the same pixel budget as sampling; partially cleared windows stay hidden.
-    private int clearExposed(NativeImage image,int remaining) {
-        while(remaining>0 && !clearPending.isEmpty()) {
+    private int clearExposed(NativeImage image,int remaining,long deadline) {
+        int strips=0;
+        while(remaining>0 && !clearPending.isEmpty() && (strips==0 || System.nanoTime()<deadline)) {
             int bit=clearPending.nextSetBit(0), y=bit/SIZE, x=bit%SIZE;
             int width=Math.min(remaining,Math.min(SIZE-x,clearPending.nextClearBit(bit)-bit));
             int height=1, maxHeight=Math.min(SIZE-y,remaining/width);
@@ -286,6 +294,7 @@ final class MinimapCache implements AutoCloseable {
                 clearedPendingUpload.set(from,to);
             }
             remaining-=width*height;
+            strips++;
         }
         return remaining;
     }

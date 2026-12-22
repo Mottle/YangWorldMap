@@ -30,6 +30,7 @@ public final class MapUi {
     private static String hudSignature = "";
     private static String navSignature = "";
     private static String customOffsetKey = "";
+    private static String cachedHudInfo;
     private static final int INFORMATION_SHRINK_TICKS = 40;
     private static int informationBand, informationBandShrink;
     private record MinimapFitKey(String information, boolean enlarged, int guiW, int guiH,
@@ -357,7 +358,7 @@ public final class MapUi {
     private static BindingContext hudBindings(boolean live) {
         return BindingContext.builder(HUD_SCHEMA).service(MapViewState.class, STATE)
                 .value("opacity",Double.class,() -> hudOpacity(live) * (!live ? 1.0 : MapClient.get().settings().decimal("minimap.opacity", MapClient.get().instanceId(), MapClient.get().dimension())))
-                .value("information",String.class,() -> live ? hudInformation() : "Preview").build();
+                .value("information",String.class,() -> !live ? "Preview" : (cachedHudInfo != null ? cachedHudInfo : (cachedHudInfo = hudInformation()))).build();
     }
     /** The minimap information line; the layout editor previews the same text. */
     static String hudInformation() {
@@ -555,6 +556,7 @@ public final class MapUi {
         int guiW = window.getGuiScaledWidth(), guiH = window.getGuiScaledHeight();
         long settingsRev = c.settings().revision();
         String information=hudInformation();
+        cachedHudInfo=information;
         String enlargeMode=c.settings().text("minimap.enlargeMode",instance,c.dimension());
         boolean centerEnlarged=enlarged && "center".equals(enlargeMode);
         MinimapFitKey fitKey = new MinimapFitKey(information, enlarged, guiW, guiH, settingsRev, instance, c.dimension());
@@ -648,5 +650,6 @@ public final class MapUi {
         cachedFitKey = null;
         cachedFit = null;
         customOffsetKey = "";
+        cachedHudInfo = null;
     }
 }

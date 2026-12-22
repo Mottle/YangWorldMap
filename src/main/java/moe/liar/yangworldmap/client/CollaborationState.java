@@ -22,12 +22,14 @@ final class CollaborationState {
     private final Map<String, MapClient.TeamContact> team = new LinkedHashMap<>();
     private List<MapClient.Claim> claims = List.of();
     private static final int MAX_PUBLIC_ITEMS = 4096;
+    private long publicRevision;
     private static final int MAX_CLAIM_ITEMS = 4096;
     private final PageAssembler<CollaborationMessages.PublicPointPayload> publicPages = new PageAssembler<>(MAX_PUBLIC_ITEMS, MAX_PUBLIC_ITEMS);
     private final PageAssembler<MapClient.Claim> claimPages = new PageAssembler<>(MAX_CLAIM_ITEMS, MAX_CLAIM_ITEMS);
     private final PageAssembler<MapClient.TeamContact> teamPages = new PageAssembler<>(4096, 65536);
 
     List<Waypoint> publicPoints() { return publicView; }
+    long publicPointsRevision() { return publicRevision; }
     /** Server points are tagged on receipt; local waypoint types never use this tag. */
     static boolean isPublic(Waypoint w) { return w != null && PUBLIC_TYPE.equals(w.type); }
     List<MapClient.TeamContact> team() { return List.copyOf(team.values()); }
@@ -40,13 +42,17 @@ final class CollaborationState {
     void expireTeam(long now) { team.values().removeIf(c -> c.expiresAt() < now - 5000); }
     void clearPolicy(MapSettings settings) { settings.clearServerPolicy(); adminPolicy = new ServerPolicy(); }
     void clearAll(MapSettings settings) {
+        if (!publicPoints.isEmpty()) publicRevision++;
         publicPoints.clear(); publicPages.clear(); claims = List.of(); claimPages.clear(); clearTeam();
         clearPolicy(settings);
     }
 
     void capabilitiesChanged(Set<String> capabilities) {
         if (!capabilities.contains("team_positions")) clearTeam();
-        if (!capabilities.contains("public_points") && !capabilities.contains("public_points_page")) { publicPoints.clear(); publicPages.clear(); }
+        if (!capabilities.contains("public_points") && !capabilities.contains("public_points_page")) {
+            if (!publicPoints.isEmpty()) publicRevision++;
+            publicPoints.clear(); publicPages.clear();
+        }
         if (!capabilities.contains("claims") && !capabilities.contains("claims_page")) { claims = List.of(); claimPages.clear(); }
     }
 
@@ -97,6 +103,7 @@ final class CollaborationState {
         }
         publicPoints.clear();
         publicPoints.addAll(valid);
+        publicRevision++;
     }
     private void replaceClaims(List<MapClient.Claim> snapshot) {
         if (snapshot.size() > MAX_CLAIM_ITEMS) throw new IllegalArgumentException("Too many claims");

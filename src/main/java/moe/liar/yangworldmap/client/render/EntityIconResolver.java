@@ -14,6 +14,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
 
 import java.util.ArrayList;
@@ -45,6 +46,8 @@ public final class EntityIconResolver {
     private static final int MAX_MODEL_CACHE = 512;
     private static final int MAX_ENTITY_CACHE = 1024;
     private static final int ENTITY_CACHE_TTL_TICKS = 20;
+    private static final int MAX_RESOLVES_PER_FRAME = 6;
+    private static int resolvesThisFrame;
 
     private static final Set<String> HEAD_NAMES = Set.of(
             "head", "real_head", "head_parts", "head0", "center_head", "face", "skull"
@@ -68,12 +71,18 @@ public final class EntityIconResolver {
     private EntityIconResolver() {}
 
     public static void register(IEventBus bus) {
+        bus.addListener((RenderFrameEvent.Pre e) -> beginFrame());
         bus.addListener(EntityIconResolver::onRenderLivingPre);
+    }
+
+    public static void beginFrame() {
+        resolvesThisFrame = 0;
     }
 
     public static void clearEntityCache() {
         ENTITY_CACHE.clear();
         cachedLevel = null;
+        resolvesThisFrame = 0;
     }
 
     public static void clearCache() {
@@ -114,10 +123,15 @@ public final class EntityIconResolver {
         }
         boolean baby = living.isBaby();
         int tick = living.tickCount;
+        int ttl = ENTITY_CACHE_TTL_TICKS + (living.getId() & 15);
         CachedEntityIcon cached = ENTITY_CACHE.get(living);
-        if (cached != null && cached.baby == baby && tick - cached.tick >= 0 && tick - cached.tick < ENTITY_CACHE_TTL_TICKS) {
+        if (cached != null && cached.baby == baby && tick - cached.tick >= 0 && tick - cached.tick < ttl) {
             return cached.icon;
         }
+        if (resolvesThisFrame >= MAX_RESOLVES_PER_FRAME) {
+            return cached != null ? cached.icon : null;
+        }
+        resolvesThisFrame++;
         EntityIcon resolved = resolveLiving(living);
         if (ENTITY_CACHE.size() > MAX_ENTITY_CACHE) ENTITY_CACHE.clear();
         ENTITY_CACHE.put(living, new CachedEntityIcon(resolved, tick, baby));

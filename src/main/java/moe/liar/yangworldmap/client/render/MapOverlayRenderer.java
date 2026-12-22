@@ -294,23 +294,10 @@ final class MapOverlayRenderer {
         var face = icon.face();
         var overlay = icon.overlay();
         var texture = icon.texture();
-        boolean hasOverlay = overlay != null;
-        float ou0 = hasOverlay ? overlay.u0() : 0f;
-        float ov0 = hasOverlay ? overlay.v0() : 0f;
-        float ou1 = hasOverlay ? overlay.u1() : 0f;
-        float ov1 = hasOverlay ? overlay.v1() : 0f;
-        batch.defer(() -> {
-            if (!GuiQuadBatch.submitTexturedLayers(r, texture, x0, y0, x1, y1,
-                    face.u0(), face.v0(), face.u1(), face.v1(),
-                    hasOverlay, ou0, ov0, ou1, ov1, tint)) {
-                var rect = new PixelRect(MapWidgets.ir(x0), MapWidgets.ir(y0),
-                        Math.max(1, MapWidgets.ir(x1 - x0)), Math.max(1, MapWidgets.ir(y1 - y0)));
-                r.textureTinted(texture, rect, face.u0(), face.v0(), face.u1(), face.v1(), tint);
-                if (hasOverlay) {
-                    r.textureTinted(texture, rect, ou0, ov0, ou1, ov1, tint);
-                }
-            }
-        });
+        batch.texturedQuad(texture, x0, y0, x1, y1, face.u0(), face.v0(), face.u1(), face.v1(), tint);
+        if (overlay != null) {
+            batch.texturedQuad(texture, x0, y0, x1, y1, overlay.u0(), overlay.v0(), overlay.u1(), overlay.v1(), tint);
+        }
     }
 
     private static EntityIconResolver.EntityIcon findPlayerIcon(String playerId, String playerName) {
@@ -340,12 +327,8 @@ final class MapOverlayRenderer {
     }
 
     static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
-                            MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension, int hudAlpha) {
-        radarMarker(batch, r, m, contact, x, y, playerY, dimension, hudAlpha, 0.0);
-    }
-
-    static void radarMarker(GuiQuadBatch batch, UiRenderContext r,
-                            MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension, int hudAlpha, double mapRotationRadians) {
+                            MapClient m, RadarContact contact, double x, double y, Double playerY, String dimension,
+                            int hudAlpha, double mapRotationRadians, boolean showAvatars, boolean showHeightDiff) {
         if (hudAlpha <= 0) return;
         Double py = playerY;
         if (py == null) {
@@ -363,7 +346,7 @@ final class MapOverlayRenderer {
         float cx = (float) sx;
         float cy = (float) sy;
         EntityIconResolver.EntityIcon icon = null;
-        if (MapWidgets.bool(m, "radar.showAvatars", dimension)) {
+        if (showAvatars) {
             icon = EntityIconResolver.resolve(m.radarEntity(contact.id()));
             if (icon == null && "player".equals(contact.category())) {
                 icon = findPlayerIcon(contact.id(), null);
@@ -397,7 +380,7 @@ final class MapOverlayRenderer {
                 batch.rect(rx, ry, s, s, markerColor);
             }
         }
-        if (MapWidgets.bool(m, "radar.showHeightDifference", dimension) && py != null && Math.abs(contact.y() - py) > 4) {
+        if (showHeightDiff && py != null && Math.abs(contact.y() - py) > 4) {
             float ax = cx + (icon != null ? 7.5f : 6.5f);
             float ay = cy - (icon != null ? 5f : 6f);
             boolean up = contact.y() > py;
@@ -1036,6 +1019,8 @@ final class MapOverlayRenderer {
                                        MapClient m, MapViewState s, String d) {
         if (!Objects.equals(d, m.dimension())) return;
         if (s.showRadar) {
+            boolean showAvatars = MapWidgets.bool(m, "radar.showAvatars", d);
+            boolean showHeightDiff = MapWidgets.bool(m, "radar.showHeightDifference", d);
             float pt = MapWidgets.partialTick(c);
             var localPlayer = Minecraft.getInstance().player;
             var interpolatedPlayer = localPlayer != null ? localPlayer.getPosition(pt) : null;
@@ -1044,7 +1029,7 @@ final class MapOverlayRenderer {
             for (RadarContact contact : m.radar(pt)) {
                 double[] p = MapWidgets.point(b, s, contact.x(), contact.z(), contact.y());
                 if (!b.contains(p[0], p[1])) continue;
-                radarMarker(batch, r, m, contact, p[0], p[1], playerY, d, 255);
+                radarMarker(batch, r, m, contact, p[0], p[1], playerY, d, 255, 0.0, showAvatars, showHeightDiff);
                 if (Math.hypot(c.mouseX() - p[0], c.mouseY() - p[1]) < 7) {
                     String label = formatEntityLabel(m, d, contact);
                     if (playerPos != null) {
