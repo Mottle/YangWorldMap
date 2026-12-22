@@ -1729,11 +1729,29 @@ public final class TerrainEngine implements AutoCloseable {
         if (nx <= 0 || nz <= 0 || nx > 1024 || nz > 1024 || nx * nz > 1024) return List.of();
         List<MapTile> result = new ArrayList<>(), fallback = new ArrayList<>(); Set<TileKey> missingCoverage = new HashSet<>(); List<TileRequest> wanted = new ArrayList<>();
         ViewRequest slotRequest = request.cacheKey(lod);
-        for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
-            TileKey key = new TileKey(dimension,layer,lod,x,z,slotRequest); TextureEntry entry = textures.get(key);
-            long rev; boolean knownEmpty;
-            synchronized (lock) { rev = tileStamp(key); knownEmpty = Objects.equals(emptyTiles.get(key), rev); }
-            if (knownEmpty) continue;
+        int countX = x1 - x0 + 1, countZ = z1 - z0 + 1, total = countX * countZ;
+        TileKey[] keys = new TileKey[total];
+        TextureEntry[] entries = new TextureEntry[total];
+        long[] revs = new long[total];
+        boolean[] empties = new boolean[total];
+        int ki = 0;
+        for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++, ki++) {
+            TileKey key = new TileKey(dimension,layer,lod,x,z,slotRequest);
+            keys[ki] = key;
+            entries[ki] = textures.get(key);
+        }
+        synchronized (lock) {
+            for (int i = 0; i < total; i++) {
+                long rev = tileStamp(keys[i]);
+                revs[i] = rev;
+                empties[i] = Objects.equals(emptyTiles.get(keys[i]), rev);
+            }
+        }
+        for (int i = 0; i < total; i++) {
+            if (empties[i]) continue;
+            TileKey key = keys[i];
+            TextureEntry entry = entries[i];
+            long rev = revs[i];
             if (entry != null) result.add(mapTile(key, entry));
             else missingCoverage.add(key);
             boolean lightingMismatch = entry != null && entry.lightingLevel != request.lightingLevel();
@@ -1755,6 +1773,7 @@ public final class TerrainEngine implements AutoCloseable {
     }
 
     private void addFallbacks(Set<TileKey> missingCoverage, List<MapTile> fallback) {
+        if (textures.isEmpty()) return;
         int lod = missingCoverage.iterator().next().lod;
         Set<TileKey> subdivide = new HashSet<>();
         for (TileKey key : textures.keySet()) markFallbackAncestors(key, lod, missingCoverage, subdivide);
@@ -2373,9 +2392,10 @@ public final class TerrainEngine implements AutoCloseable {
                             int[] relit = meta.any
                                     ? BlockColors.relightPixels(basePx, meta.lightMap, key.layer < 0, renderRequest.lightingLevel())
                                     : EMPTY_PIXELS;
+                            DynamicMapTexture.PreparedTile prepared = coldRead && meta.any ? prepareTileSafe(relit) : null;
                             synchronized (lock) {
                                 if (gen == generation.get() && source.epoch() == terrainEpoch()) {
-                                    readyTiles.add(new TilePixels(key, relit, buildRevision, gen, meta.any, false, source, meta.draftColors, renderRequest.lightingLevel()));
+                                    readyTiles.add(new TilePixels(key, relit, buildRevision, gen, meta.any, false, source, meta.draftColors, renderRequest.lightingLevel(), prepared));
                                     tilesBuilt.incrementAndGet();
                                 }
                             }
@@ -2394,9 +2414,10 @@ public final class TerrainEngine implements AutoCloseable {
                             int[] relit = anyCached
                                     ? BlockColors.relightPixels(raw.pixels(), raw.lightMap(), key.layer < 0, renderRequest.lightingLevel())
                                     : EMPTY_PIXELS;
+                            DynamicMapTexture.PreparedTile prepared = coldRead && anyCached ? prepareTileSafe(relit) : null;
                             synchronized (lock) {
                                 if (gen == generation.get() && source.epoch() == terrainEpoch())
-                                    readyTiles.add(new TilePixels(key, relit, buildRevision, gen, anyCached, false, source, false, renderRequest.lightingLevel()));
+                                    readyTiles.add(new TilePixels(key, relit, buildRevision, gen, anyCached, false, source, false, renderRequest.lightingLevel(), prepared));
                             }
                             return;
                         }
@@ -2409,9 +2430,10 @@ public final class TerrainEngine implements AutoCloseable {
                             cacheFlatTile(key, buildRevision, source.epoch(), currentColorStamp, restoredLighting,
                                     raw.pixels(), anyCached, false, null, raw.lightMap());
                         }
+                        DynamicMapTexture.PreparedTile prepared = coldRead && anyCached ? prepareTileSafe(display) : null;
                         synchronized (lock) {
                             if (gen == generation.get() && source.epoch() == terrainEpoch())
-                                readyTiles.add(new TilePixels(key, display, buildRevision, gen, anyCached, needsRefresh, source, false, restoredLighting));
+                                readyTiles.add(new TilePixels(key, display, buildRevision, gen, anyCached, needsRefresh, source, false, restoredLighting, prepared));
                         }
                         return;
                     }
@@ -2423,9 +2445,10 @@ public final class TerrainEngine implements AutoCloseable {
                 int[] outputPixels = (relightable && built.any())
                         ? BlockColors.relightPixels(built.pixels(), built.lightMap(), key.layer < 0, renderRequest.lightingLevel())
                         : built.pixels();
+                DynamicMapTexture.PreparedTile prepared = coldRead && built.any() ? prepareTileSafe(outputPixels) : null;
                 synchronized (lock) {
                     if (gen == generation.get() && source.epoch() == terrainEpoch()) {
-                        readyTiles.add(new TilePixels(key, outputPixels, buildRevision, gen, built.any(), built.partial(), source, built.draft(), renderRequest.lightingLevel()));
+                        readyTiles.add(new TilePixels(key, outputPixels, buildRevision, gen, built.any(), built.partial(), source, built.draft(), renderRequest.lightingLevel(), prepared));
                         tilesBuilt.incrementAndGet();
                     }
                     evictRegions();
@@ -2436,6 +2459,14 @@ public final class TerrainEngine implements AutoCloseable {
             }
             finally { synchronized (lock) { if (gen == generation.get() && epoch == terrainEpoch()) pendingTiles.remove(key); } }
         });
+    }
+    private static DynamicMapTexture.PreparedTile prepareTileSafe(int[] pixels) {
+        if (pixels == null || pixels.length != TILE * TILE) return null;
+        try {
+            return DynamicMapTexture.prepareFromPixels(TILE, TILE, pixels, true, false);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
     private void uploadReady() {
         GpuBudget.setLimit(gpuBudget);
@@ -2468,7 +2499,10 @@ public final class TerrainEngine implements AutoCloseable {
                 Identifier id = Identifier.fromNamespaceAndPath("yangworldmap", "tile/g" + p.generation + "/d" + hash(p.key.dimension) + "/v" + hash(p.key.request.toString()) + "/l" + signed(p.key.layer) + "/" + p.key.lod + "/" + signed(p.key.x) + "_" + signed(p.key.z));
                 DynamicMapTexture texture;
                 try {
-                    texture = DynamicMapTexture.createFromPixels(id, TILE, TILE, p.pixels, true);
+                    DynamicMapTexture.PreparedTile prep = p.prepared;
+                    texture = prep != null
+                            ? DynamicMapTexture.wrapPrepared(id, prep, true)
+                            : DynamicMapTexture.createFromPixels(id, TILE, TILE, p.pixels, true);
                 } catch (RuntimeException ex) {
                     GpuBudget.release(account);
                     throw ex;
@@ -2658,5 +2692,5 @@ public final class TerrainEngine implements AutoCloseable {
         final Identifier id; final DynamicMapTexture texture; final Object account; long revision, uploadedContentRevision, builtAt = System.nanoTime(); int pins, lightingLevel = -1; boolean needsRefresh, draftColors, retired; MapTile.Change change;
         TextureEntry(Identifier id, long revision, long uploadedContentRevision, DynamicMapTexture texture, Object account) { this.id=id; this.revision=revision; this.uploadedContentRevision=uploadedContentRevision; this.texture=texture; this.account=account; }
     }
-    private record TilePixels(TileKey key,int[] pixels,long revision,long generation,boolean any,boolean needsRefresh,TileSource source,boolean draftColors,int lightingLevel) { }
+    private record TilePixels(TileKey key, int[] pixels, long revision, long generation, boolean any, boolean needsRefresh, TileSource source, boolean draftColors, int lightingLevel, DynamicMapTexture.PreparedTile prepared) { }
 }

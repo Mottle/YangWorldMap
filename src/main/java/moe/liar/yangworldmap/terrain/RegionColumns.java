@@ -100,11 +100,42 @@ final class RegionColumns {
         final ArrayDeque<Integer> freeSlots = new ArrayDeque<>();
         int count;
         long extraBytes;
+        int minHeight = Integer.MAX_VALUE, maxHeight = Integer.MIN_VALUE;
+        long lastRecordedAt;
+        boolean summaryDirty;
 
         ChunkStorage(int baseX, int baseZ, long initialRecordedAt) {
             this.baseX = baseX;
             this.baseZ = baseZ;
             this.chunkRecordedAt = initialRecordedAt;
+        }
+
+        void ensureSummary() {
+            if (!summaryDirty) return;
+            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
+            long last = 0;
+            for (int wi = 0; wi < 4; wi++) {
+                long word = present[wi];
+                while (word != 0) {
+                    int bit = Long.numberOfTrailingZeros(word);
+                    word &= word - 1;
+                    int si = (wi << 6) | bit;
+                    int h = height[si];
+                    int lo = h;
+                    if (spans != null) {
+                        List<MapColumn.Span> s = spans.get(si);
+                        if (s != null && !s.isEmpty()) lo = s.getLast().bottomY();
+                    }
+                    if (lo < min) min = lo;
+                    if (h > max) max = h;
+                    long t = recordedAt(si);
+                    if (t > last) last = t;
+                }
+            }
+            minHeight = min;
+            maxHeight = max;
+            lastRecordedAt = last;
+            summaryDirty = false;
         }
 
         long recordedAt(int si) {
@@ -433,6 +464,9 @@ final class RegionColumns {
             chunks[ci] = null;
             allocated--;
         } else {
+            if (!cs.summaryDirty && (prevLow == cs.minHeight || prevHigh == cs.maxHeight || prevTime == cs.lastRecordedAt)) {
+                cs.summaryDirty = true;
+            }
             updateExtraBytes(cs);
         }
     }
@@ -483,8 +517,19 @@ final class RegionColumns {
             size++;
         }
         updateExtraBytes(cs);
+        int lo = c.lowestY();
+        if (!cs.summaryDirty) {
+            if (existed && ((prevLow == cs.minHeight && lo > cs.minHeight)
+                    || (prevHigh == cs.maxHeight && c.height() < cs.maxHeight)
+                    || (prevTime == cs.lastRecordedAt && c.recordedAt() < cs.lastRecordedAt))) {
+                cs.summaryDirty = true;
+            } else {
+                if (lo < cs.minHeight) cs.minHeight = lo;
+                if (c.height() > cs.maxHeight) cs.maxHeight = c.height();
+                if (c.recordedAt() > cs.lastRecordedAt) cs.lastRecordedAt = c.recordedAt();
+            }
+        }
         if (!summaryDirty) {
-            int lo = c.lowestY();
             if (existed && ((prevLow == minHeight && lo > minHeight)
                     || (prevHigh == maxHeight && c.height() < maxHeight)
                     || (prevTime == lastRecordedAt && c.recordedAt() < lastRecordedAt))) {
@@ -539,9 +584,12 @@ final class RegionColumns {
                     List<MapColumn.Span> s = colSpans.get(si);
                     if (s != null && !s.isEmpty()) lo = s.getLast().bottomY();
                 }
+                if (lo < cs.minHeight) cs.minHeight = lo;
+                if (h > cs.maxHeight) cs.maxHeight = h;
+                long t = cs.recordedAt(si);
+                if (t > cs.lastRecordedAt) cs.lastRecordedAt = t;
                 if (lo < minHeight) minHeight = lo;
                 if (h > maxHeight) maxHeight = h;
-                long t = cs.recordedAt(si);
                 if (t > lastRecordedAt) lastRecordedAt = t;
                 added++;
             }
@@ -582,26 +630,18 @@ final class RegionColumns {
 
     TerrainFiles.Summary summary(long revision) {
         if (summaryDirty) {
-            int[] bounds = {Integer.MAX_VALUE, Integer.MIN_VALUE};
-            long[] last = {0};
+            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
+            long last = 0;
             for (ChunkStorage cs : chunks) {
-                if (cs == null) continue;
-                forEachPresent(cs.present, si -> {
-                    int h = cs.height[si];
-                    int lo = h;
-                    if (cs.spans != null) {
-                        List<MapColumn.Span> s = cs.spans.get(si);
-                        if (s != null && !s.isEmpty()) lo = s.getLast().bottomY();
-                    }
-                    if (lo < bounds[0]) bounds[0] = lo;
-                    if (h > bounds[1]) bounds[1] = h;
-                    long t = cs.recordedAt(si);
-                    if (t > last[0]) last[0] = t;
-                });
+                if (cs == null || cs.count == 0) continue;
+                cs.ensureSummary();
+                if (cs.minHeight < min) min = cs.minHeight;
+                if (cs.maxHeight > max) max = cs.maxHeight;
+                if (cs.lastRecordedAt > last) last = cs.lastRecordedAt;
             }
-            minHeight = bounds[0];
-            maxHeight = bounds[1];
-            lastRecordedAt = last[0];
+            minHeight = min;
+            maxHeight = max;
+            lastRecordedAt = last;
             summaryDirty = false;
         }
         return new TerrainFiles.Summary(minHeight, maxHeight, lastRecordedAt, revision, size);

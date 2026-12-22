@@ -1,6 +1,5 @@
 package moe.liar.yangworldmap.client.render;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
 import moe.liar.yangworldmap.cache.CpuBudget;
@@ -38,7 +37,7 @@ final class IsometricCache implements AutoCloseable {
     private final Map<Key,Boolean> emptyLevels=new LinkedHashMap<>(64,.75f,true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Key,Boolean> e) { return size()>2048; }
     };
-    private record Done(Key key,long generation,NativeImage image,Object account,boolean empty,boolean diskMiss,boolean retryBackoff,boolean draftColors,boolean partial) {}
+    private record Done(Key key,long generation,DynamicMapTexture.PreparedTile prepared,Object account,boolean empty,boolean diskMiss,boolean retryBackoff,boolean draftColors,boolean partial) {}
     private record Tile(Identifier id,Object account,long builtAt,boolean draftColors,boolean partial) {
         Tile(Identifier id,Object account,boolean draftColors) { this(id,account,System.nanoTime(),draftColors,false); }
     }
@@ -283,15 +282,17 @@ final class IsometricCache implements AutoCloseable {
     private RenderPlan drainCompletedUploads(List<Key> visible,PixelRect bounds,MapViewState s,RenderPlan rp) {
         List<Selection> plan=rp.plan, oldPlan=rp.oldPlan;
         boolean sameProjection=rp.sameProjection;
+        boolean planDirty=false;
         pinPlans(plan,oldPlan);
         int uploaded=0;
+        long deadline=System.nanoTime()+1_500_000L;
         Done d;
         while((d=completed.poll())!=null) {
             if(d.generation!=generation || !d.key.view.equals(active)) {
                 discard(d); continue;
             }
             boolean onScreen=visible.contains(new Key(active,d.key.x,d.key.y,0));
-            if(onScreen && d.image!=null && uploaded>=UPLOADS_PER_FRAME) { completed.add(d); break; }
+            if(onScreen && d.prepared!=null && uploaded>0 && (uploaded>=UPLOADS_PER_FRAME || System.nanoTime()>=deadline)) { completed.add(d); break; }
             Position pos=position(d.key.view,d.key.view.lod,d.key.x,d.key.y);
             tasks.remove(pos);
             if(d.diskMiss) rememberDiskCheck(pos);
@@ -303,13 +304,11 @@ final class IsometricCache implements AutoCloseable {
                         Key oldestEmpty=tiles.entrySet().stream().filter(e->e.getValue().id==null).map(Map.Entry::getKey).findFirst().orElse(null);
                         if(oldestEmpty!=null) removeTile(oldestEmpty);
                     }
-                    plan=select(active,visible);
-                    oldPlan=selectOldFallback(old,active,bounds,s);
-                    pinPlans(plan,oldPlan);
+                    planDirty=true;
                 }
                 continue;
             }
-            if(d.image==null) { if(d.retryBackoff) retries.failed(pos,System.nanoTime()); continue; }
+            if(d.prepared==null) { if(d.retryBackoff) retries.failed(pos,System.nanoTime()); continue; }
             Object account=new Object();
             Key completedKey=d.key;
             GpuBudget.register(account, 0, ()->{ Tile removed=removeTile(completedKey); if(removed!=null) release(removed); else GpuBudget.release(account); });
@@ -319,6 +318,12 @@ final class IsometricCache implements AutoCloseable {
                 pruneSupersededViews(active,null);
                 pinPlans(plan,oldPlan);
                 reserved=GpuBudget.reserve(account,BYTES);
+            }
+            if(!reserved && planDirty) {
+                plan=select(active,visible);
+                oldPlan=selectOldFallback(old,active,bounds,s);
+                pinPlans(plan,oldPlan);
+                planDirty=false;
             }
             while(!reserved && evictReplacement(d.key,plan,oldPlan)) {
                 plan=select(active,visible);
@@ -330,13 +335,12 @@ final class IsometricCache implements AutoCloseable {
             Identifier id=Identifier.fromNamespaceAndPath("yangworldmap","isometric/"+IDS.incrementAndGet());
             boolean registered=false;
             try {
-                DynamicMapTexture.wrap(id,d.image,true);
+                DynamicMapTexture.wrapPrepared(id,d.prepared,true);
                 registered=true;
                 CpuBudget.release(d.account);
                 replaceTile(d.key,new Tile(id,account,System.nanoTime(),d.draftColors,d.partial));
-                plan=select(active,visible);
-                oldPlan=selectOldFallback(old,active,bounds,s);
-                pinPlans(plan,oldPlan);
+                if(pinned.add(account)) GpuBudget.pin(account);
+                planDirty=true;
                 uploaded++;
                 retries.succeeded(pos);
             } catch(RuntimeException e) {
@@ -347,6 +351,11 @@ final class IsometricCache implements AutoCloseable {
                 GpuBudget.release(account);
                 retries.failed(pos,System.nanoTime());
             }
+        }
+        if(planDirty) {
+            plan=select(active,visible);
+            oldPlan=selectOldFallback(old,active,bounds,s);
+            pinPlans(plan,oldPlan);
         }
         return new RenderPlan(plan,oldPlan,sameProjection);
     }
@@ -426,7 +435,7 @@ final class IsometricCache implements AutoCloseable {
         TerrainEngine terrain=key.view.terrain;
         java.util.function.BooleanSupplier cancelled=()->closed || gen!=generation || source.epoch()!=terrain.terrainEpoch() || Thread.currentThread().isInterrupted();
         Object workspace=new Object(), imageAccount=new Object();
-        NativeImage image=null;
+        DynamicMapTexture.PreparedTile prepared=null;
         boolean published=false;
         boolean diskMissed=false;
         try {
@@ -463,24 +472,19 @@ final class IsometricCache implements AutoCloseable {
                 int[] displayPixels=(relightable && lightMap!=null && lightMap.length==pixels.length)
                         ? BlockColors.relightPixels(pixels,lightMap,true,TerrainEngine.canonicalLightingLevel(key.view.dimension,key.view.request.lightingLevel()))
                         : pixels;
-                image=toImage(key.view,displayPixels,cancelled);
+                prepared=toPrepared(key.view,displayPixels,cancelled);
                 lastWorkspace=CpuBudget.reservedBytes(workspace);
                 if(!CpuBudget.transfer(workspace,imageAccount,BYTES,null)) throw new TerrainEngine.RenderWorkspaceException("image reservation failed");
             }
-            published=publish(new Done(result,gen,image,imageAccount,pixels.length==0,diskMissed,false,draftColors,partial),cancelled);
-            if(published) {
-                image=null; imageAccount=null;
-            }
+            published=publish(new Done(result,gen,prepared,imageAccount,pixels.length==0,diskMissed,false,draftColors,partial),cancelled);
+            if(published) imageAccount=null;
         } catch(TerrainEngine.RegionUnavailableException | CancellationException ignored) { /* The view will request the tile again. */ }
         catch(RuntimeException error) { failures.incrementAndGet(); lastWorkspace=CpuBudget.reservedBytes(workspace); lastFailure=key+" "+error; }
         finally {
-            try { if(image!=null) image.close(); }
-            finally {
-                terrain.releaseRenderRegions(workspace);
-                CpuBudget.release(workspace);
-                if(imageAccount!=null) CpuBudget.release(imageAccount);
-                if(!published) publish(new Done(key,gen,null,null,false,diskMissed,true,false,false),cancelled);
-            }
+            terrain.releaseRenderRegions(workspace);
+            CpuBudget.release(workspace);
+            if(imageAccount!=null) CpuBudget.release(imageAccount);
+            if(!published) publish(new Done(key,gen,null,null,false,diskMissed,true,false,false),cancelled);
         }
     }
     private synchronized boolean publish(Done done,java.util.function.BooleanSupplier cancelled) {
@@ -498,7 +502,7 @@ final class IsometricCache implements AutoCloseable {
         Done d; while((d=completed.poll())!=null) discard(d);
     }
     private static void discard(Done d) {
-        try { if(d.image!=null) d.image.close(); } finally { if(d.account!=null) CpuBudget.release(d.account); }
+        if(d.account!=null) CpuBudget.release(d.account);
     }
     /** Arrays retained by the recursion and the image; column snapshots are reserved separately. */
     private static long workspaceBytes(View v) {
@@ -690,19 +694,11 @@ final class IsometricCache implements AutoCloseable {
     private static double[] rotate(double x,double z,int o) { return MapProjection.rotate(x, z, o); }
     private static double[] project(double x,double z,double h,int o,double scale) { return MapProjection.projectIso(0, 0, 0, 0, 1.0, scale, o, x, z, h); }
 
-    private static NativeImage toImage(View view,int[] pixels,java.util.function.BooleanSupplier cancelled) {
+    private static DynamicMapTexture.PreparedTile toPrepared(View view,int[] pixels,java.util.function.BooleanSupplier cancelled) {
         if(cancelled.getAsBoolean()) throw new CancellationException();
-        NativeImage image=new NativeImage(SIZE,SIZE,false);
-        try {
-            for(int y=0;y<SIZE;y++) {
-                if(cancelled.getAsBoolean()) throw new CancellationException();
-                for(int x=0;x<SIZE;x++) {
-                    int pixel=pixels[y*SIZE+x];
-                    image.setPixel(x,y,view.request.opaqueCoverage() && (pixel>>>24)!=0 ? pixel|0xff000000 : pixel);
-                }
-            }
-            return image;
-        } catch(RuntimeException | Error e) { image.close(); throw e; }
+        DynamicMapTexture.PreparedTile prepared=DynamicMapTexture.prepareFromPixels(SIZE,SIZE,pixels,true,view.request.opaqueCoverage());
+        if(cancelled.getAsBoolean()) throw new CancellationException();
+        return prepared;
     }
 
     private LevelData tryReadCachedLevel(View v,Key cacheKey,TerrainEngine.TileSource src,boolean relightable,boolean readDisk) {

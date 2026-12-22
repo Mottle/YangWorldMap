@@ -134,6 +134,97 @@ public final class DynamicMapTexture implements AutoCloseable {
         return null;
     }
 
+    private static final ByteBuffer[] NO_MIPS = new ByteBuffer[0];
+
+    /** Off-thread prepared RGBA8 image and optional prebuilt mipmap levels for fast Render-thread upload. */
+    public static final class PreparedTile {
+        final int width;
+        final int height;
+        final ByteBuffer level0;
+        final ByteBuffer[] mipLevels;
+
+        PreparedTile(int width, int height, ByteBuffer level0, ByteBuffer[] mipLevels) {
+            this.width = width;
+            this.height = height;
+            this.level0 = level0;
+            this.mipLevels = mipLevels == null ? NO_MIPS : mipLevels;
+        }
+
+        public int mipCount() { return mipLevels.length; }
+        public int mipBytes(int index) { return mipLevels[index].remaining(); }
+    }
+
+    private static ByteBuffer[] buildMipLevels(ByteBuffer level0Src, int width, int height, int mipLevels) {
+        if (mipLevels <= 1) return NO_MIPS;
+        ByteBuffer[] out = new ByteBuffer[mipLevels - 1];
+        int prevW = width, prevH = height, prevStride = width * 4;
+        ByteBuffer prevBuf = level0Src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        for (int level = 1; level < mipLevels; level++) {
+            int mw = Math.max(1, prevW >> 1);
+            int mh = Math.max(1, prevH >> 1);
+            int bytes = mw * mh * 4;
+            ByteBuffer dst = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            downsampleMipLevel(prevBuf, prevStride, 0, 0, dst, mw, mh);
+            dilateTransparentEdgesAbgr(dst.asIntBuffer(), mw, mh, 0, 0, mw - 1, mh - 1);
+            out[level - 1] = dst;
+            prevBuf = dst;
+            prevW = mw;
+            prevH = mh;
+            prevStride = mw * 4;
+        }
+        return out;
+    }
+
+    private static void downsampleMipLevel(ByteBuffer prevBuf, int prevStride, int prevOffX, int prevOffY,
+                                           ByteBuffer dst, int mw, int mh) {
+        for (int mz = 0; mz < mh; mz++) {
+            int sy0 = prevOffY + mz * 2;
+            int row0 = sy0 * prevStride;
+            int row1 = row0 + prevStride;
+            int dstRow = mz * mw * 4;
+            for (int mx = 0; mx < mw; mx++) {
+                int sx0 = (prevOffX + mx * 2) * 4;
+                int p0 = prevBuf.getInt(row0 + sx0);
+                int p1 = prevBuf.getInt(row0 + sx0 + 4);
+                int p2 = prevBuf.getInt(row1 + sx0);
+                int p3 = prevBuf.getInt(row1 + sx0 + 4);
+                int a0 = p0 >>> 24, a1 = p1 >>> 24, a2 = p2 >>> 24, a3 = p3 >>> 24;
+                int sumA = a0 + a1 + a2 + a3;
+                int di = dstRow + mx * 4;
+                if (sumA == 0) {
+                    dst.putInt(di, 0);
+                    continue;
+                }
+                int r = ((p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3 + (sumA >> 1)) / sumA;
+                int g = (((p0 >> 8) & 255) * a0 + ((p1 >> 8) & 255) * a1 + ((p2 >> 8) & 255) * a2 + ((p3 >> 8) & 255) * a3 + (sumA >> 1)) / sumA;
+                int b = (((p0 >> 16) & 255) * a0 + ((p1 >> 16) & 255) * a1 + ((p2 >> 16) & 255) * a2 + ((p3 >> 16) & 255) * a3 + (sumA >> 1)) / sumA;
+                int a = Math.max(1, (sumA + 2) >> 2);
+                dst.putInt(di, (a << 24) | (b << 16) | (g << 8) | r);
+            }
+        }
+    }
+
+    /** Pure-CPU, worker-thread-safe preparation: ABGR conversion, edge dilation, and mipmap generation. */
+    public static PreparedTile prepareFromPixels(int width, int height, int[] argb, boolean filterable, boolean forceOpaqueNonZero) {
+        int total = width * height;
+        ByteBuffer level0 = ByteBuffer.allocate(total * 4).order(ByteOrder.LITTLE_ENDIAN);
+        IntBuffer dst = level0.asIntBuffer();
+        if (forceOpaqueNonZero) {
+            for (int i = 0; i < total; i++) {
+                int p = argb[i];
+                dst.put(i, argbToAbgr((p >>> 24) != 0 ? (p | 0xff000000) : p));
+            }
+        } else {
+            for (int i = 0; i < total; i++) dst.put(i, argbToAbgr(argb[i]));
+        }
+        ByteBuffer[] mips = NO_MIPS;
+        if (filterable) {
+            dilateTransparentEdgesAbgr(dst, width, height, 0, 0, width - 1, height - 1);
+            mips = buildMipLevels(level0, width, height, computeMipLevels(width, height));
+        }
+        return new PreparedTile(width, height, level0, mips);
+    }
+
     private static final class MipmappedMapTexture extends AbstractTexture implements Dumpable {
         private final NativeImage pixels;
         private final int mipLevels;
@@ -141,6 +232,10 @@ public final class DynamicMapTexture implements AutoCloseable {
         private boolean mipmap;
 
         MipmappedMapTexture(Supplier<String> label, NativeImage pixels) {
+            this(label, pixels, null);
+        }
+
+        MipmappedMapTexture(Supplier<String> label, NativeImage pixels, ByteBuffer[] prebuiltMips) {
             this.pixels = pixels;
             this.mipLevels = computeMipLevels(pixels.getWidth(), pixels.getHeight());
             GpuDevice device = RenderSystem.getDevice();
@@ -148,7 +243,22 @@ public final class DynamicMapTexture implements AutoCloseable {
                     pixels.getWidth(), pixels.getHeight(), 1, mipLevels);
             this.sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST, false);
             this.textureView = device.createTextureView(this.texture);
-            uploadSubRect(0, 0, pixels.getWidth(), pixels.getHeight());
+            if (prebuiltMips != null && prebuiltMips.length == mipLevels - 1) {
+                CommandEncoder encoder = device.createCommandEncoder();
+                int w = pixels.getWidth(), h = pixels.getHeight();
+                uploadLevel0(encoder, texture, pixels, 0, 0, w, h);
+                for (int level = 1; level < mipLevels; level++) {
+                    w = Math.max(1, w >> 1);
+                    h = Math.max(1, h >> 1);
+                    ByteBuffer mip = prebuiltMips[level - 1];
+                    int bytes = mip.capacity();
+                    ByteBuffer dst = ensureMipScratch(true, bytes);
+                    dst.put(0, mip, 0, bytes);
+                    encoder.writeToTexture(texture, dst.slice(0, bytes), level, 0, 0, 0, w, h);
+                }
+            } else {
+                uploadSubRect(0, 0, pixels.getWidth(), pixels.getHeight());
+            }
         }
 
         NativeImage getPixels() { return pixels; }
@@ -191,31 +301,7 @@ public final class DynamicMapTexture implements AutoCloseable {
                 int bytes = mw * mh * 4;
                 ByteBuffer dst = ensureMipScratch(useA, bytes);
                 useA = !useA;
-                for (int mz = 0; mz < mh; mz++) {
-                    int sy0 = prevOffY + mz * 2;
-                    int row0 = sy0 * prevStride;
-                    int row1 = row0 + prevStride;
-                    int dstRow = mz * mw * 4;
-                    for (int mx = 0; mx < mw; mx++) {
-                        int sx0 = (prevOffX + mx * 2) * 4;
-                        int p0 = prevBuf.getInt(row0 + sx0);
-                        int p1 = prevBuf.getInt(row0 + sx0 + 4);
-                        int p2 = prevBuf.getInt(row1 + sx0);
-                        int p3 = prevBuf.getInt(row1 + sx0 + 4);
-                        int a0 = p0 >>> 24, a1 = p1 >>> 24, a2 = p2 >>> 24, a3 = p3 >>> 24;
-                        int sumA = a0 + a1 + a2 + a3;
-                        int di = dstRow + mx * 4;
-                        if (sumA == 0) {
-                            dst.putInt(di, 0);
-                            continue;
-                        }
-                        int r = ((p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3 + (sumA >> 1)) / sumA;
-                        int g = (((p0 >> 8) & 255) * a0 + ((p1 >> 8) & 255) * a1 + ((p2 >> 8) & 255) * a2 + ((p3 >> 8) & 255) * a3 + (sumA >> 1)) / sumA;
-                        int b = (((p0 >> 16) & 255) * a0 + ((p1 >> 16) & 255) * a1 + ((p2 >> 16) & 255) * a2 + ((p3 >> 16) & 255) * a3 + (sumA >> 1)) / sumA;
-                        int a = Math.max(1, (sumA + 2) >> 2);
-                        dst.putInt(di, (a << 24) | (b << 16) | (g << 8) | r);
-                    }
-                }
+                downsampleMipLevel(prevBuf, prevStride, prevOffX, prevOffY, dst, mw, mh);
                 int dstX = ax0 >> level;
                 int dstY = ay0 >> level;
                 dilateTransparentEdgesAbgr(dst.asIntBuffer(), mw, mh, 0, 0, mw - 1, mh - 1);
@@ -260,17 +346,25 @@ public final class DynamicMapTexture implements AutoCloseable {
     }
 
     public static DynamicMapTexture createFromPixels(Identifier id, int width, int height, int[] argb, boolean filterable) {
-        NativeImage image = new NativeImage(width, height, false);
+        return wrapPrepared(id, prepareFromPixels(width, height, argb, filterable, false), filterable);
+    }
+
+    public static DynamicMapTexture wrapPrepared(Identifier id, PreparedTile prepared, boolean filterable) {
+        NativeImage image = null;
+        AbstractTexture tex = null;
         try {
-            IntBuffer dst = image.getPixelBytes().order(ByteOrder.nativeOrder()).asIntBuffer();
-            int total = width * height;
-            for (int i = 0; i < total; i++) dst.put(i, argbToAbgr(argb[i]));
-            if (filterable) dilateTransparentEdgesAbgr(dst, width, height, 0, 0, width - 1, height - 1);
+            image = new NativeImage(prepared.width, prepared.height, false);
+            image.getPixelBytes().put(0, prepared.level0, 0, prepared.level0.capacity());
+            tex = filterable
+                    ? new MipmappedMapTexture(() -> id.toString(), image, prepared.mipLevels)
+                    : new DynamicTexture(() -> id.toString(), image);
+            Minecraft.getInstance().getTextureManager().register(id, tex);
+            return new DynamicMapTexture(id, tex);
         } catch (Throwable t) {
-            image.close();
+            if (tex != null) tex.close();
+            else if (image != null) image.close();
             throw t;
         }
-        return wrap(id, image, filterable);
     }
 
     public static DynamicMapTexture wrap(Identifier id, NativeImage image, boolean filterable) {
