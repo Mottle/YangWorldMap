@@ -282,7 +282,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                     c.putState("map.isoCache", cache);
                 }
             }
-            cache.render(r, b, m.terrain(), MapWidgets.instance(m), d, s, MapWidgets.viewRequest(m, s, d, false), ns.background);
+            cache.render(r, b, m.terrain(), MapWidgets.instance(m), d, s, MapWidgets.currentViewRequest(m, s, d), ns.background);
         } else {
             suspendOrCloseIso(c);
             MapOverlayRenderer.FlatPins pins = (MapOverlayRenderer.FlatPins) c.state("map.flatPins");

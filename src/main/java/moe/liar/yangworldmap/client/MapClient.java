@@ -67,6 +67,8 @@ public final class MapClient implements ClientBridge {
     private boolean fixedLayer, skip, admin, terrainReady;
     private int nextDiskWritesRetry;
     private String diskWritesError;
+    private long overviewEpoch = Long.MIN_VALUE;
+    private long overviewSettings;
     private Boolean configuredFollowLayer;
     private final CaveDetector cave = new CaveDetector();
     private final DeathTracker deathTracker = new DeathTracker();
@@ -269,6 +271,17 @@ public final class MapClient implements ClientBridge {
         return false;
     }
 
+    private void preloadOverview() {
+        long epoch = terrain.terrainEpoch(), revision = settings.revision();
+        if (overviewEpoch == epoch && overviewSettings == revision) return;
+        var view = TerrainViewRequests.world(this, dimension, "color", false, false, true);
+        if (!terrain.renderColorsReady(view)) return;
+        if (terrain.preloadOverview(minecraft.player.getX(), minecraft.player.getZ(), view)) {
+            overviewEpoch = epoch;
+            overviewSettings = revision;
+        }
+    }
+
     public void tick() {
         journeys.drainCallbacks();
         ticks++;
@@ -316,7 +329,8 @@ public final class MapClient implements ClientBridge {
         terrain.setCacheBudgets(
                 settings.get(SettingKeys.PERFORMANCE_CACHE_SIZE_MB, instance.id, dimension),
                 settings.get(SettingKeys.PERFORMANCE_GPU_CACHE_SIZE_MB, instance.id, dimension));
-        terrain.setPersistentRenderCache(enabled(SettingKeys.PERFORMANCE_PERSISTENT_CACHE));
+        boolean persistentCache = enabled(SettingKeys.PERFORMANCE_PERSISTENT_CACHE);
+        terrain.setPersistentRenderCache(persistentCache);
         terrain.setLayer(caveMode() || minimapCaveMode() ? layer : -1);
         int radius = settings.get(SettingKeys.TERRAIN_RECORDING_RADIUS, instance.id, dimension);
         if (radius != recordingRadius) { terrain.setRecordingRadius(radius); recordingRadius = radius; }
@@ -328,6 +342,8 @@ public final class MapClient implements ClientBridge {
                 : enabled(SettingKeys.LAYERS_BIOME) ? "biome"
                 : enabled(SettingKeys.LAYERS_LIGHT) || enabled(SettingKeys.LAYERS_UNLIT) ? "light" : "color");
         terrain.tick(minecraft.level, minecraft.player);
+        if (persistentCache && terrain.diskWritesEnabled()) preloadOverview();
+        else overviewEpoch = Long.MIN_VALUE;
         radar.tick(minecraft.level, minecraft.player, settings, instance.id, layer, caveMode());
         checkDeath();
         nav.tickActive(dimension, minecraft.player.getX(), minecraft.player.getY(), minecraft.player.getZ(),
@@ -461,6 +477,7 @@ public final class MapClient implements ClientBridge {
         cave.reset(); fixedLayer = false; layer = 0;
         var result = terrain.activateResult(null, dimension);
         if (!result.success()) YangWorldMap.LOGGER.warn("Failed to save terrain while deactivating: {}", result.error());
+        overviewEpoch = Long.MIN_VALUE;
         diskWritesError = null;
     }
     private void activate(WorldProfile p, MapInstance i) throws IOException {

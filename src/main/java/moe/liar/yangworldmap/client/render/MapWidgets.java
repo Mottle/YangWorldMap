@@ -5,6 +5,7 @@ import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.runtime.UiView;
 import dev.fallacy.lib.ui.widget.WidgetContext;
 import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.client.TerrainViewRequests;
 import moe.liar.yangworldmap.config.SettingKey;
 import moe.liar.yangworldmap.config.SettingKeys;
 import moe.liar.yangworldmap.core.MapProjection;
@@ -12,8 +13,6 @@ import moe.liar.yangworldmap.core.Waypoint;
 import moe.liar.yangworldmap.terrain.TerrainEngine;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.input.KeyEvent;
-
-import java.util.Objects;
 
 /** FallacyLib widget registration and shared helpers for map rendering widgets. */
 public final class MapWidgets {
@@ -44,25 +43,7 @@ public final class MapWidgets {
     }
 
     public static TerrainEngine.ViewRequest currentViewRequest(MapClient m, MapViewState s, String dimension) {
-        return viewRequest(m, s, dimension, false);
-    }
-
-    static TerrainEngine.ViewRequest viewRequest(MapClient m, MapViewState s, String d, boolean minimap) {
-        String mode = minimap ? "color" : s.colorLayer;
-        if (!minimap && "color".equals(mode)) {
-            mode = setting(m, SettingKeys.LAYERS_HEIGHT, d) ? "height"
-                    : setting(m, SettingKeys.LAYERS_BIOME, d) ? "biome"
-                    : setting(m, SettingKeys.LAYERS_LIGHT, d) ? "light" : "color";
-        }
-        int lighting = "color".equals(mode) && setting(m, SettingKeys.WORLDMAP_LIGHTING, d) ? ambientSkyLight(m, d) : -1;
-        return new TerrainEngine.ViewRequest(
-                setting(m, SettingKeys.WORLDMAP_COLOR_MODE, d),
-                mode,
-                setting(m, SettingKeys.WORLDMAP_HEIGHT_SHADING, d),
-                !minimap && (s.unlitOverlay || setting(m, SettingKeys.LAYERS_UNLIT, d)),
-                !minimap && s.contours,
-                !minimap && s.displayedLayer() < 0,
-                lighting);
+        return TerrainViewRequests.world(m, dimension, s.colorLayer, s.unlitOverlay, s.contours, s.displayedLayer() < 0);
     }
 
     static int guiScale() {
@@ -131,17 +112,6 @@ public final class MapWidgets {
 
     static Waypoint target(MapClient m, String d) {
         return setting(m, SettingKeys.NAVIGATION_ENABLED, d) ? m.navigation().target() : null;
-    }
-
-    static int ambientSkyLight(MapClient m, String d) {
-        var level = Minecraft.getInstance().level;
-        if (level != null && Objects.equals(d, m.dimension())) {
-            if (!level.dimensionType().hasSkyLight()) return "minecraft:the_end".equals(d) ? 8 : 4;
-            return Math.max(4, 15 - level.getSkyDarken());
-        }
-        if ("minecraft:the_nether".equals(d)) return 4;
-        if ("minecraft:the_end".equals(d)) return 8;
-        return 15;
     }
 
     static double cx(PixelRect b) { return b.x() + b.width() / 2.0; }

@@ -232,7 +232,7 @@ final class MapOverlayRenderer {
         double dMaxZ = z + b.height() / 2.0 / zoom;
         pins.nextFrame();
         int guiScale = MapWidgets.guiScale();
-        List<MapTile> tiles = m.terrain().tiles(dimension, dMinX, dMinZ, dMaxX, dMaxZ, zoom * guiScale, layer, MapWidgets.viewRequest(m, s, dimension, false));
+        List<MapTile> tiles = m.terrain().tiles(dimension, dMinX, dMinZ, dMaxX, dMaxZ, zoom * guiScale, layer, MapWidgets.currentViewRequest(m, s, dimension));
         pins.hold(m.terrain(), tiles);
         if (layer < 0) background.render(r, b, s);
         else r.fill(b, 0xff22252a);

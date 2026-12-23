@@ -9,6 +9,7 @@ import dev.fallacy.lib.ui.widget.WidgetType;
 import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.client.MapKeys;
 import moe.liar.yangworldmap.client.RadarContact;
+import moe.liar.yangworldmap.client.TerrainViewRequests;
 import moe.liar.yangworldmap.config.SettingKeys;
 import moe.liar.yangworldmap.core.Coordinates;
 import moe.liar.yangworldmap.core.Waypoint;
@@ -180,7 +181,7 @@ final class MinimapWidget implements WidgetType {
                 c.putState(CACHE_KEY, cache);
             }
         }
-        cache.update(m.terrain(), MapWidgets.instance(m), d, displayedLayer, pos.x(), pos.z(), coverage, MapWidgets.viewRequest(m, view, d, true));
+        cache.update(m.terrain(), MapWidgets.instance(m), d, displayedLayer, pos.x(), pos.z(), coverage, TerrainViewRequests.minimap(m, d));
         double cxCenter = MapWidgets.cx(b);
         double cyCenter = MapWidgets.cy(b);
         drawMinimapTerrain(r, b, cache, pos, zoom, circle, rotating, angle, cxCenter, cyCenter, alpha, tint);
