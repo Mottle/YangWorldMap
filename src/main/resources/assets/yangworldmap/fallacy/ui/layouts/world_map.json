@@ -277,10 +277,11 @@
                         }
                       ],
                       "paint": {
-                        "type": "rounded",
-                        "color": "#E61B1D21",
+                        "type": "sdf",
+                        "fill": "#E61B1D21",
                         "radius": 6,
-                        "borderColor": "#1FFFFFFF"
+                        "strokeWidth": 1,
+                        "stroke": "#1FFFFFFF"
                       }
                     },
                     "bindings": {
@@ -305,10 +306,11 @@
                       },
                       "items": [],
                       "paint": {
-                        "type": "rounded",
-                        "color": "#E61B1D21",
+                        "type": "sdf",
+                        "fill": "#E61B1D21",
                         "radius": 6,
-                        "borderColor": "#1FFFFFFF"
+                        "strokeWidth": 1,
+                        "stroke": "#1FFFFFFF"
                       }
                     },
                     "events": {
@@ -354,10 +356,11 @@
               "gap": 6,
               "padding": 8,
               "paint": {
-                "type": "rounded",
-                "color": "#E61B1D21",
+                "type": "sdf",
+                "fill": "#E61B1D21",
                 "radius": 6,
-                "borderColor": "#1FFFFFFF"
+                "strokeWidth": 1,
+                "stroke": "#1FFFFFFF"
               },
               "grow": 1,
               "minHeight": 1,
@@ -614,10 +617,11 @@
                 },
                 "props": {
                   "paint": {
-                    "type": "rounded",
-                    "color": "#CC1B1D21",
+                    "type": "sdf",
+                    "fill": "#CC1B1D21",
                     "radius": 5,
-                    "borderColor": "#1FFFFFFF"
+                    "strokeWidth": 1,
+                    "stroke": "#1FFFFFFF"
                   }
                 },
                 "bindings": {
@@ -643,10 +647,11 @@
                 },
                 "props": {
                   "paint": {
-                    "type": "rounded",
-                    "color": "#CC1B1D21",
+                    "type": "sdf",
+                    "fill": "#CC1B1D21",
                     "radius": 5,
-                    "borderColor": "#1FFFFFFF"
+                    "strokeWidth": 1,
+                    "stroke": "#1FFFFFFF"
                   }
                 },
                 "bindings": {
@@ -672,10 +677,11 @@
                 },
                 "props": {
                   "paint": {
-                    "type": "rounded",
-                    "color": "#CC1B1D21",
+                    "type": "sdf",
+                    "fill": "#CC1B1D21",
                     "radius": 5,
-                    "borderColor": "#1FFFFFFF"
+                    "strokeWidth": 1,
+                    "stroke": "#1FFFFFFF"
                   }
                 },
                 "bindings": {
@@ -701,10 +707,11 @@
                 },
                 "props": {
                   "paint": {
-                    "type": "rounded",
-                    "color": "#CC1B1D21",
+                    "type": "sdf",
+                    "fill": "#CC1B1D21",
                     "radius": 5,
-                    "borderColor": "#1FFFFFFF"
+                    "strokeWidth": 1,
+                    "stroke": "#1FFFFFFF"
                   }
                 },
                 "bindings": {
@@ -734,10 +741,11 @@
                     "translate": "yangworldmap.ui.quick_settings"
                   },
                   "paint": {
-                    "type": "rounded",
-                    "color": "#CC1B1D21",
+                    "type": "sdf",
+                    "fill": "#CC1B1D21",
                     "radius": 5,
-                    "borderColor": "#1FFFFFFF"
+                    "strokeWidth": 1,
+                    "stroke": "#1FFFFFFF"
                   }
                 },
                 "events": {
@@ -765,10 +773,11 @@
               "gap": 6,
               "padding": 8,
               "paint": {
-                "type": "rounded",
-                "color": "#E61B1D21",
+                "type": "sdf",
+                "fill": "#E61B1D21",
                 "radius": 6,
-                "borderColor": "#1FFFFFFF"
+                "strokeWidth": 1,
+                "stroke": "#1FFFFFFF"
               }
             },
             "bindings": {
@@ -848,8 +857,8 @@
               "bottom": 8,
               "alignment": "stretch",
               "paint": {
-                "type": "rounded",
-                "color": "#B3141518",
+                "type": "sdf",
+                "fill": "#B3141518",
                 "radius": 5
               },
               "paddingLeft": 8,

@@ -15,6 +15,7 @@ import java.util.List;
 
 /** Minimap information band (`yangworldmap:minimap_info`): shadowed lines on a translucent backing. */
 final class MinimapInfoWidget implements WidgetType {
+    private static final Object UNBOUND = new Object();
     private record WrappedInfo(String text, int width, List<FormattedCharSequence> lines, int[] widths) {}
 
     @Override
@@ -25,12 +26,15 @@ final class MinimapInfoWidget implements WidgetType {
 
     @Override
     public void render(WidgetContext c) {
-        Object raw = c.isBound("text") ? c.bound("text", c.property("text")) : c.property("text");
+        Object raw = c.isBound("text") ? c.bound("text", UNBOUND) : UNBOUND;
+        if (raw == UNBOUND) raw = c.property("text");
         String text = raw == null ? "" : raw.toString();
         if (text.isBlank()) return;
-        Object rawOpacity = c.isBound("opacity") ? c.bound("opacity", c.property("opacity")) : c.property("opacity");
+        boolean boundOpacity = c.isBound("opacity");
+        Object rawOpacity = boundOpacity ? c.bound("opacity", UNBOUND) : UNBOUND;
+        if (rawOpacity == UNBOUND) rawOpacity = c.property("opacity");
         double op = rawOpacity instanceof Number n ? Math.max(0.0, Math.min(1.0, n.doubleValue())) : 1.0;
-        if (!c.isBound("opacity")) {
+        if (!boundOpacity) {
             MapClient mcClient = MapClient.get();
             if (mcClient != null && mcClient.active() && mcClient.dimension() != null
                     && Minecraft.getInstance().gui.screen() instanceof ChatScreen
