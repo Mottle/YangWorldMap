@@ -214,17 +214,17 @@ public final class CoreVerification {
         moe.liar.yangworldmap.cache.GpuBudget.setLimit(moe.liar.yangworldmap.cache.GpuBudget.LIMIT);
     }
     private static void cpuBudget() {
-        var cache=new moe.liar.yangworldmap.cache.CpuBudget.Pixels<Object>();Object terrain=new Object();
+        var cache=new moe.liar.yangworldmap.cache.TilePixelCache<Object,Void>();Object terrain=new Object();
         moe.liar.yangworldmap.cache.CpuBudget.setLimit(4096);
         check(moe.liar.yangworldmap.cache.CpuBudget.reserve(terrain,2048,null),"Terrain joins shared CPU accounting before isometric pixels");
-        Object key=new Object();check(cache.put(key,new int[256]),"Isometric pixels reserve only available shared CPU bytes");
+        Object key=new Object();check(cache.put(key,new int[256],null,null),"Isometric pixels reserve only available shared CPU bytes");
         check(cache.get(key)!=null&&cache.size()==1,"Instance-owned pixel cache retains its data");
         moe.liar.yangworldmap.cache.CpuBudget.setLimit(2048);
         check(cache.size()==0&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==2048,"CPU shrink evicts isometric pixels before terrain");
         moe.liar.yangworldmap.cache.CpuBudget.release(terrain);moe.liar.yangworldmap.cache.CpuBudget.setLimit(4096);
-        cache.put(key,new int[512]);cache.close();
+        cache.put(key,new int[512],null,null);cache.close();
         check(cache.size()==0&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==0,"Closing an isometric view releases pixels and world references");
-        check(!cache.put(key,new int[1]),"Closed views cannot repopulate their pixel cache");
+        check(!cache.put(key,new int[1],null,null),"Closed views cannot repopulate their pixel cache");
         Object loading=new Object(),resident=new Object();
         moe.liar.yangworldmap.cache.CpuBudget.reserve(resident,1024,null);moe.liar.yangworldmap.cache.CpuBudget.reserve(loading,2048,null);
         check(moe.liar.yangworldmap.cache.CpuBudget.transfer(loading,resident,3072,null)&&moe.liar.yangworldmap.cache.CpuBudget.usedBytes()==3072,"Region loading transfers into residency without an unaccounted window");

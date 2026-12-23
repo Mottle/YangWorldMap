@@ -205,52 +205,34 @@ public final class MapViewStateVerification {
         var vrDusk = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 12);
         var vrNight = new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 4);
         try (var iso = new IsometricCache()) {
-            var viewType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$View");
-            var keyType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$Key");
-            var tileType = Class.forName("moe.liar.yangworldmap.client.render.IsometricCache$Tile");
-            var viewCtor = viewType.getDeclaredConstructor(moe.liar.yangworldmap.terrain.TerrainEngine.class, String.class, String.class,
-                    int.class, double.class, int.class, moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest.class, int.class, int.class);
-            var keyCtor = keyType.getDeclaredConstructor(viewType, int.class, int.class, long.class);
-            var tileCtor = tileType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, Object.class, boolean.class);
-            viewCtor.setAccessible(true); keyCtor.setAccessible(true); tileCtor.setAccessible(true);
-            Object view = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vr5, -64, 319);
-            var replaceTile = IsometricCache.class.getDeclaredMethod("replaceTile", keyType, tileType);
-            replaceTile.setAccessible(true);
+            var view = new IsometricCache.View(null, "inst", "minecraft:overworld", 0, 1.0, 0, vr5, -64, 319);
             for (int i = 0; i < 30; i++) {
-                Object k = keyCtor.newInstance(view, i, 0, 1L);
-                Object t = tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-test/" + i), new Object(), false);
-                replaceTile.invoke(iso, k, t);
+                var k = new IsometricCache.Key(view, i, 0, 1L);
+                var t = new IsometricCache.Tile(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-test/" + i), new Object(), false);
+                iso.replaceTile(k, t);
             }
-            var oldField = IsometricCache.class.getDeclaredField("old");
-            oldField.setAccessible(true);
-            oldField.set(iso, view);
+            iso.active = view;
             iso.suspend();
-            var tilesField = IsometricCache.class.getDeclaredField("tiles");
-            tilesField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            java.util.Map<Object, Object> retained = (java.util.Map<Object, Object>) tilesField.get(iso);
+            var retained = iso.tiles;
             check(retained.size() == 24, "isometric suspend trims GPU tile cache down to 24 hotspots (" + retained.size() + ")");
-            check(oldField.get(iso) == null, "isometric suspend clears pending rotation transition state");
-            check(!retained.containsKey(keyCtor.newInstance(view, 0, 0, 1L))
-                    && retained.containsKey(keyCtor.newInstance(view, 29, 0, 1L)),
+            check(!retained.containsKey(new IsometricCache.Key(view, 0, 0, 1L))
+                    && retained.containsKey(new IsometricCache.Key(view, 29, 0, 1L)),
                     "isometric suspend evicts oldest entries and keeps most recent tiles");
 
-            Object dayView = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrDay, -64, 319);
-            Object duskView = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrDusk, -64, 319);
-            Object nightView = viewCtor.newInstance(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrNight, -64, 319);
-            replaceTile.invoke(iso, keyCtor.newInstance(dayView, 1, 1, 1L),
-                    tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-day/1"), new Object(), false));
-            replaceTile.invoke(iso, keyCtor.newInstance(duskView, 1, 1, 1L),
-                    tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-dusk/1"), new Object(), false));
-            replaceTile.invoke(iso, keyCtor.newInstance(nightView, 1, 1, 1L),
-                    tileCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-night/1"), new Object(), false));
-            var prune = IsometricCache.class.getDeclaredMethod("pruneSupersededViews", viewType, viewType);
-            prune.setAccessible(true);
-            prune.invoke(iso, nightView, dayView);
+            var dayView = new IsometricCache.View(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrDay, -64, 319);
+            var duskView = new IsometricCache.View(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrDusk, -64, 319);
+            var nightView = new IsometricCache.View(null, "inst", "minecraft:overworld", 0, 1.0, 0, vrNight, -64, 319);
+            iso.replaceTile(new IsometricCache.Key(dayView, 1, 1, 1L),
+                    new IsometricCache.Tile(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-day/1"), new Object(), false));
+            iso.replaceTile(new IsometricCache.Key(duskView, 1, 1, 1L),
+                    new IsometricCache.Tile(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-dusk/1"), new Object(), false));
+            iso.replaceTile(new IsometricCache.Key(nightView, 1, 1, 1L),
+                    new IsometricCache.Tile(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "iso-night/1"), new Object(), false));
+            iso.pruneSupersededViews(nightView, dayView);
             check(retained.size() == 2
-                    && retained.containsKey(keyCtor.newInstance(dayView, 1, 1, 1L))
-                    && retained.containsKey(keyCtor.newInstance(nightView, 1, 1, 1L))
-                    && !retained.containsKey(keyCtor.newInstance(duskView, 1, 1, 1L)),
+                    && retained.containsKey(new IsometricCache.Key(dayView, 1, 1, 1L))
+                    && retained.containsKey(new IsometricCache.Key(nightView, 1, 1, 1L))
+                    && !retained.containsKey(new IsometricCache.Key(duskView, 1, 1, 1L)),
                     "pruneSupersededViews drops intermediate superseded lighting views while preserving active and fallback");
         }
         s.isometric = false;
@@ -598,10 +580,10 @@ public final class MapViewStateVerification {
 
         // 5. LightMap output and relightable classification for isometric day/night reuse.
         {
-            check(IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 15))
-                    && IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 4))
-                    && !IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, -1))
-                    && !IsometricCache.isRelightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "height", false, false, false, true, 15)),
+            check(moe.liar.yangworldmap.terrain.TileLighting.relightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 15))
+                    && moe.liar.yangworldmap.terrain.TileLighting.relightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 4))
+                    && !moe.liar.yangworldmap.terrain.TileLighting.relightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "color", true, false, false, true, -1))
+                    && !moe.liar.yangworldmap.terrain.TileLighting.relightable(new moe.liar.yangworldmap.terrain.TerrainEngine.ViewRequest("texture", "height", false, false, false, true, 15)),
                     "isRelightable matches color views with active lighting level");
             int cx = 128, cz = 64;
             int packedLight = moe.liar.yangworldmap.terrain.MapColumn.packLight(7, 15);

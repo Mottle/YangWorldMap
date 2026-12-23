@@ -4,6 +4,9 @@ import dev.fallacy.lib.ui.layout.PixelRect;
 import dev.fallacy.lib.ui.render.UiRenderContext;
 import moe.liar.yangworldmap.cache.CpuBudget;
 import moe.liar.yangworldmap.cache.GpuBudget;
+import moe.liar.yangworldmap.cache.TilePixelCache;
+import moe.liar.yangworldmap.terrain.TileLighting;
+import moe.liar.yangworldmap.terrain.TileBuildBudget;
 import moe.liar.yangworldmap.client.platform.DynamicMapTexture;
 import moe.liar.yangworldmap.core.MapProjection;
 import moe.liar.yangworldmap.terrain.BlockColors;
@@ -28,25 +31,21 @@ final class IsometricCache implements AutoCloseable {
     private static final int WORKER_THREADS=Math.max(2,Math.min(3,Runtime.getRuntime().availableProcessors()/2));
     private static final ThreadPoolExecutor WORKER=new ThreadPoolExecutor(WORKER_THREADS,WORKER_THREADS,0,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(64),r->{Thread t=new Thread(r,"ywm-isometric-"+WORKER_IDS.incrementAndGet());t.setDaemon(true);return t;});
-    private record View(TerrainEngine terrain,String instance,String dimension,int orientation,double heightScale,int lod,TerrainEngine.ViewRequest request,int minY,int maxY) {}
-    private record Key(View view,int x,int y,long revision) {}
-    private record LevelData(int[] pixels,byte[] lightMap,boolean empty,boolean partial) {}
-    private final CpuBudget.Pixels<Key> levels=new CpuBudget.Pixels<>();
-    private final Map<Key,byte[]> levelLights=new LinkedHashMap<>(32,.75f,true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<Key,byte[]> e) { return size()>64; }
-    };
-    private final Map<Key,Boolean> emptyLevels=new LinkedHashMap<>(64,.75f,true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<Key,Boolean> e) { return size()>2048; }
-    };
-    private record Done(Key key,long generation,DynamicMapTexture.PreparedTile prepared,Object account,boolean empty,boolean diskMiss,boolean retryBackoff,boolean draftColors,boolean partial) {}
-    private record Tile(Identifier id,Object account,long builtAt,boolean draftColors,boolean partial) {
+    record View(TerrainEngine terrain,String instance,String dimension,int orientation,double heightScale,int lod,TerrainEngine.ViewRequest request,int minY,int maxY) {}
+    record Key(View view,int x,int y,long revision) {}
+    private record LevelData(int[] pixels,byte[] lightMap,boolean partial) {}
+    // Bound zero-pixel entries as well as charging every entry to the shared CPU budget.
+    private static final int MAX_LEVELS=2048;
+    final TilePixelCache<Key,Void> levels=new TilePixelCache<>();
+    record Done(Key key,long generation,DynamicMapTexture.PreparedTile prepared,Object account,boolean empty,boolean diskMiss,boolean retryBackoff,boolean draftColors,boolean partial) {}
+    record Tile(Identifier id,Object account,long builtAt,boolean draftColors,boolean partial) {
         Tile(Identifier id,Object account,boolean draftColors) { this(id,account,System.nanoTime(),draftColors,false); }
     }
-    private final LinkedHashMap<Key,Tile> tiles=new LinkedHashMap<>(32,.75f,true);
-    private record Position(TerrainEngine terrain,String instance,String dimension,int orientation,double heightScale,TerrainEngine.ViewRequest request,int minY,int maxY,int lod,int x,int y) {}
+    final LinkedHashMap<Key,Tile> tiles=new LinkedHashMap<>(32,.75f,true);
+    record Position(TerrainEngine terrain,String instance,String dimension,int orientation,double heightScale,TerrainEngine.ViewRequest request,int minY,int maxY,int lod,int x,int y) {}
     private final Map<Position,Key> positions=new HashMap<>();
     private final Map<Position,Integer> descendants=new HashMap<>();
-    private final Set<Position> diskChecked=new LinkedHashSet<>();
+    final Set<Position> diskChecked=new LinkedHashSet<>();
     private final Map<Position,TerrainEngine.TileSource> sources=new LinkedHashMap<>(64,.75f,true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Position,TerrainEngine.TileSource> entry) { return size()>512; }
     };
@@ -55,10 +54,10 @@ final class IsometricCache implements AutoCloseable {
     private final Map<Position,FutureTask<Void>> tasks=new HashMap<>();
     private final moe.liar.yangworldmap.core.RetryBackoff<Position> retries=new moe.liar.yangworldmap.core.RetryBackoff<>(256,250_000_000L,4_000_000_000L);
     private final Set<Object> pinned=Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Queue<Done> completed=new ConcurrentLinkedQueue<>();
+    final Queue<Done> completed=new ConcurrentLinkedQueue<>();
     private volatile long generation;
     private volatile boolean closed;
-    private View active, old;
+    View active, old;
     private long terrainEpoch=Long.MIN_VALUE;
     private boolean frameReady;
     private static final org.slf4j.Logger LOG=com.mojang.logging.LogUtils.getLogger();
@@ -85,10 +84,6 @@ final class IsometricCache implements AutoCloseable {
                 +" pending="+tasks.size()+" completed="+completed.size()+" failed="+failures.get()+" failure="+lastFailure+" viewport="+viewportReason
                 +" workspace="+lastWorkspace+" cpu="+cpu+" gpu="+GpuBudget.usedBytes()+"/"+GpuBudget.limitBytes()
                 +" missing="+lastVisible.stream().filter(k->cached(k.view,k.view.lod,k.x,k.y)==null || lastReasons.containsKey(k)).limit(8).map(k->k+" reason="+lastReasons.getOrDefault(k,"tile pending/upload")).toList();
-    }
-
-    static boolean isRelightable(TerrainEngine.ViewRequest request) {
-        return request != null && "color".equals(request.mode()) && request.lightingLevel() >= 0;
     }
 
     static boolean sameViewFamily(View a, View b) {
@@ -123,7 +118,7 @@ final class IsometricCache implements AutoCloseable {
         return hasTile && (currentRevision || (hasTexture && (canonicalLighting || shownRevision >= 0)));
     }
 
-    private void pruneSupersededViews(View keepPrimary, View keepSecondary) {
+    void pruneSupersededViews(View keepPrimary, View keepSecondary) {
         List<Key> staleKeys = new ArrayList<>();
         for (Key key : tiles.keySet()) {
             if (!sameViewFamily(key.view, keepPrimary) && !sameViewFamily(key.view, keepSecondary)) {
@@ -147,8 +142,9 @@ final class IsometricCache implements AutoCloseable {
                 && oldView.lod == activeView.lod) {
             List<Key> uncovered = new ArrayList<>(oldVisible.size());
             for (Key k : oldVisible) {
-                Key activeKey = cached(activeView, activeView.lod, k.x, k.y);
-                if (activeKey == null || activeKey.revision < 0) {
+                Key activeKey = selectable(activeView, activeView.lod, k.x, k.y);
+                Tile activeTile = activeKey == null ? null : tiles.get(activeKey);
+                if (activeTile == null || activeTile.partial || activeKey.revision < 0) {
                     uncovered.add(k);
                 }
             }
@@ -167,12 +163,6 @@ final class IsometricCache implements AutoCloseable {
             generation++;
             cancelTasks();
             levels.trimTo(32);
-            while(levelLights.size()>32) {
-                var it=levelLights.entrySet().iterator();
-                if(it.hasNext()) { it.next(); it.remove(); } else break;
-            }
-            emptyLevels.clear();
-            old=null;
         }
         for(Object account:pinned) GpuBudget.unpin(account);
         pinned.clear();
@@ -198,7 +188,7 @@ final class IsometricCache implements AutoCloseable {
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
         syncActiveView(terrain,instance,dimension,s,request);
         boolean canonicalLighting=TerrainEngine.isDiskCanonicalLighting(active.dimension,active.request.lightingLevel());
-        boolean relightable=isRelightable(active.request);
+        boolean relightable=TileLighting.relightable(active.request);
         boolean sameProjection=old!=null && old.orientation==active.orientation && Double.compare(old.heightScale,active.heightScale)==0;
         List<Key> visible=visible(active,bounds,s);
         if(!visible.equals(lastVisible)) dropOffscreenTasks(visible);
@@ -207,7 +197,9 @@ final class IsometricCache implements AutoCloseable {
         long now=System.nanoTime();
         int readyCount=scheduleVisibleTiles(terrain,dimension,visible,canonicalLighting,relightable,rp.sameProjection,now);
         boolean ready=!visible.isEmpty() && readyCount==visible.size();
-        if(old!=null && (ready || (!rp.sameProjection && centerHasTerrain(visible,rp.plan)))) {
+        // Different projections cannot be composited. Switch once the new center is usable
+        // so that a failed peripheral tile cannot keep the old rotation on screen.
+        if(old!=null && (ready || !rp.sameProjection && centerHasTerrain(visible,rp.plan))) {
             old=null;
             pruneSupersededViews(active,null);
             pinPlans(rp.plan,List.of());
@@ -254,8 +246,6 @@ final class IsometricCache implements AutoCloseable {
                         || Double.compare(displayed.heightScale,want.heightScale)!=0
                         || displayed.minY!=want.minY || displayed.maxY!=want.maxY) {
                     levels.clear();
-                    levelLights.clear();
-                    emptyLevels.clear();
                 }
                 active=want;
             }
@@ -264,7 +254,10 @@ final class IsometricCache implements AutoCloseable {
                 for(Tile tile:tiles.values()) release(tile);
                 tiles.clear(); positions.clear(); descendants.clear(); diskChecked.clear(); sources.clear(); revCache.clear();
                 lastDataRevision=Long.MIN_VALUE;
-            } else if(displayed!=null && (displayed.orientation!=want.orientation || !displayed.request.equals(want.request))) {
+            } else if(displayed!=null && (displayed.orientation!=want.orientation
+                    || Double.compare(displayed.heightScale,want.heightScale)!=0
+                    || displayed.minY!=want.minY || displayed.maxY!=want.maxY
+                    || !displayed.request.equals(want.request))) {
                 old=displayed;
                 pruneSupersededViews(active,old);
             } else {
@@ -400,7 +393,7 @@ final class IsometricCache implements AutoCloseable {
         return rev;
     }
 
-    private TerrainEngine.TileSource levelSource(View v, int lod, int tx, int ty) {
+    TerrainEngine.TileSource levelSource(View v, int lod, int tx, int ty) {
         int[] area=renderBounds(v,tx,ty,lod);
         TerrainEngine.ViewRequest slotRequest=v.request.cacheKey();
         String variant=v.orientation+":"+v.heightScale+":"+v.minY+":"+v.maxY+":"+slotRequest;
@@ -411,7 +404,7 @@ final class IsometricCache implements AutoCloseable {
         View v=key.view;
         return sources.computeIfAbsent(position(v,v.lod,key.x,key.y),pos->levelSource(v,v.lod,pos.x,pos.y));
     }
-    private void rememberDiskCheck(Position pos) {
+    void rememberDiskCheck(Position pos) {
         diskChecked.add(pos);
         if(diskChecked.size()>4096) diskChecked.remove(diskChecked.iterator().next());
     }
@@ -435,7 +428,7 @@ final class IsometricCache implements AutoCloseable {
         tasks.put(pos,task);
         try { WORKER.execute(task); } catch(RejectedExecutionException e) { tasks.remove(pos); retries.failed(pos,System.nanoTime()); }
     }
-    private void build(Key key,TerrainEngine.TileSource source,long gen,boolean readDisk) {
+    void build(Key key,TerrainEngine.TileSource source,long gen,boolean readDisk) {
         TerrainEngine terrain=key.view.terrain;
         java.util.function.BooleanSupplier cancelled=()->closed || gen!=generation || source.epoch()!=terrain.terrainEpoch() || Thread.currentThread().isInterrupted();
         Object workspace=new Object(), imageAccount=new Object();
@@ -444,7 +437,7 @@ final class IsometricCache implements AutoCloseable {
         boolean diskMissed=false;
         try {
             if(cancelled.getAsBoolean()) return;
-            boolean relightable=isRelightable(key.view.request);
+            boolean relightable=TileLighting.relightable(key.view.request);
             int[] pixels=null;
             byte[] lightMap=null;
             Key result=key;
@@ -461,21 +454,19 @@ final class IsometricCache implements AutoCloseable {
             result=new Key(key.view,key.x,key.y,currentRev);
             LevelData hit=tryReadCachedLevel(key.view,topCacheKey,source,relightable,readDisk);
             if(hit!=null) {
-                pixels=hit.empty ? EMPTY_PIXELS : hit.pixels;
+                pixels=hit.pixels;
                 lightMap=hit.lightMap;
             } else {
                 diskMissed=readDisk;
                 draftColors=!terrain.renderColorsReady(key.view.request);
-                int[] coldBudget=key.view.lod>=2 ? new int[]{COLD_BUILD_BUDGET} : null;
+                var coldBudget=new TileBuildBudget(COLD_BUILD_BUDGET);
                 LevelData built=buildLevel(key.view,key.x,key.y,key.view.lod,source,currentRev,topCacheKey,workspace,bytes,relightable,coldBudget,cancelled);
-                pixels=built.empty ? EMPTY_PIXELS : built.pixels;
+                pixels=built.pixels;
                 lightMap=built.lightMap;
                 partial=built.partial;
             }
             if(pixels.length!=0) {
-                int[] displayPixels=(relightable && lightMap!=null && lightMap.length==pixels.length)
-                        ? BlockColors.relightPixels(pixels,lightMap,true,TerrainEngine.canonicalLightingLevel(key.view.dimension,key.view.request.lightingLevel()))
-                        : pixels;
+                int[] displayPixels=TileLighting.display(pixels,lightMap,true,key.view.request);
                 prepared=toPrepared(key.view,displayPixels,cancelled);
                 lastWorkspace=CpuBudget.reservedBytes(workspace);
                 if(!CpuBudget.transfer(workspace,imageAccount,TEXTURE_BYTES,null)) throw new TerrainEngine.RenderWorkspaceException("image reservation failed");
@@ -532,35 +523,28 @@ final class IsometricCache implements AutoCloseable {
         keys.sort(Comparator.comparingDouble(k->Math.hypot((k.x+.5)*tile-center[0]*s.zoom,(k.y+.5)*tile-center[1]*s.zoom)));
         return keys;
     }
-    private static Position position(View v,int lod,int x,int y) {
+    static Position position(View v,int lod,int x,int y) {
         return new Position(v.terrain,v.instance,v.dimension,v.orientation,v.heightScale,v.request,v.minY,v.maxY,lod,x,y);
     }
-    private static Key levelCacheKey(View v,int lod,int tx,int ty,long revision) {
+    static Key levelCacheKey(View v,int lod,int tx,int ty,long revision) {
         TerrainEngine.ViewRequest slotReq=v.request.cacheKey();
         View level=new View(v.terrain,v.instance,v.dimension,v.orientation,v.heightScale,lod,slotReq,v.minY,v.maxY);
         return new Key(level,tx,ty,revision);
     }
-    private synchronized LevelData lookupLevelRam(Key cacheKey,boolean relightable) {
-        if(emptyLevels.containsKey(cacheKey)) {
-            return new LevelData(EMPTY_PIXELS,null,true,false);
-        }
-        int[] px=levels.get(cacheKey);
-        if(px==null) return null;
-        if(relightable) {
-            byte[] lm=levelLights.get(cacheKey);
-            if(lm==null || lm.length!=px.length) return null;
-            return new LevelData(px,lm,false,false);
-        }
-        return new LevelData(px,null,false,false);
+    private LevelData lookupLevelRam(Key cacheKey,boolean relightable) {
+        var entry=levels.get(cacheKey);
+        if(entry==null) return null;
+        int[] pixels=entry.pixels();
+        if(pixels.length==0) return new LevelData(EMPTY_PIXELS,null,false);
+        byte[] light=entry.lightMap();
+        if(relightable && (light==null || light.length!=pixels.length)) return null;
+        return new LevelData(pixels,light,false);
     }
-    private synchronized void cacheLevelRam(Key cacheKey,int[] pixels,byte[] lightMap,boolean empty) {
-        if(empty || pixels.length==0) {
-            emptyLevels.put(cacheKey,Boolean.TRUE);
-            return;
-        }
-        if(levels.put(cacheKey,pixels) && lightMap!=null && lightMap.length==pixels.length) {
-            levelLights.put(cacheKey,lightMap);
-        }
+    void cacheLevelRam(Key cacheKey,int[] pixels,byte[] lightMap,boolean empty) {
+        int[] base=empty ? EMPTY_PIXELS : pixels;
+        byte[] light=lightMap!=null && lightMap.length==base.length ? lightMap : null;
+        levels.put(cacheKey,base,light,null);
+        levels.trimTo(MAX_LEVELS);
     }
     private void index(Key key) {
         Position p=position(key.view,key.view.lod,key.x,key.y);
@@ -581,14 +565,14 @@ final class IsometricCache implements AutoCloseable {
     private Tile removeTile(Key key) {
         Tile tile=tiles.remove(key); if(tile!=null) unindex(key); return tile;
     }
-    private void replaceTile(Key key,Tile tile) {
+    void replaceTile(Key key,Tile tile) {
         Key previous=cached(key.view,key.view.lod,key.x,key.y);
         if(previous!=null) release(removeTile(previous));
         tiles.put(key,tile);
         index(key);
-        diskChecked.remove(position(key.view,key.view.lod,key.x,key.y));
+        if(!tile.partial) diskChecked.remove(position(key.view,key.view.lod,key.x,key.y));
     }
-    private record Selection(Key source,Tile tile,int lod,int x,int y,float u0,float v0,float u1,float v1) {}
+    record Selection(Key source,Tile tile,int lod,int x,int y,float u0,float v0,float u1,float v1) {}
     private Key cached(View v,int lod,int x,int y) {
         return positions.get(position(v,lod,x,y));
     }
@@ -601,11 +585,11 @@ final class IsometricCache implements AutoCloseable {
         }
         return key;
     }
-    private List<Selection> select(View v,List<Key> visible) {
+    List<Selection> select(View v,List<Key> visible) {
         List<Selection> result=new ArrayList<>();
         for(Key key:visible) {
             Key exact=selectable(v,v.lod,key.x,key.y);
-            if(exact!=null) addSelection(result,exact,v.lod,key.x,key.y);
+            if(exact!=null && !tiles.get(exact).partial) addSelection(result,exact,v.lod,key.x,key.y);
             else selectFallback(result,v,v.lod,key.x,key.y);
         }
         return result;
@@ -627,10 +611,17 @@ final class IsometricCache implements AutoCloseable {
             }
             return;
         }
-        for(int parent=lod;parent<=MAX_LOD;parent++) {
+        selectAncestors(result,v,lod,x,y,lod);
+    }
+    private void selectAncestors(List<Selection> result,View v,int lod,int x,int y,int first) {
+        for(int parent=first;parent<=MAX_LOD;parent++) {
             int factor=1<<(parent-lod);
             Key coarse=selectable(v,parent,Math.floorDiv(x,factor),Math.floorDiv(y,factor));
-            if(coarse!=null) { addSelection(result,coarse,lod,x,y); return; }
+            if(coarse!=null) {
+                if(tiles.get(coarse).partial) selectAncestors(result,v,lod,x,y,parent+1);
+                addSelection(result,coarse,lod,x,y);
+                return;
+            }
         }
     }
     private void pinPlans(List<Selection> plan,List<Selection> oldPlan) {
@@ -667,7 +658,7 @@ final class IsometricCache implements AutoCloseable {
     private static boolean centerHasTerrain(List<Key> visible,List<Selection> plan) {
         if(visible.isEmpty()) return false;
         Key center=visible.getFirst();
-        for(Selection selection:plan) if(coveredBy(selection,center)) return true;
+        for(Selection selection:plan) if(!selection.tile.partial && coveredBy(selection,center)) return true;
         return false;
     }
     static boolean useLinearFilter(double zoom,int sourceLod) { return useLinearFilter(zoom,sourceLod,1); }
@@ -708,10 +699,10 @@ final class IsometricCache implements AutoCloseable {
         if(ram!=null) return ram;
         if(!readDisk) return null;
         var raw=v.terrain.readRenderTileRaw(src,false);
-        if(raw!=null && raw.current() && (raw.pixels().length==0 || !relightable || raw.lightMap()!=null)) {
+        if(raw!=null && raw.current() && TileLighting.compatible(raw,v.request)) {
             boolean empty=raw.pixels().length==0;
             cacheLevelRam(cacheKey,raw.pixels(),raw.lightMap(),empty);
-            return new LevelData(raw.pixels(),raw.lightMap(),empty,false);
+            return new LevelData(raw.pixels(),raw.lightMap(),false);
         }
         return null;
     }
@@ -720,13 +711,13 @@ final class IsometricCache implements AutoCloseable {
         int[] area=renderBounds(v,tx,ty,lod);
         if(!v.terrain.hasAnyRecordedRegion(v.dimension,-1,area[0],area[1],area[2],area[3])) {
             cacheLevelRam(cacheKey,EMPTY_PIXELS,null,true);
-            return new LevelData(EMPTY_PIXELS,null,true,false);
+            return new LevelData(EMPTY_PIXELS,null,false);
         }
         return null;
     }
 
     private LevelData renderLevel(View v,int tx,int ty,int lod,Object workspace,long fixedBytes,boolean relightable,
-                                  int[] coldBudget,java.util.function.BooleanSupplier cancelled) {
+                                  TileBuildBudget coldBudget,java.util.function.BooleanSupplier cancelled) {
         if(cancelled.getAsBoolean()) throw new CancellationException();
         TerrainEngine.TileSource src=levelSource(v,lod,tx,ty);
         long rev=v.terrain.renderTileRevision(src);
@@ -737,29 +728,21 @@ final class IsometricCache implements AutoCloseable {
     }
 
     private LevelData buildLevel(View v,int tx,int ty,int lod,TerrainEngine.TileSource src,long rev,Key cacheKey,
-                                 Object workspace,long fixedBytes,boolean relightable,int[] coldBudget,
+                                 Object workspace,long fixedBytes,boolean relightable,TileBuildBudget coldBudget,
                                  java.util.function.BooleanSupplier cancelled) {
         LevelData empty=checkEmptyFootprint(v,lod,tx,ty,cacheKey);
         if(empty!=null) return empty;
         boolean canWriteDisk=v.terrain.renderColorsReady(v.request)
-                && (relightable || TerrainEngine.isDiskCanonicalLighting(v.dimension,v.request.lightingLevel()));
+                && TileLighting.canPersist(v.dimension,v.request);
         if(lod==0) {
-            if(coldBudget!=null) coldBudget[0]--;
+            coldBudget.consumeBase();
             int[] area=renderBounds(v,tx,ty,0);
             byte[] lightMap=relightable ? new byte[SIZE*SIZE] : null;
             int[] base=IsometricRasterizer.renderBase(v.terrain,v.dimension,v.orientation,v.heightScale,v.request,tx,ty,area,workspace,fixedBytes,relightable,lightMap,cancelled);
             if(!hasPixels(base)) {
-                cacheLevelRam(cacheKey,EMPTY_PIXELS,null,true);
-                if(canWriteDisk && !cancelled.getAsBoolean() && rev==v.terrain.renderTileRevision(src)) {
-                    v.terrain.queueRenderTileWrite(src,0,rev,EMPTY_PIXELS,null,true);
-                }
-                return new LevelData(EMPTY_PIXELS,null,true,false);
+                return persistLevel(v,src,rev,cacheKey,EMPTY_PIXELS,null,canWriteDisk,cancelled);
             }
-            cacheLevelRam(cacheKey,base,lightMap,false);
-            if(canWriteDisk && !cancelled.getAsBoolean() && rev==v.terrain.renderTileRevision(src)) {
-                v.terrain.queueRenderTileWrite(src,0,rev,base,lightMap,true);
-            }
-            return new LevelData(base,lightMap,false,false);
+            return persistLevel(v,src,rev,cacheKey,base,lightMap,canWriteDisk,cancelled);
         }
 
         int[] result=null;
@@ -770,7 +753,7 @@ final class IsometricCache implements AutoCloseable {
             int cx=Math.addExact(Math.multiplyExact(tx,2),dx);
             int cy=Math.addExact(Math.multiplyExact(ty,2),dy);
             LevelData child;
-            if(lod>=2 && coldBudget!=null && coldBudget[0]<=0) {
+            if(coldBudget.shouldYield(lod)) {
                 TerrainEngine.TileSource childSrc=levelSource(v,lod-1,cx,cy);
                 long childRev=v.terrain.renderTileRevision(childSrc);
                 Key childCacheKey=levelCacheKey(v,lod-1,cx,cy,childRev);
@@ -781,7 +764,7 @@ final class IsometricCache implements AutoCloseable {
                 child=renderLevel(v,cx,cy,lod-1,workspace,fixedBytes,relightable,coldBudget,cancelled);
             }
             if(child.partial) anyPartial=true;
-            if(child.empty || child.pixels.length!=SIZE*SIZE) continue;
+            if(child.pixels.length!=SIZE*SIZE) continue;
             if(result==null) {
                 result=new int[SIZE*SIZE];
                 if(relightable) resultLights=new byte[SIZE*SIZE];
@@ -792,20 +775,19 @@ final class IsometricCache implements AutoCloseable {
             }
         }
         if(anyPartial) {
-            return new LevelData(any && result!=null ? result : EMPTY_PIXELS, any ? resultLights : null, !any, true);
+            return new LevelData(any && result!=null ? result : EMPTY_PIXELS, any ? resultLights : null, true);
         }
-        if(!any || result==null) {
-            cacheLevelRam(cacheKey,EMPTY_PIXELS,null,true);
-            if(canWriteDisk && !cancelled.getAsBoolean() && rev==v.terrain.renderTileRevision(src)) {
-                v.terrain.queueRenderTileWrite(src,lod,rev,EMPTY_PIXELS,null,true);
-            }
-            return new LevelData(EMPTY_PIXELS,null,true,false);
-        }
-        cacheLevelRam(cacheKey,result,resultLights,false);
+        return persistLevel(v,src,rev,cacheKey,any && result!=null ? result : EMPTY_PIXELS,
+                any ? resultLights : null,canWriteDisk,cancelled);
+    }
+    private LevelData persistLevel(View v,TerrainEngine.TileSource src,long rev,Key cacheKey,int[] pixels,byte[] lights,
+                                   boolean canWriteDisk,java.util.function.BooleanSupplier cancelled) {
+        boolean empty=pixels.length==0;
+        cacheLevelRam(cacheKey,pixels,lights,empty);
         if(canWriteDisk && !cancelled.getAsBoolean() && rev==v.terrain.renderTileRevision(src)) {
-            v.terrain.queueRenderTileWrite(src,lod,rev,result,resultLights,true);
+            v.terrain.queueRenderTileWrite(src,cacheKey.view.lod,rev,pixels,lights,true);
         }
-        return new LevelData(result,resultLights,false,false);
+        return new LevelData(pixels,lights,false);
     }
     private static int[] renderBounds(View v,int tx,int ty,int lod) {
         int min=v.minY, max=v.maxY;
@@ -821,7 +803,7 @@ final class IsometricCache implements AutoCloseable {
         return new int[]{(int)Math.floor(minX)-2,(int)Math.floor(minZ)-2,(int)Math.ceil(maxX)+2,(int)Math.ceil(maxZ)+2};
     }
     public void close() {
-        synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); levelLights.clear(); emptyLevels.clear(); diskChecked.clear(); sources.clear(); revCache.clear(); active=null; old=null; }
+        synchronized(this) { closed=true; generation++; cancelTasks(); levels.close(); diskChecked.clear(); sources.clear(); revCache.clear(); active=null; old=null; }
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
         for(Tile tile:tiles.values()) release(tile); tiles.clear(); positions.clear(); descendants.clear();
     }

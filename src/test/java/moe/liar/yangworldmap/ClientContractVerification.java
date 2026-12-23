@@ -39,6 +39,7 @@ public final class ClientContractVerification {
         moe.liar.yangworldmap.client.render.MinimapArrowPlacementVerification.main(args);
         moe.liar.yangworldmap.client.render.MinimapPlanningVerification.run();
         moe.liar.yangworldmap.client.render.MapViewStateVerification.main(args);
+        moe.liar.yangworldmap.client.render.IsometricCacheVerification.main(args);
         moe.liar.yangworldmap.client.ui.ProfilesUsageVerification.run();
         System.out.println("Client configuration, protocol and rendering contracts passed.");
     }
