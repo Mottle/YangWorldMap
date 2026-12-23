@@ -30,6 +30,11 @@ public final class YangWorldMapClient {
             }));
         var bus = NeoForge.EVENT_BUS;
         bus.addListener((ClientTickEvent.Post e) -> MapClient.get().tick());
+        // In 26.3 Pre follows GUI extraction, so reset before the next extraction.
+        bus.addListener((RenderFrameEvent.Pre e) -> {
+            var client = MapClient.getIfInitialized();
+            if (client != null) client.beginFrame();
+        });
         WorldMarkers.register(bus);
         EntityIconResolver.register(bus);
         bus.addListener((ClientPlayerNetworkEvent.LoggingIn e) -> {

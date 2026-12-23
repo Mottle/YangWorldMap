@@ -55,6 +55,8 @@ public final class SettingKeys {
     public static final SettingKey<String> TERRAIN_ALLOWED_DIMENSIONS = text("terrain.allowedDimensions");
     public static final SettingKey<Integer> TERRAIN_RECORDING_RADIUS = integer("terrain.recordingRadius");
     public static final SettingKey<Integer> PERFORMANCE_CACHE_SIZE_MB = integer("performance.cacheSizeMb");
+    public static final SettingKey<Integer> PERFORMANCE_UPDATE_BUDGET = integer("performance.updateBudget");
+    public static final SettingKey<Boolean> PERFORMANCE_PERSISTENT_CACHE = bool("performance.persistentCache");
     public static final SettingKey<Integer> PERFORMANCE_GPU_CACHE_SIZE_MB = integer("performance.gpuCacheSizeMb");
 
     public static final SettingKey<Boolean> WAYPOINT_ENABLED = bool("waypoint.enabled");

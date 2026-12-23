@@ -78,6 +78,15 @@ public final class SettingsScopeSmoke {
             require(Objects.equals(fixture.globalValues().get("minimap.size"), 220), "World edit changed global value");
             edit(ui, "minimap.size", 320);
 
+            ui.write("category", "performance");
+            edit(ui, "performance.updateBudget", 2);
+            edit(ui, "performance.persistentCache", false);
+            require(fixture.integer("performance.updateBudget", world, null) == 2
+                    && !fixture.bool("performance.persistentCache", world, null), "Performance controls did not save");
+            require(fixture.integer("performance.updateBudget", null, null) == 4
+                    && fixture.bool("performance.persistentCache", null, null), "Performance settings escaped world scope");
+            ui.write("category", "minimap");
+
             ui.write("query", "mapType");
             var searchResults = values(ui);
             require(Objects.equals(searchResults.get(propertyName(searchResults, "worldmap.mapType")), UiLabels.choice("cave")), "Search did not include another category");

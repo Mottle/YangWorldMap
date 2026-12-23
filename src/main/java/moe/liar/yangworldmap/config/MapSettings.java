@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import moe.liar.yangworldmap.core.AtomicFiles;
+import moe.liar.yangworldmap.cache.MapFrameBudget;
 
 /** User settings and a transient, transport-independent server policy snapshot. */
 public final class MapSettings {
@@ -34,6 +35,9 @@ public final class MapSettings {
     private final Path file;
     private final Map<String, Object> global = new LinkedHashMap<>();
     private final Map<String, Map<String, Object>> worlds = new LinkedHashMap<>();
+    // Hot path for the current client view. Policy and player changes invalidate both caches.
+    private final Map<String, Effective> viewSettings = new HashMap<>();
+    private String viewInstance, viewDimension;
     private final Map<CacheKey, Effective> effectiveCache = new LinkedHashMap<>(128, .75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<CacheKey, Effective> eldest) { return size() > 2048; }
     };
@@ -80,7 +84,7 @@ public final class MapSettings {
     public synchronized void resetLocal(String instance, String key) {
         if (instance == null) resetGlobal(key); else resetWorld(instance, key);
     }
-    private void invalidate() { revision++; effectiveCache.clear(); }
+    private void invalidate() { revision++; effectiveCache.clear(); viewSettings.clear(); }
     public synchronized void setGlobal(String key, Object value) {
         Object normalized = definition(key).normalize(value);
         if (!Objects.equals(global.put(key, normalized), normalized)) invalidate();
@@ -180,8 +184,10 @@ public final class MapSettings {
                 LOG.log(System.Logger.Level.DEBUG, "Ignoring unknown policy key or mode: " + r.key + " / " + r.mode);
                 continue;
             }
-            if (!validRule(r)) throw new IllegalArgumentException("Invalid policy rule for " + r.key);
-            copy.rules.add(r.copy());
+            var rule = r.copy();
+            migrateLegacyBudget(rule);
+            if (!validRule(rule)) throw new IllegalArgumentException("Invalid policy rule for " + r.key);
+            copy.rules.add(rule);
         }
         validateIntersections(copy.rules);
         policy = copy;
@@ -230,7 +236,17 @@ public final class MapSettings {
     public synchronized long serverPolicyVersion() { return policy.version; }
 
     public synchronized Effective effective(String key, String instance, String dimension) {
-        return cachedEffective(key, instance, dimension, player, permissions, operatorLevel);
+        if (!Objects.equals(instance, viewInstance) || !Objects.equals(dimension, viewDimension)) {
+            viewSettings.clear();
+            viewInstance = instance;
+            viewDimension = dimension;
+        }
+        Effective value = viewSettings.get(key);
+        if (value == null) {
+            value = cachedEffective(key, instance, dimension, player, permissions, operatorLevel);
+            viewSettings.put(key, value);
+        }
+        return value;
     }
     public synchronized Effective effective(SettingKey<?> key, String instance, String dimension) {
         return effective(key.id(), instance, dimension);
@@ -396,13 +412,31 @@ public final class MapSettings {
         } catch (CharacterCodingException e) { throw new JsonParseException("Invalid UTF-8 settings file: " + source, e); }
         catch (IOException e) { throw new UncheckedIOException("Cannot load " + source, e); }
     }
+    /** Older servers and saved profiles allowed up to 1000 ms, always capped at 4 by the renderer. */
+    public static void migrateLegacyBudget(ServerPolicy.Rule rule) {
+        if (rule == null || !"performance.updateBudget".equals(rule.key)) return;
+        rule.value = migrateBudgetValue(rule.value);
+        rule.min = migrateBudgetValue(rule.min);
+        rule.max = migrateBudgetValue(rule.max);
+        if (rule.allowed != null) rule.allowed.replaceAll(MapSettings::migrateBudgetValue);
+    }
+
+    private static Object migrateBudgetValue(Object value) {
+        if (value instanceof Number n && n.doubleValue() > MapFrameBudget.MAX_UPDATE_MILLIS
+                && n.doubleValue() <= 1000 && n.doubleValue() == Math.rint(n.doubleValue())) {
+            return MapFrameBudget.MAX_UPDATE_MILLIS;
+        }
+        return value;
+    }
+
     private static void readValues(Object raw, Map<String, Object> target, boolean tolerant) {
         if (raw == null) return;
         if (!(raw instanceof Map<?, ?> map)) { if (tolerant) return; throw new JsonParseException("Settings must be an object"); }
         for (var entry : map.entrySet()) {
             SettingDefinition def = REGISTRY.get(entry.getKey());
             if (def != null) {
-                Object value=entry.getValue();
+                Object value = entry.getValue();
+                if (def.key().equals("performance.updateBudget")) value = migrateBudgetValue(value);
                 // Older releases exposed ranges wider than the recorder supports.
                 if(value instanceof Number number && Double.isFinite(number.doubleValue()) && number.doubleValue()==Math.rint(number.doubleValue())) {
                     double oldMaximum=def.key().equals("terrain.recordingRadius")?4096:def.key().equals("performance.cacheSizeMb")?65536:-1;
@@ -457,7 +491,8 @@ public final class MapSettings {
         add(m,"death",true,"autoCreate"); add(m,"death",false,"autoNavigate"); integer(m,"death.keepCount",10,0,10000);
         add(m,"navigation",true,"enabled","clearOnArrival"); add(m,"navigation",false,"measurement","routes","track","teleport"); integer(m,"navigation.arrivalDistance",5,0,1024); integer(m,"navigation.arrivalHeight",4,0,1024);
         add(m,"layers",false,"slimeChunks","height","biome","light","unlit"); add(m,"export",true,"enabled");
-        add(m,"performance",true,"persistentCache"); integer(m,"performance.updateBudget",4,1,1000);
+        add(m,"performance",true,"persistentCache");
+        integer(m,"performance.updateBudget",4,1,MapFrameBudget.MAX_UPDATE_MILLIS);
         integer(m,"performance.cacheSizeMb",(int)(Math.max(64L << 20, Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 100 * 15)) >> 20),64,1024);
         integer(m,"performance.gpuCacheSizeMb",256,1,65536);
         add(m,"profile",false,"confirmDimensionChange"); add(m,"privacy",false,"hideCoordinates","hideServerName");

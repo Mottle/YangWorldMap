@@ -15,12 +15,12 @@ final class SettingsUi {
     private static final String ID="yangworldmap:settings", TARGET="yangworldmap:settings_values", CATEGORIES="setting_categories";
     private static final com.google.gson.Gson GSON = new com.google.gson.Gson();
     private static final String PREVIEW="yangworldmap:settings_preset_preview", PREVIEW_ROWS="preset_rows";
-    private static final List<String> DISPLAY_CATEGORIES = List.of("minimap", "worldmap", "cave", "waypoint", "radar", "privacy", "accessibility");
+    private static final List<String> DISPLAY_CATEGORIES = List.of("minimap", "worldmap", "cave", "waypoint", "radar", "privacy", "accessibility", "performance");
     private static final Set<String> HIDDEN_KEYS = Set.of(
         "radar.entityOverrides", "mapType.dimensionModes",
         "minimap.showTargetArrow", "death.autoNavigate",
         "terrain.allowedDimensions", "terrain.writeCache", "terrain.recordingRadius",
-        "performance.persistentCache", "performance.updateBudget", "performance.cacheSizeMb", "performance.gpuCacheSizeMb",
+        "performance.cacheSizeMb", "performance.gpuCacheSizeMb",
         "profile.confirmDimensionChange", "export.enabled",
         "mapType.surfaceEnabled", "mapType.caveEnabled",
         "navigation.enabled", "navigation.clearOnArrival", "navigation.arrivalDistance", "navigation.arrivalHeight",

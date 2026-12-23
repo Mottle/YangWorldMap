@@ -11,6 +11,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 import moe.liar.yangworldmap.cache.CpuBudget;
 import moe.liar.yangworldmap.cache.GpuBudget;
+import moe.liar.yangworldmap.cache.MapFrameBudget;
 import moe.liar.yangworldmap.core.AtomicFiles;
 import moe.liar.yangworldmap.terrain.TerrainFiles.Summary;
 
@@ -116,6 +117,9 @@ public final class TerrainEngine implements AutoCloseable {
     final ChunkScheduler scheduler = new ChunkScheduler(this);
     static final int MAX_UNLOADED = ChunkScheduler.MAX_UNLOADED;
     final FlatTilePipeline flatTiles = new FlatTilePipeline(this);
+    private final MapFrameBudget frameBudget = new MapFrameBudget();
+    public MapFrameBudget frameBudget() { return frameBudget; }
+    public void setPersistentRenderCache(boolean enabled) { renderTileCache.setEnabled(enabled); }
     private final TerrainIsoQueries isoQueries = new TerrainIsoQueries(this);
     private void clearFlatPixelCache() { flatTiles.clearFlatPixelCache(); }
     private void clearPendingTileWrites() { renderTileCache.clearPendingWrites(); }

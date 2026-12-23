@@ -17,7 +17,6 @@ import net.minecraft.resources.Identifier;
 final class MinimapCache implements AutoCloseable {
     private static final int ROW_SHIFT=10, CELL_SHIFT=5, CELLS_SHIFT=ROW_SHIFT-CELL_SHIFT;
     private static final int SIZE=1<<ROW_SHIFT, PIXEL_BUDGET=SIZE*32, CELL=1<<CELL_SHIFT, CELLS_MASK=(1<<CELLS_SHIFT)-1, SINGLE_UPLOAD_MAX=384;
-    private static final long FRAME_BUDGET_NANOS=1_000_000L;
     record Window(int firstX, int firstZ, int span) {}
     /** Builds a 32x32 cell dirty bitmask in one forward scan over the pixel BitSet. */
     static long[] dirtyCellMask(BitSet dirty) {
@@ -115,8 +114,17 @@ final class MinimapCache implements AutoCloseable {
         hasTerrainSync=true;
         lastTerrainSyncNanos=nowNanos;
         hadMissingTiles=terrain.lastQueryIncomplete();
+        var budget=terrain.frameBudget();
+        long start=System.nanoTime();
+        try {
+            updatePixels(terrain,tiles,output,centerX,centerZ,start+budget.minimapNanos());
+        } finally {
+            budget.chargeMinimap(System.nanoTime()-start);
+        }
+    }
+
+    private void updatePixels(TerrainEngine terrain,List<MapTile> tiles,NativeImage output,int centerX,int centerZ,long deadline) {
         planTiles(tiles);
-        long deadline=System.nanoTime()+FRAME_BUDGET_NANOS;
         int remaining=clearExposed(output,PIXEL_BUDGET,deadline);
         if(!clearPending.isEmpty()) {
             flushCleared();

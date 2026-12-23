@@ -74,6 +74,23 @@ final class RenderTileDiskCache {
     private final AtomicLong dirIndexVersion = new AtomicLong();
     private final Map<Key, SummaryCacheEntry> summaryCache = synchronizedLruMap(256, 32_768);
     private boolean tileWriteScheduled;
+    private volatile boolean enabled = true;
+
+    /** Affects only derived .tile files. Recorded columns and their metadata have a separate policy. */
+    void setEnabled(boolean value) {
+        if (enabled == value) return;
+        synchronized (engine.diskIoLock) {
+            enabled = value;
+        }
+        if (!value) {
+            synchronized (pendingTileWrites) { pendingTileWrites.clear(); }
+        }
+    }
+
+    private boolean writable() { return enabled && engine.diskWrites && !engine.closed; }
+    private boolean writable(TileSource source) {
+        return writable() && !source.instance().isEmpty() && source.epoch() == engine.renderEpoch;
+    }
 
     RenderTileDiskCache(TerrainEngine engine) {
         this.engine = engine;
@@ -254,7 +271,7 @@ final class RenderTileDiskCache {
     }
 
     RawRenderTile readRenderTileRaw(TileSource source, boolean allowStale) {
-        if (source.instance().isEmpty() || source.epoch() != engine.renderEpoch) return null;
+        if (!enabled || source.instance().isEmpty() || source.epoch() != engine.renderEpoch) return null;
         try {
             RenderTileFiles.Tile tile = RenderTileFiles.read(source.file());
             if (tile == null) return null;
@@ -287,17 +304,17 @@ final class RenderTileDiskCache {
     }
 
     void writeRenderTile(TileSource source, TileStamp stamp, int[] pixels, byte[] lightMap, boolean current) {
-        if (!current || !engine.diskWrites || engine.closed || source.instance().isEmpty() || source.epoch() != engine.renderEpoch) {
-            return;
-        }
+        if (current && writable(source)) commitTile(source, stamp, pixels, lightMap, null);
+    }
+
+    private void commitTile(TileSource source, TileStamp stamp, int[] pixels, byte[] lightMap, PendingTileWrite pending) {
         try {
             RenderTileFiles.write(engine.renderCacheRoot(), source.file(), stamp.revision(), stamp.palette(), pixels, lightMap, move -> {
                 synchronized (engine.diskIoLock) {
-                    boolean allowed;
                     synchronized (engine.lock) {
-                        allowed = engine.diskWrites && !engine.closed && source.epoch() == engine.renderEpoch;
+                        if (!writable(source) || (pending != null && !isWriteCurrent(pending))) return;
                     }
-                    if (allowed) move.run();
+                    move.run();
                 }
             });
         } catch (IOException ex) {
@@ -485,11 +502,10 @@ final class RenderTileDiskCache {
     }
 
     private void queueWriteInternal(TileKey key, int entryLod, long buildRevision, TileSource source, int[] pixels, byte[] lightMap, boolean current) {
-        if (!current || !engine.diskWrites || engine.closed || source.instance().isEmpty() || source.epoch() != engine.renderEpoch) {
-            return;
-        }
+        if (!current || !writable(source)) return;
         boolean shouldSubmit = false;
         synchronized (pendingTileWrites) {
+            if (!writable(source)) return;
             if (!pendingTileWrites.containsKey(source.file()) && pendingTileWrites.size() >= MAX_PENDING_WRITES) {
                 Path victim = null;
                 int lowestLod = Integer.MAX_VALUE;
@@ -523,7 +539,7 @@ final class RenderTileDiskCache {
             while (true) {
                 PendingTileWrite item;
                 synchronized (pendingTileWrites) {
-                    if (engine.closed || !engine.diskWrites) {
+                    if (!writable()) {
                         pendingTileWrites.clear();
                         tileWriteScheduled = false;
                         return;
@@ -548,7 +564,7 @@ final class RenderTileDiskCache {
         while (true) {
             PendingTileWrite item;
             synchronized (pendingTileWrites) {
-                if (engine.closed || !engine.diskWrites) {
+                if (!writable()) {
                     pendingTileWrites.clear();
                     return;
                 }
@@ -569,30 +585,14 @@ final class RenderTileDiskCache {
 
     private void writePendingTile(PendingTileWrite item) {
         synchronized (engine.lock) {
-            if (!engine.diskWrites || engine.closed || item.source().epoch() != engine.renderEpoch || !isWriteCurrent(item)) {
-                return;
-            }
+            if (!writable(item.source()) || !isWriteCurrent(item)) return;
         }
-        TileStamp stamp = renderTileSourceStamp(item.source());
-        try {
-            RenderTileFiles.write(engine.renderCacheRoot(), item.source().file(), stamp.revision(), stamp.palette(), item.pixels(), item.lightMap(), move -> {
-                synchronized (engine.diskIoLock) {
-                    boolean allowed;
-                    synchronized (engine.lock) {
-                        allowed = engine.diskWrites && !engine.closed && item.source().epoch() == engine.renderEpoch
-                                && isWriteCurrent(item);
-                    }
-                    if (allowed) move.run();
-                }
-            });
-        } catch (IOException ex) {
-            LOG.debug("Could not save render tile {}", item.source().file(), ex);
-        }
+        commitTile(item.source(), renderTileSourceStamp(item.source()), item.pixels(), item.lightMap(), item);
     }
 
     /** Removes obsolete format directories and enforces a disk quota (LRU by lastModifiedTime) asynchronously on ioWorker. */
     void pruneRenderCacheAsync(String ownerId, long maxBytes) {
-        if (ownerId == null || ownerId.isEmpty() || maxBytes <= 0 || engine.closed || !engine.diskWrites) return;
+        if (ownerId == null || ownerId.isEmpty() || maxBytes <= 0 || !writable()) return;
         Path ownerDir = engine.renderCache(ownerId);
         try {
             engine.ioWorker.execute(() -> pruneRenderCache(ownerDir, maxBytes));
@@ -600,7 +600,7 @@ final class RenderTileDiskCache {
     }
 
     private void pruneRenderCache(Path ownerDir, long maxBytes) {
-        if (engine.closed || !Files.isDirectory(ownerDir)) return;
+        if (!writable() || !Files.isDirectory(ownerDir)) return;
         try {
             try (DirectoryStream<Path> dims = Files.newDirectoryStream(ownerDir)) {
                 for (Path dimDir : dims) {

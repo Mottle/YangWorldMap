@@ -137,6 +137,7 @@ public final class CollaborationServer {
                 Boolean exempt = file.getOrElse("op_exempt", true);
                 ServerPolicy next = new ServerPolicy();
                 next.rules = Arrays.asList(GSON.fromJson(json, ServerPolicy.Rule[].class));
+                next.rules.forEach(MapSettings::migrateLegacyBudget);
                 validate(next);
                 next.version = Math.max(policy.version + 1, ((Number) file.getOrElse("version", 0)).longValue() + 1);
                 next.exemptOperators = exempt;

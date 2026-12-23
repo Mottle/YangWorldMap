@@ -35,6 +35,7 @@ final class FlatTilePipeline {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final int REGION = TerrainFiles.REGION;
     private static final int TILE = 512;
+    private static final long TEXTURE_BYTES = DynamicMapTexture.estimatedGpuBytes(TILE, TILE, true);
     private static final int MAX_LOD = 6;
     private static final int[] EMPTY_PIXELS = new int[0];
     private static final int LIGHTING_RELIGHTABLE = -2;
@@ -966,22 +967,33 @@ final class FlatTilePipeline {
     }
 
     void uploadReady() {
+        if (readyTiles.isEmpty()) return;
         GpuBudget.setLimit(engine.gpuBudget);
-        long deadline = System.nanoTime() + 1_500_000L;
-        int bytes = 0;
+        var budget = engine.frameBudget().flat();
+        long start = System.nanoTime();
+        long deadline = budget.deadline(start);
         List<TilePixels> deferred = null;
         try {
-            for (int count = 0, polled = 0; count < 6 && polled < 24 && bytes < (6 << 20) && (count == 0 || System.nanoTime() < deadline); polled++) {
-                TilePixels p = readyTiles.poll();
+            for (int count = 0, polled = 0; count < 6 && polled < 24 && (count == 0 || System.nanoTime() < deadline); polled++) {
+                // Workers only append. Leave the next unpinned tile at the head when this frame is full.
+                TilePixels p = readyTiles.peek();
                 if (p == null) break;
-                if (p.generation != engine.generation.get() || p.source.epoch() != engine.terrainEpoch()) continue;
+                if (p.generation != engine.generation.get() || p.source.epoch() != engine.terrainEpoch()) {
+                    readyTiles.remove();
+                    continue;
+                }
                 TextureEntry old = textures.get(p.key);
                 if (old != null && old.pins > 0) {
                     if (deferred == null) deferred = new ArrayList<>(4);
-                    deferred.add(p);
+                    deferred.add(readyTiles.remove());
                     continue;
                 }
-                if (old != null && old.lightingLevel == p.lightingLevel && p.revision < old.revision) continue;
+                if (old != null && old.lightingLevel == p.lightingLevel && p.revision < old.revision) {
+                    readyTiles.remove();
+                    continue;
+                }
+                if (p.any && !budget.tryStart(TEXTURE_BYTES, System.nanoTime(), deadline)) break;
+                readyTiles.remove();
                 count++;
                 if (!p.any) {
                     synchronized (engine.lock) {
@@ -1000,7 +1012,7 @@ final class FlatTilePipeline {
                         if (victim != null && victim.account == account) releaseTexture(key, victim);
                         else GpuBudget.release(account);
                     });
-                    if (!GpuBudget.reserve(account, DynamicMapTexture.estimatedGpuBytes(TILE, TILE, true))) {
+                    if (!GpuBudget.reserve(account, TEXTURE_BYTES)) {
                         GpuBudget.release(account);
                         deferTile(key);
                         continue;
@@ -1025,17 +1037,14 @@ final class FlatTilePipeline {
                     entry.lightingLevel = p.lightingLevel;
                     textures.put(p.key, entry);
                     textureAccounts.put(id, entry);
-                    bytes += TILE * TILE * 4;
                     texturesCreated++;
                 } else {
                     texturesUpdated++;
                     if (old.texture.pixels() == null) { releaseTexture(p.key, old); continue; }
                     int[] dirty = old.texture.updatePixelsDiff(p.pixels, TILE, TILE);
                     if (dirty != null) {
-                        int width = dirty[2] - dirty[0] + 1, height = dirty[3] - dirty[1] + 1;
                         old.change = new MapTile.Change(old.uploadedContentRevision, dirty[0], dirty[1], dirty[2] + 1, dirty[3] + 1, TILE, TILE);
                         old.uploadedContentRevision = ++uploadedContentSequence;
-                        bytes += width * height * 4;
                     }
                     old.revision = p.revision;
                     old.builtAt = System.nanoTime();
@@ -1046,6 +1055,7 @@ final class FlatTilePipeline {
             }
         } finally {
             if (deferred != null) readyTiles.addAll(deferred);
+            budget.charge(System.nanoTime() - start);
         }
     }
 

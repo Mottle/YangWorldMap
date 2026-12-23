@@ -17,11 +17,12 @@ import net.minecraft.resources.Identifier;
 /** Screen-space isometric tiles with disk pyramid reuse, cooperative builds, streaming region loading and relighting. */
 final class IsometricCache implements AutoCloseable {
     static final int SIZE=512;
-    private static final int MAX_LOD=4, MAX_PENDING=16, UPLOADS_PER_FRAME=4, SUSPENDED_MAX_TILES=24;
+    private static final int MAX_LOD=4, MAX_PENDING=16, SUSPENDED_MAX_TILES=24;
     private static final int COLD_BUILD_BUDGET=4;
     private static final int[] EMPTY_PIXELS=new int[0];
     static int suspendedMaxTiles() { return SUSPENDED_MAX_TILES; }
-    private static final long BYTES=(long)SIZE*SIZE*4;
+    private static final long PIXEL_BYTES=(long)SIZE*SIZE*4;
+    static final long TEXTURE_BYTES=DynamicMapTexture.estimatedGpuBytes(SIZE,SIZE,true);
     private static final AtomicLong IDS=new AtomicLong();
     private static final AtomicLong WORKER_IDS=new AtomicLong();
     private static final int WORKER_THREADS=Math.max(2,Math.min(3,Runtime.getRuntime().availableProcessors()/2));
@@ -284,15 +285,18 @@ final class IsometricCache implements AutoCloseable {
         boolean sameProjection=rp.sameProjection;
         boolean planDirty=false;
         pinPlans(plan,oldPlan);
-        int uploaded=0;
-        long deadline=System.nanoTime()+1_500_000L;
+        if(completed.isEmpty()) return rp;
+        var budget=active.terrain.frameBudget().iso();
+        long start=System.nanoTime();
+        long deadline=budget.deadline(start);
         Done d;
-        while((d=completed.poll())!=null) {
+        while((d=completed.peek())!=null) {
             if(d.generation!=generation || !d.key.view.equals(active)) {
-                discard(d); continue;
+                discard(completed.remove()); continue;
             }
             boolean onScreen=visible.contains(new Key(active,d.key.x,d.key.y,0));
-            if(onScreen && d.prepared!=null && uploaded>0 && (uploaded>=UPLOADS_PER_FRAME || System.nanoTime()>=deadline)) { completed.add(d); break; }
+            if(onScreen && d.prepared!=null && !budget.tryStart(TEXTURE_BYTES,System.nanoTime(),deadline)) break;
+            completed.remove();
             Position pos=position(d.key.view,d.key.view.lod,d.key.x,d.key.y);
             tasks.remove(pos);
             if(d.diskMiss) rememberDiskCheck(pos);
@@ -312,12 +316,12 @@ final class IsometricCache implements AutoCloseable {
             Object account=new Object();
             Key completedKey=d.key;
             GpuBudget.register(account, 0, ()->{ Tile removed=removeTile(completedKey); if(removed!=null) release(removed); else GpuBudget.release(account); });
-            boolean reserved=GpuBudget.reserve(account,BYTES);
+            boolean reserved=GpuBudget.reserve(account,TEXTURE_BYTES);
             if(!reserved && old!=null) {
                 old=null; oldPlan=List.of(); sameProjection=false;
                 pruneSupersededViews(active,null);
                 pinPlans(plan,oldPlan);
-                reserved=GpuBudget.reserve(account,BYTES);
+                reserved=GpuBudget.reserve(account,TEXTURE_BYTES);
             }
             if(!reserved && planDirty) {
                 plan=select(active,visible);
@@ -329,7 +333,7 @@ final class IsometricCache implements AutoCloseable {
                 plan=select(active,visible);
                 oldPlan=selectOldFallback(old,active,bounds,s);
                 pinPlans(plan,oldPlan);
-                reserved=GpuBudget.reserve(account,BYTES);
+                reserved=GpuBudget.reserve(account,TEXTURE_BYTES);
             }
             if(!reserved) { failures.incrementAndGet(); lastFailure="GPU reservation failed for "+d.key+" used="+GpuBudget.usedBytes(); GpuBudget.release(account); discard(d); retries.failed(pos,System.nanoTime());continue; }
             Identifier id=Identifier.fromNamespaceAndPath("yangworldmap","isometric/"+IDS.incrementAndGet());
@@ -341,7 +345,6 @@ final class IsometricCache implements AutoCloseable {
                 replaceTile(d.key,new Tile(id,account,System.nanoTime(),d.draftColors,d.partial));
                 if(pinned.add(account)) GpuBudget.pin(account);
                 planDirty=true;
-                uploaded++;
                 retries.succeeded(pos);
             } catch(RuntimeException e) {
                 failures.incrementAndGet();
@@ -357,6 +360,7 @@ final class IsometricCache implements AutoCloseable {
             oldPlan=selectOldFallback(old,active,bounds,s);
             pinPlans(plan,oldPlan);
         }
+        budget.charge(System.nanoTime()-start);
         return new RenderPlan(plan,oldPlan,sameProjection);
     }
 
@@ -474,7 +478,7 @@ final class IsometricCache implements AutoCloseable {
                         : pixels;
                 prepared=toPrepared(key.view,displayPixels,cancelled);
                 lastWorkspace=CpuBudget.reservedBytes(workspace);
-                if(!CpuBudget.transfer(workspace,imageAccount,BYTES,null)) throw new TerrainEngine.RenderWorkspaceException("image reservation failed");
+                if(!CpuBudget.transfer(workspace,imageAccount,TEXTURE_BYTES,null)) throw new TerrainEngine.RenderWorkspaceException("image reservation failed");
             }
             published=publish(new Done(result,gen,prepared,imageAccount,pixels.length==0,diskMissed,false,draftColors,partial),cancelled);
             if(published) imageAccount=null;
@@ -504,10 +508,10 @@ final class IsometricCache implements AutoCloseable {
     private static void discard(Done d) {
         if(d.account!=null) CpuBudget.release(d.account);
     }
-    /** Arrays retained by the recursion and the image; column snapshots are reserved separately. */
+    /** Recursive pixel arrays, relighting scratch and the prepared image including its mip levels. */
     private static long workspaceBytes(View v) {
         if(v.maxY<v.minY || !Double.isFinite(v.heightScale)) return -1;
-        return (v.lod+3L)*BYTES+65536;
+        return (v.lod+2L)*PIXEL_BYTES+TEXTURE_BYTES+65536;
     }
     private List<Key> visible(View v,PixelRect b,MapViewState s) {
         double[] center=IsometricRasterizer.project(s.centerX,s.centerZ,64,v.orientation,v.heightScale);

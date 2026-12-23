@@ -1,6 +1,8 @@
 package moe.liar.yangworldmap.client;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import moe.liar.yangworldmap.YangWorldMap;
 import moe.liar.yangworldmap.client.identity.WorldIdentity;
 import moe.liar.yangworldmap.client.radar.EntityRadar;
@@ -55,9 +57,8 @@ public final class MapClient implements ClientBridge {
     private Track track = new Track();
     private String dimension = "minecraft:overworld", mode = "auto", connectionFingerprint = "";
     private String serverIdentity;
-    private record ModeKey(String instance,String dimension) {}
-    private record CachedModes(String json,Map<String,String> modes) {}
-    private final Map<ModeKey,CachedModes> dimensionModes = new HashMap<>();
+    // Different dimensions and profiles often resolve to the exact same override document.
+    private final Map<String, Map<String, String>> dimensionModes = new HashMap<>();
     private boolean protocolCompatible, claimActionsSupported;
     private Set<String> negotiatedCapabilities = Set.of();
     private int recordingRadius = -1;
@@ -163,17 +164,32 @@ public final class MapClient implements ClientBridge {
         return p == null ? new Coordinates.Position(0, null, 0, dimension) : new Coordinates.Position(p.getX(), p.getY(), p.getZ(), dimension);
     }
     public double coordinateScale() { return minecraft.level == null ? 1 : minecraft.level.dimensionType().coordinateScale(); }
+    private static Map<String, String> parseDimensionModes(String json) {
+        try {
+            var overrides = JsonParser.parseString(json);
+            if (!overrides.isJsonObject()) return Map.of();
+            Map<String, String> modes = new HashMap<>();
+            for (var entry : overrides.getAsJsonObject().entrySet()) {
+                if (!entry.getValue().isJsonPrimitive()) continue;
+                String mode = entry.getValue().getAsString();
+                if ("surface".equals(mode) || "cave".equals(mode)) modes.put(entry.getKey(), mode);
+            }
+            return Map.copyOf(modes);
+        } catch (JsonParseException invalid) {
+            YangWorldMap.LOGGER.warn("Ignoring malformed mapType.dimensionModes setting", invalid);
+            return Map.of();
+        }
+    }
     public String defaultModeForDimension(String dim) {
         String json = settings.get(SettingKeys.MAP_TYPE_DIMENSION_MODES, instanceId(), dim);
-        var key=new ModeKey(instanceId(),dim);var cached=dimensionModes.get(key);
-        if(cached==null||!cached.json().equals(json)) {
-            Map<String,String> modes=new HashMap<>();
-            try { var overrides=com.google.gson.JsonParser.parseString(json);if(overrides.isJsonObject())for(var entry:overrides.getAsJsonObject().entrySet()) {
-                if(entry.getValue().isJsonPrimitive()){String value=entry.getValue().getAsString();if(Set.of("surface","cave").contains(value))modes.put(entry.getKey(),value);}
-            }}catch(RuntimeException ignored){}
-            if(dimensionModes.size()>=256)dimensionModes.clear();cached=new CachedModes(json,Map.copyOf(modes));dimensionModes.put(key,cached);
+        var modes = dimensionModes.get(json);
+        if (modes == null) {
+            if (dimensionModes.size() >= 256) dimensionModes.clear();
+            modes = parseDimensionModes(json);
+            dimensionModes.put(json, modes);
         }
-        String selected=cached.modes().get(dim);if(selected!=null)return selected;
+        String selected = modes.get(dim);
+        if (selected != null) return selected;
         var info = terrain.dimensionMetadata(dim);
         if (info != null && Set.of("surface", "cave").contains(info.defaultMode())) return info.defaultMode();
         if(minecraft.level!=null && dim.equals(dimension))return minecraft.level.dimensionType().hasCeiling()?"cave":"surface";
@@ -212,6 +228,11 @@ public final class MapClient implements ClientBridge {
         layer = Math.max(low, Math.min(high, value)); fixedLayer = true;
     }
     public void followLayer() { fixedLayer = false; updateCave(); }
+    void beginFrame() {
+        if (active()) terrain.frameBudget().beginFrame(System.nanoTime(),
+                settings.get(SettingKeys.PERFORMANCE_UPDATE_BUDGET, instanceId(), dimension));
+    }
+
     public void tick() {
         journeys.drainCallbacks();
         ticks++;
@@ -255,6 +276,7 @@ public final class MapClient implements ClientBridge {
         terrain.setCacheBudgets(
                 settings.get(SettingKeys.PERFORMANCE_CACHE_SIZE_MB, instance.id, dimension),
                 settings.get(SettingKeys.PERFORMANCE_GPU_CACHE_SIZE_MB, instance.id, dimension));
+        terrain.setPersistentRenderCache(enabled(SettingKeys.PERFORMANCE_PERSISTENT_CACHE));
         terrain.setDiskWrites(enabled(SettingKeys.TERRAIN_WRITE_CACHE));
         terrain.setLayer(caveMode() || minimapCaveMode() ? layer : -1);
         int radius = settings.get(SettingKeys.TERRAIN_RECORDING_RADIUS, instance.id, dimension);
