@@ -6,6 +6,7 @@ import dev.fallacy.lib.ui.client.WindowHostScreen;
 import java.util.Objects;
 import java.util.UUID;
 import moe.liar.yangworldmap.client.MapClient;
+import moe.liar.yangworldmap.client.SmokeJourney;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.ServerPolicy;
 import moe.liar.yangworldmap.core.Route;
@@ -170,10 +171,14 @@ public final class MapUiSmoke {
             bindings.invoke("follow",new ActionContext("follow","click",null));
             double followX=state.centerX, followZ=state.centerZ;
             double followZoom=state.targetZoom();
-            if(!host.mouseScrolled(x,y,0,1) || !state.following || state.targetZoom()==followZoom)
+            // Scrolling up outside the 48 px follow zone intentionally anchors to the cursor.
+            double centerX = bounds.x() + bounds.width() / 2.0, centerY = bounds.y() + bounds.height() / 2.0;
+            if(!host.mouseScrolled(centerX,centerY,0,1) || !state.following || state.targetZoom()==followZoom)
                 throw new IllegalStateException("Wheel must zoom while preserving player follow");
             state.advanceZoom();
             if(state.centerX!=followX || state.centerZ!=followZ) throw new IllegalStateException("Following zoom moved the player center");
+            if (Math.hypot(x-centerX, y-centerY) > 48 && (!host.mouseScrolled(x,y,0,1) || state.following))
+                throw new IllegalStateException("Off-center zoom must switch to cursor anchoring");
             state.center(player.x() + 10000, player.z() + 10000);
             state.setZoom(2);
             double beforeZoom = state.targetZoom();
@@ -209,14 +214,18 @@ public final class MapUiSmoke {
             bindings.write("dimension", map.dimension());
 
             host.mouseClicked(rightClick, false); host.mouseReleased(rightClick);
-            var navigationMenu = window.view().popups().bounds();
+            var temporaryMenu = window.view().popups().bounds();
             double contextX = state.centerX + (x - (bounds.x() + bounds.width() / 2.0)) / state.zoom, contextZ = state.centerZ + (y - (bounds.y() + bounds.height() / 2.0)) / state.zoom;
-            var navigate = new MouseButtonEvent(navigationMenu.x() + 8, navigationMenu.y() + 45, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
-            host.mouseClicked(navigate, false); host.mouseReleased(navigate);
-            var menuTarget = map.navigation().target();
-            if (menuTarget == null || menuTarget.x != contextX || menuTarget.z != contextZ
-                    || !map.dimension().equals(menuTarget.dimension) || window.view().popups().blocksInput())
-                throw new IllegalStateException("Popup navigation did not use its captured coordinates or close");
+            int before = map.waypoints().size();
+            var createTemporary = new MouseButtonEvent(temporaryMenu.x() + 8, temporaryMenu.y() + 45, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
+            host.mouseClicked(createTemporary, false); host.mouseReleased(createTemporary);
+            if (map.waypoints().size() != before + 1) throw new IllegalStateException("Popup did not create one waypoint");
+            var temporary = map.waypoints().getLast();
+            if (!"temporary".equals(temporary.type) || temporary.x != contextX || temporary.z != contextZ
+                    || !map.dimension().equals(temporary.dimension) || window.view().popups().blocksInput())
+                throw new IllegalStateException("Popup temporary waypoint did not use its captured coordinates or close");
+            SmokeJourney.waypoints(map).removeLast();
+            map.markWaypointsChanged();
 
             policyTransitions(host,map,bindings,x,y);
             bindings.write("dimension",map.dimension());
@@ -387,7 +396,7 @@ public final class MapUiSmoke {
             route = new Route();
             route.name = "Smoke route " + UUID.randomUUID();
             route.points.add(first);
-            map.routes().add(route);
+            SmokeJourney.routes(map).add(route);
             map.markRoutesChanged();
             Waypoint replacement = new WaypointDraft(first).build();
             replacement.x += 100; replacement.z -= 100;
@@ -400,13 +409,13 @@ public final class MapUiSmoke {
         } finally {
             if (Minecraft.getInstance().gui.screen() instanceof WindowHostScreen current && current != host && current.window(WaypointEditor.ID) != null) current.onClose();
             if (route != null) {
-                map.routes().remove(route);
+                SmokeJourney.routes(map).remove(route);
                 map.markRoutesChanged();
                 map.saveJourney();
             }
             if (first != null || second != null) {
                 String firstId = first == null ? null : first.id, secondId = second == null ? null : second.id;
-                map.waypoints().removeIf(p -> p.id.equals(firstId) || p.id.equals(secondId));
+                SmokeJourney.waypoints(map).removeIf(p -> p.id.equals(firstId) || p.id.equals(secondId));
                 map.markWaypointsChanged();
                 if (!map.saveAllWaypoints()) throw new IllegalStateException("Could not clean up smoke waypoints");
             }

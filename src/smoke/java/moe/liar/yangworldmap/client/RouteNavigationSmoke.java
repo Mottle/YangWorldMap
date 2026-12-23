@@ -40,10 +40,10 @@ public final class RouteNavigationSmoke {
                 throw new IllegalStateException("Accepted waypoint or its group was not saved");
             if (client.setMode("invalid") || client.setMode(null)) throw new IllegalStateException("Invalid mode was accepted");
             // The store rejects an invalid peer waypoint without touching files, while retry itself stays valid.
-            client.waypoints().add(invalidWrite);
+            client.mutableWaypoints().add(invalidWrite);
             if (client.acceptWaypoint(retry) != MapClient.SaveResult.ACCEPTED_PENDING || !client.waypoints().contains(retry))
                 throw new IllegalStateException("Failed write did not retain the accepted waypoint");
-            client.waypoints().remove(invalidWrite);
+            client.mutableWaypoints().remove(invalidWrite);
             client.markWaypointsChanged();
             client.saveJourney();
             try {
@@ -54,12 +54,12 @@ public final class RouteNavigationSmoke {
             } catch (java.io.IOException ex) {
                 throw new IllegalStateException("Could not inspect smoke data", ex);
             }
-            client.groups().add(invalidGroup);
+            client.mutableGroups().add(invalidGroup);
             client.markGroupsChanged();
             retry.group = retryGroup;
             if (client.acceptWaypoint(retry) != MapClient.SaveResult.ACCEPTED_PENDING)
                 throw new IllegalStateException("Failed group write was reported as a complete save");
-            client.groups().remove(invalidGroup);
+            client.mutableGroups().remove(invalidGroup);
             client.markGroupsChanged();
             if (client.acceptWaypoint(retry) != MapClient.SaveResult.SAVED)
                 throw new IllegalStateException("Group write was not retried");
@@ -74,8 +74,8 @@ public final class RouteNavigationSmoke {
             first.points.add(firstNext);
             second.points.add(copy);
             second.points.add(secondNext);
-            client.routes().add(first);
-            client.routes().add(second);
+            client.mutableRoutes().add(first);
+            client.mutableRoutes().add(second);
             client.markRoutesChanged();
             if (!client.navigateRoute(second) || client.navigation().target() != copy)
                 throw new IllegalStateException("Could not start the second route");
@@ -120,7 +120,7 @@ public final class RouteNavigationSmoke {
             if (repeated.current != 1 || repeated.target() != edited)
                 throw new IllegalStateException("Moving across a repeated waypoint lost the current occurrence");
 
-            client.waypoints().add(entrance); client.waypoints().add(exit); client.markWaypointsChanged();
+            client.mutableWaypoints().add(entrance); client.mutableWaypoints().add(exit); client.markWaypointsChanged();
             if (!client.saveAllWaypoints() || !client.navigateRoute(first)) throw new IllegalStateException("Could not set up route replan");
             edited.dimension = exit.dimension;
             if (!client.saveWaypoint(edited) || client.navigation().target() != entrance)
@@ -129,7 +129,7 @@ public final class RouteNavigationSmoke {
             client.markWaypointsChanged();
             if (client.navigation().target() != entrance || client.navigation().update(entrance.dimension, entrance.x, entrance.y, entrance.z))
                 throw new IllegalStateException("Unrelated edit reset portal arrival");
-            client.waypoints().add(backupEntrance); client.waypoints().add(backupExit);
+            client.mutableWaypoints().add(backupEntrance); client.mutableWaypoints().add(backupExit);
             entrance.linkedPortalId = backupExit.id;
             client.markWaypointsChanged();
             if (client.navigation().target() == null || !client.navigation().update(client.navigation().target().dimension, client.navigation().target().x, client.navigation().target().y, client.navigation().target().z))
@@ -156,7 +156,7 @@ public final class RouteNavigationSmoke {
             edited.deletedAt = System.currentTimeMillis(); client.markWaypointsChanged();
             if (client.navigation().target() != null || first.current != 0 || client.navigateRoute(first))
                 throw new IllegalStateException("Deleted route target remained navigable");
-            client.waypoints().remove(edited); client.markWaypointsChanged();
+            client.mutableWaypoints().remove(edited); client.markWaypointsChanged();
             if (client.navigateRoute(first)) throw new IllegalStateException("Purged deleted route snapshot remained navigable");
 
             Waypoint independent = client.newWaypoint(15, 70.0, 16, client.dimension(), "manual");
@@ -165,10 +165,10 @@ public final class RouteNavigationSmoke {
             client.markWaypointsChanged();
             if (client.navigation().target() != independent) throw new IllegalStateException("Independent route snapshot was cancelled");
             Waypoint purgeRoute = client.newWaypoint(17, 70.0, 18, client.dimension(), "manual");
-            client.waypoints().add(purgeRoute); client.markWaypointsChanged();
+            client.mutableWaypoints().add(purgeRoute); client.markWaypointsChanged();
             first.points.set(0, purgeRoute);
             if (!client.navigateRoute(first)) throw new IllegalStateException("Could not start route for purge");
-            purgeRoute.deletedAt = System.currentTimeMillis(); client.waypoints().remove(purgeRoute); client.markWaypointsChanged();
+            purgeRoute.deletedAt = System.currentTimeMillis(); client.mutableWaypoints().remove(purgeRoute); client.markWaypointsChanged();
             if (client.navigation().target() != null || client.navigateRoute(first))
                 throw new IllegalStateException("Purged route target remained navigable");
             client.navigateTo(retry);
@@ -177,7 +177,7 @@ public final class RouteNavigationSmoke {
             retry.deletedAt = 0; client.markWaypointsChanged();
             Waypoint detachedRetry = client.newWaypoint(retry.x, retry.y, retry.z, retry.dimension, "manual");
             detachedRetry.id = retry.id; client.navigateTo(detachedRetry);
-            client.waypoints().remove(retry); client.markWaypointsChanged();
+            client.mutableWaypoints().remove(retry); client.markWaypointsChanged();
             if (client.navigation().target() != null) throw new IllegalStateException("Purged personal target remained selected");
             Waypoint temporary = client.newWaypoint(0, 70.0, 0, client.dimension(), "manual");
             temporary.type = "temporary"; temporary.id = original.id; client.navigateTo(temporary); client.markWaypointsChanged();
@@ -186,13 +186,13 @@ public final class RouteNavigationSmoke {
             publicPoint.type = "public"; publicPoint.id = retry.id; client.navigateTo(publicPoint); client.markWaypointsChanged();
             if (client.navigation().target() != publicPoint) throw new IllegalStateException("Public target was cancelled");
         } finally {
-            client.routes().remove(first);
-            client.routes().remove(second);
+            client.mutableRoutes().remove(first);
+            client.mutableRoutes().remove(second);
             client.markRoutesChanged();
-            client.waypoints().removeIf(point -> original.id.equals(point.id) || retry.id.equals(point.id) || entrance.id.equals(point.id) || exit.id.equals(point.id) || backupEntrance.id.equals(point.id) || backupExit.id.equals(point.id) || invalidWrite.id.equals(point.id));
+            client.mutableWaypoints().removeIf(point -> original.id.equals(point.id) || retry.id.equals(point.id) || entrance.id.equals(point.id) || exit.id.equals(point.id) || backupEntrance.id.equals(point.id) || backupExit.id.equals(point.id) || invalidWrite.id.equals(point.id));
             client.markWaypointsChanged();
-            client.groups().remove(invalidGroup);
-            client.groups().removeIf(group -> groupName.equals(group.name) || retryGroup.equals(group.name));
+            client.mutableGroups().remove(invalidGroup);
+            client.mutableGroups().removeIf(group -> groupName.equals(group.name) || retryGroup.equals(group.name));
             client.markGroupsChanged();
             try {
                 if (!client.saveAllWaypoints()) throw new IllegalStateException("Could not clean up smoke waypoint");

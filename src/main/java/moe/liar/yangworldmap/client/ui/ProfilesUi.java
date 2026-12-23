@@ -86,6 +86,9 @@ final class ProfilesUi {
         ProfileStorageService.flushTerrain(c, text("flush_failed", "Terrain could not be saved; data remains in memory"));
     }
 
+    @FunctionalInterface
+    private interface ProfileAction { void run() throws IOException; }
+
     private static final class ProfileViewModel {
         final boolean live;
         boolean managing = false;
@@ -110,8 +113,8 @@ final class ProfilesUi {
                     if (c.instance() != null) instance = c.instance().id;
                     syncNames();
                     refresh();
-                } catch (Exception e) {
-                    status = String.valueOf(e.getMessage());
+                } catch (IOException | IllegalArgumentException e) {
+                    status = Objects.toString(e.getMessage(), e.getClass().getSimpleName());
                 }
             } else {
                 profile = "preview-profile";
@@ -155,9 +158,47 @@ final class ProfilesUi {
             snapshot = "";
         }
 
+        void perform(ProfileAction action) {
+            if (!live) return;
+            try {
+                action.run();
+            } catch (IOException | java.io.UncheckedIOException | IllegalArgumentException | IllegalStateException e) {
+                error(e);
+            }
+        }
+
+        void rename(boolean editProfile, boolean editInstance) throws IOException {
+            WorldProfile selected = selected();
+            MapInstance member = !editInstance ? null : !editProfile ? selectedInstance()
+                    : selected.instances.stream().filter(i -> i.id.equals(instance)).findFirst().orElse(null);
+            String nextProfile = profileName.trim(), nextInstance = instanceName.trim();
+            if (editProfile != editInstance && (editProfile ? nextProfile : nextInstance).isEmpty()) {
+                throw new IllegalArgumentException(text("name_required", "Name is required"));
+            }
+            String oldProfile = selected.name;
+            String oldInstance = member == null ? null : member.name;
+            if (editProfile && !nextProfile.isEmpty()) selected.name = nextProfile;
+            if (member != null && !nextInstance.isEmpty()) member.name = nextInstance;
+            boolean changed = !Objects.equals(selected.name, oldProfile)
+                    || (member != null && !Objects.equals(member.name, oldInstance));
+            if (changed) {
+                try {
+                    MapClient.get().data().saveProfiles();
+                } catch (IOException | RuntimeException failure) {
+                    selected.name = oldProfile;
+                    if (member != null) member.name = oldInstance;
+                    throw failure;
+                }
+            }
+            reset();
+            if (editProfile && editInstance) syncNames();
+            else refresh();
+            status = t(changed ? "saved" : "no_changes").getString();
+        }
+
         void error(Exception e) {
             reset();
-            status = String.valueOf(e.getMessage());
+            status = Objects.toString(e.getMessage(), e.getClass().getSimpleName());
         }
 
         List<Map<String, Object>> options(boolean instances, boolean sources) {
@@ -176,7 +217,7 @@ final class ProfilesUi {
                         .filter(p -> !sources || !p.id.equals(profile))
                         .map(p -> Map.<String, Object>of("value", p.id, "label", Component.literal(p.name)))
                         .toList();
-            } catch (Exception e) {
+            } catch (IOException | IllegalArgumentException e) {
                 YangWorldMap.LOGGER.warn("Failed to list profile options (instances={}, sources={})", instances, sources, e);
                 return List.of();
             }
@@ -246,7 +287,7 @@ final class ProfilesUi {
                             if (p != null && p.instances.size() == 1) s.instance = p.instances.get(0).id;
                             s.syncNames();
                             s.refresh();
-                        } catch (Exception e) {
+                        } catch (IOException | IllegalArgumentException e) {
                             s.error(e);
                         }
                     }
@@ -257,7 +298,7 @@ final class ProfilesUi {
                     if (live) {
                         try {
                             s.syncNames();
-                        } catch (Exception e) {
+                        } catch (IOException | IllegalArgumentException e) {
                             s.error(e);
                         }
                     }
@@ -280,40 +321,7 @@ final class ProfilesUi {
                 .value("managing", Boolean.class, () -> s.managing)
                 .value("browsing", Boolean.class, () -> !s.managing)
                 .action("toggleMode", a -> s.managing = !s.managing)
-                .action("rename", a -> {
-                    if (!live) return;
-                    try {
-                        boolean any = false;
-                        var p = s.selected();
-                        String pn = s.profileName.trim();
-                        String oldPn = p.name;
-                        if (!pn.isEmpty() && !pn.equals(p.name)) {
-                            p.name = pn;
-                            any = true;
-                        }
-                        var i = p.instances.stream().filter(x -> x.id.equals(s.instance)).findFirst().orElse(null);
-                        String in = s.instanceName.trim();
-                        String oldIn = i == null ? null : i.name;
-                        if (i != null && !in.isEmpty() && !in.equals(i.name)) {
-                            i.name = in;
-                            any = true;
-                        }
-                        if (any) {
-                            try {
-                                MapClient.get().data().saveProfiles();
-                            } catch (Exception e) {
-                                p.name = oldPn;
-                                if (i != null) i.name = oldIn;
-                                throw e;
-                            }
-                        }
-                        s.reset();
-                        s.syncNames();
-                        s.status = t(any ? "saved" : "no_changes").getString();
-                    } catch (Exception e) {
-                        s.error(e);
-                    }
-                })
+                .action("rename", a -> s.perform(() -> s.rename(true, true)))
                 .value("progress", Double.class, () -> {
                     if (!live) return 0.0;
                     var p = MapClient.get().terrain().backfillProgress();
@@ -325,268 +333,163 @@ final class ProfilesUi {
                     return Component.translatable("yangworldmap.ui.backfill_progress",
                             p.completed(), p.total(), p.imported(), p.errors()).getString();
                 })
-                .action("choose", a -> {
-                    if (!live) return;
-                    try {
-                        s.selectedInstance();
-                        MapClient.get().chooseInstance(s.profile, s.instance);
-                        if (MapClient.get().active()) UiWindows.closeActive();
-                    } catch (Exception e) {
-                        s.error(e);
+                .action("choose", a -> s.perform(() -> {
+                    s.selectedInstance();
+                    MapClient.get().chooseInstance(s.profile, s.instance);
+                    if (MapClient.get().active()) UiWindows.closeActive();
+                }))
+                .action("create", a -> s.perform(() -> {
+                    var current = MapClient.get().profile();
+                    if (!s.profile.isEmpty() && (current == null || !current.id.equals(s.profile))) {
+                        throw new IllegalStateException(text("bind_before_create", "Bind the selected profile before creating an instance"));
                     }
-                })
-                .action("create", a -> {
-                    if (!live) return;
-                    try {
-                        var current = MapClient.get().profile();
-                        if (!s.profile.isEmpty() && (current == null || !current.id.equals(s.profile))) {
-                            throw new IllegalStateException(text("bind_before_create", "Bind the selected profile before creating an instance"));
-                        }
-                        MapClient.get().createInstance(s.instanceName);
-                        if (MapClient.get().active()) UiWindows.closeActive();
-                    } catch (Exception e) {
-                        s.error(e);
-                    }
-                })
+                    MapClient.get().createInstance(s.instanceName);
+                    if (MapClient.get().active()) UiWindows.closeActive();
+                }))
                 .action("skip", a -> {
                     if (live) {
                         MapClient.get().skipRecording();
                         UiWindows.closeActive();
                     }
                 })
-                .action("renameProfile", a -> {
-                    if (!live) return;
-                    try {
-                        var p = s.selected();
-                        String name = s.profileName.trim();
-                        if (name.isEmpty()) throw new IllegalArgumentException(text("name_required", "Name is required"));
-                        String old = p.name;
-                        p.name = name;
-                        try {
-                            MapClient.get().data().saveProfiles();
-                        } catch (Exception e) {
-                            p.name = old;
-                            throw e;
-                        }
-                        s.reset();
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                .action("renameProfile", a -> s.perform(() -> s.rename(true, false)))
+                .action("renameInstance", a -> s.perform(() -> s.rename(false, true)))
+                .action("bind", a -> s.perform(() -> {
+                    var c = MapClient.get();
+                    var p = s.selected();
+                    String binding = c.profileBinding();
+                    if (binding == null || binding.isBlank()) {
+                        throw new IllegalStateException(text("no_binding", "No current world connection"));
                     }
-                })
-                .action("renameInstance", a -> {
-                    if (!live) return;
-                    try {
-                        var i = s.selectedInstance();
-                        String name = s.instanceName.trim();
-                        if (name.isEmpty()) throw new IllegalArgumentException(text("name_required", "Name is required"));
-                        String old = i.name;
-                        i.name = name;
-                        try {
-                            MapClient.get().data().saveProfiles();
-                        } catch (Exception e) {
-                            i.name = old;
-                            throw e;
-                        }
-                        s.reset();
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                    String owners = String.join(", ", s.all().stream()
+                            .filter(old -> old.bindings.contains(binding))
+                            .map(old -> old.name)
+                            .toList());
+                    String detail = text("current_binding", "Current connection") + ": " + binding + "\n"
+                            + text("binding_owner", "Current profile") + ": " + owners + "\n"
+                            + s.details(p);
+                    String token = p.id + "|" + binding + "|" + detail;
+                    if (!"bind".equals(s.confirmation) || !s.snapshot.equals(token)) {
+                        s.confirmation = "bind";
+                        s.snapshot = token;
+                        s.status = text("bind_confirm", "Preview: bind this connection to the profile. Press Bind again to confirm and back up.")
+                                + "\n" + detail;
+                        return;
                     }
-                })
-                .action("bind", a -> {
-                    if (!live) return;
-                    try {
-                        var c = MapClient.get();
-                        var p = s.selected();
-                        String binding = c.profileBinding();
-                        if (binding == null || binding.isBlank()) {
-                            throw new IllegalStateException(text("no_binding", "No current world connection"));
-                        }
-                        String owners = String.join(", ", s.all().stream()
-                                .filter(old -> old.bindings.contains(binding))
-                                .map(old -> old.name)
-                                .toList());
-                        String detail = text("current_binding", "Current connection") + ": " + binding + "\n"
-                                + text("binding_owner", "Current profile") + ": " + owners + "\n"
-                                + s.details(p);
-                        String token = p.id + "|" + binding + "|" + detail;
-                        if (!"bind".equals(s.confirmation) || !s.snapshot.equals(token)) {
-                            s.confirmation = "bind";
-                            s.snapshot = token;
-                            s.status = text("bind_confirm", "Preview: bind this connection to the profile. Press Bind again to confirm and back up.")
-                                    + "\n" + detail;
-                            return;
-                        }
-                        flush(c);
-                        for (var old : s.all()) {
-                            if (old == p || old.bindings.contains(binding)) {
-                                c.data().exportProfile(old, backup(c, "bind", old.id));
-                            }
-                        }
-                        c.bindProfile(p.id);
-                        s.reset();
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                    c.archives().backupBinding(p, binding, id -> backup(c, "bind", id));
+                    c.bindProfile(p.id);
+                    s.reset();
+                    s.refresh();
+                    s.status = t("saved").getString();
+                }))
+                .action("previewMerge", a -> s.perform(() -> {
+                    var target = s.selected();
+                    var source = s.all().stream()
+                            .filter(p -> p.id.equals(s.source))
+                            .findFirst()
+                            .orElseThrow(() -> new IllegalArgumentException(t("select_source").getString()));
+                    if (target == source) {
+                        throw new IllegalArgumentException(text("different_profiles", "Choose different profiles"));
                     }
-                })
-                .action("previewMerge", a -> {
-                    if (!live) return;
-                    try {
-                        var target = s.selected();
-                        var source = s.all().stream()
-                                .filter(p -> p.id.equals(s.source))
-                                .findFirst()
-                                .orElseThrow(() -> new IllegalArgumentException(t("select_source").getString()));
-                        if (target == source) {
-                            throw new IllegalArgumentException(text("different_profiles", "Choose different profiles"));
-                        }
-                        var preview = MapClient.get().data().previewMerge(target, source);
-                        String detail = s.details(target) + "\n" + s.details(source);
-                        s.confirmation = "merge";
-                        s.snapshot = target.id + "|" + source.id + "|" + preview + "|" + detail;
-                        s.status = text("merge_preview_details", "Merge preview") + "\n" + detail + "\n"
-                                + text("duplicate_bindings", "Duplicate bindings") + ": " + preview.duplicateBindings() + "\n"
-                                + text("duplicate_instances", "Duplicate instances") + ": " + preview.duplicateInstanceIds();
-                    } catch (Exception e) {
-                        s.error(e);
+                    var preview = MapClient.get().data().previewMerge(target, source);
+                    String detail = s.details(target) + "\n" + s.details(source);
+                    s.confirmation = "merge";
+                    s.snapshot = target.id + "|" + source.id + "|" + preview + "|" + detail;
+                    s.status = text("merge_preview_details", "Merge preview") + "\n" + detail + "\n"
+                            + text("duplicate_bindings", "Duplicate bindings") + ": " + preview.duplicateBindings() + "\n"
+                            + text("duplicate_instances", "Duplicate instances") + ": " + preview.duplicateInstanceIds();
+                }))
+                .action("merge", a -> s.perform(() -> {
+                    var c = MapClient.get();
+                    var target = s.selected();
+                    var source = s.all().stream()
+                            .filter(p -> p.id.equals(s.source))
+                            .findFirst()
+                            .orElseThrow(() -> new IllegalArgumentException(t("select_source").getString()));
+                    String detail = s.details(target) + "\n" + s.details(source);
+                    if (!"merge".equals(s.confirmation)
+                            || !s.snapshot.equals(target.id + "|" + source.id + "|" + c.data().previewMerge(target, source) + "|" + detail)) {
+                        throw new IllegalStateException(text("preview_first", "Preview first"));
                     }
-                })
-                .action("merge", a -> {
-                    if (!live) return;
-                    try {
-                        var c = MapClient.get();
-                        var target = s.selected();
-                        var source = s.all().stream()
-                                .filter(p -> p.id.equals(s.source))
-                                .findFirst()
-                                .orElseThrow(() -> new IllegalArgumentException(t("select_source").getString()));
-                        String detail = s.details(target) + "\n" + s.details(source);
-                        if (!"merge".equals(s.confirmation)
-                                || !s.snapshot.equals(target.id + "|" + source.id + "|" + c.data().previewMerge(target, source) + "|" + detail)) {
-                            throw new IllegalStateException(text("preview_first", "Preview first"));
-                        }
-                        if (c.profile() == source) {
-                            throw new IllegalStateException(text("merge_active_source", "Select another active profile before merging this source"));
-                        }
-                        flush(c);
-                        c.data().merge(target, source, backup(c, "merge", target.id));
-                        s.reset();
-                        s.source = "";
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                    if (c.profile() == source) {
+                        throw new IllegalStateException(text("merge_active_source", "Select another active profile before merging this source"));
                     }
-                })
-                .action("import", a -> {
-                    if (!live) return;
-                    try {
-                        if (s.archive == null || s.archive.isBlank()) {
-                            throw new IllegalArgumentException(t("archive_required").getString());
-                        }
-                        MapClient.get().data().importArchive(Path.of(s.archive.trim()));
-                        s.reset();
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                    c.archives().merge(target, source, backup(c, "merge", target.id));
+                    s.reset();
+                    s.source = "";
+                    s.refresh();
+                    s.status = t("saved").getString();
+                }))
+                .action("import", a -> s.perform(() -> {
+                    if (s.archive == null || s.archive.isBlank()) {
+                        throw new IllegalArgumentException(t("archive_required").getString());
                     }
-                })
-                .action("export", a -> {
-                    if (!live) return;
-                    try {
-                        if (s.archive == null || s.archive.isBlank()) {
-                            throw new IllegalArgumentException(t("archive_required").getString());
-                        }
-                        var c = MapClient.get();
-                        var p = s.selected();
-                        flush(c);
-                        c.data().exportProfile(p, Path.of(s.archive.trim()));
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                    MapClient.get().data().importArchive(Path.of(s.archive.trim()));
+                    s.reset();
+                    s.refresh();
+                    s.status = t("saved").getString();
+                }))
+                .action("export", a -> s.perform(() -> {
+                    if (s.archive == null || s.archive.isBlank()) {
+                        throw new IllegalArgumentException(t("archive_required").getString());
                     }
-                })
-                .action("backfill", a -> {
-                    if (!live) return;
-                    try {
-                        var c = MapClient.get();
-                        var i = s.selectedInstance();
-                        if (c.instance() != i || !c.active()) {
-                            throw new IllegalStateException(text("backfill_active_instance", "Choose the current active instance for backfill"));
-                        }
-                        c.terrain().startBackfill().whenComplete((ignored, error) -> Minecraft.getInstance().execute(() -> {
-                            String msg = error != null ? moe.liar.yangworldmap.core.Failures.message(error) : "";
-                            if (msg.isEmpty()) msg = c.terrain().backfill().lastMessage();
-                            if (!msg.isEmpty()) s.status = msg;
-                        }));
-                    } catch (Exception e) {
-                        s.error(e);
+                    var c = MapClient.get();
+                    var p = s.selected();
+                    c.archives().export(p, Path.of(s.archive.trim()));
+                    s.refresh();
+                    s.status = t("saved").getString();
+                }))
+                .action("backfill", a -> s.perform(() -> {
+                    var c = MapClient.get();
+                    var i = s.selectedInstance();
+                    if (c.instance() != i || !c.active()) {
+                        throw new IllegalStateException(text("backfill_active_instance", "Choose the current active instance for backfill"));
                     }
-                })
+                    c.terrain().startBackfill().whenComplete((ignored, error) -> Minecraft.getInstance().execute(() -> {
+                        String msg = error != null ? moe.liar.yangworldmap.core.Failures.message(error) : "";
+                        if (msg.isEmpty()) msg = c.terrain().backfill().lastMessage();
+                        if (!msg.isEmpty()) s.status = msg;
+                    }));
+                }))
                 .action("cancelBackfill", a -> {
                     if (live) MapClient.get().terrain().cancelBackfill();
                 })
-                .action("clearCache", a -> {
-                    if (!live) return;
-                    try {
-                        var i = s.selectedInstance();
-                        if (!"cache".equals(s.confirmation) || !s.snapshot.equals(i.id)) {
-                            s.confirmation = "cache";
-                            s.snapshot = i.id;
-                            s.status = text("clear_cache_confirm", "Press Clear cache again to confirm. Waypoints and personal data are kept.")
-                                    + "\n" + i.name;
-                            return;
-                        }
-                        flush(MapClient.get());
-                        MapClient.get().terrain().clearCache(i.id);
-                        s.reset();
-                        s.refresh();
-                        s.status = MapClient.get().terrain().status();
-                    } catch (Exception e) {
-                        s.error(e);
+                .action("clearCache", a -> s.perform(() -> {
+                    var i = s.selectedInstance();
+                    if (!"cache".equals(s.confirmation) || !s.snapshot.equals(i.id)) {
+                        s.confirmation = "cache";
+                        s.snapshot = i.id;
+                        s.status = text("clear_cache_confirm", "Press Clear cache again to confirm. Waypoints and personal data are kept.")
+                                + "\n" + i.name;
+                        return;
                     }
-                })
-                .action("deleteProfile", a -> {
-                    if (!live) return;
-                    try {
-                        var c = MapClient.get();
-                        var p = s.selected();
-                        String detail = s.details(p);
-                        String token = p.id + "|" + detail;
-                        if (!"delete".equals(s.confirmation) || !s.snapshot.equals(token)) {
-                            s.confirmation = "delete";
-                            s.snapshot = token;
-                            s.status = text("delete_profile_confirm", "All listed profile data will be deleted after a backup. Press Delete again to confirm.")
-                                    + "\n" + detail;
-                            return;
-                        }
-                        c.deleteProfile(p, backup(c, "delete", p.id));
-                        s.reset();
-                        s.profile = "";
-                        s.instance = "";
-                        s.syncNames();
-                        s.refresh();
-                        s.status = t("saved").getString();
-                    } catch (Exception e) {
-                        s.error(e);
+                    flush(MapClient.get());
+                    MapClient.get().terrain().clearCache(i.id);
+                    s.reset();
+                    s.refresh();
+                    s.status = MapClient.get().terrain().status();
+                }))
+                .action("deleteProfile", a -> s.perform(() -> {
+                    var c = MapClient.get();
+                    var p = s.selected();
+                    String detail = s.details(p);
+                    String token = p.id + "|" + detail;
+                    if (!"delete".equals(s.confirmation) || !s.snapshot.equals(token)) {
+                        s.confirmation = "delete";
+                        s.snapshot = token;
+                        s.status = text("delete_profile_confirm", "All listed profile data will be deleted after a backup. Press Delete again to confirm.")
+                                + "\n" + detail;
+                        return;
                     }
-                })
-                .action("refreshUsage", a -> {
-                    if (live) {
-                        try {
-                            s.refresh();
-                        } catch (Exception e) {
-                            s.error(e);
-                        }
-                    }
-                })
+                    c.deleteProfile(p, backup(c, "delete", p.id));
+                    s.reset();
+                    s.profile = "";
+                    s.instance = "";
+                    s.syncNames();
+                    s.refresh();
+                    s.status = t("saved").getString();
+                }))
+                .action("refreshUsage", a -> s.perform(s::refresh))
                 .build();
     }
 }

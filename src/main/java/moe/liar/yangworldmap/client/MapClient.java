@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import moe.liar.yangworldmap.YangWorldMap;
+import moe.liar.yangworldmap.client.JourneyPersistence.Part;
 import moe.liar.yangworldmap.client.identity.WorldIdentity;
 import moe.liar.yangworldmap.client.radar.EntityRadar;
 import moe.liar.yangworldmap.client.render.EntityIconResolver;
@@ -48,13 +49,10 @@ public final class MapClient implements ClientBridge {
     private final NavigationController nav;
     private WorldProfile profile;
     private MapInstance instance;
-    private List<Waypoint> points = new ArrayList<>();
     private final JourneyPersistence journeys;
+    private final ProfileArchives archives;
     private String dataError;
     private long waypointRevision;
-    private List<WaypointManager.Group> groups = new ArrayList<>();
-    private List<Route> routes = new ArrayList<>();
-    private Track track = new Track();
     private String dimension = "minecraft:overworld", mode = "auto", connectionFingerprint = "";
     private String serverIdentity;
     // Different dimensions and profiles often resolve to the exact same override document.
@@ -90,6 +88,7 @@ public final class MapClient implements ClientBridge {
         data = new WorldDataStore(root);
         journeys = new JourneyPersistence(data);
         terrain = new TerrainEngine(root);
+        archives = new ProfileArchives(data, journeys, () -> dataError != null, terrain::flushResult);
         identity = new WorldIdentity(data);
         identity.setNaming(m -> m.getSingleplayerServer() != null ? m.getSingleplayerServer().getWorldData().getLevelName()
                         : m.getCurrentServer() != null && m.getCurrentServer().name != null && !m.getCurrentServer().name.isBlank() ? m.getCurrentServer().name
@@ -109,7 +108,7 @@ public final class MapClient implements ClientBridge {
     public List<String> dimensions() {
         Set<String> known = new TreeSet<>(); known.add(dimension);
         if (instance != null) known.addAll(instance.fingerprints.keySet());
-        points.forEach(p -> known.add(p.dimension));
+        waypoints().forEach(p -> known.add(p.dimension));
         if (minecraft.getConnection() != null) minecraft.getConnection().levels().forEach(k -> known.add(k.identifier().toString()));
         return List.copyOf(known);
     }
@@ -122,22 +121,25 @@ public final class MapClient implements ClientBridge {
     public long waypointRevision() { return waypointRevision + collaboration.publicPointsRevision(); }
     public void markWaypointsChanged() {
         waypointRevision++;
-        if (journeys.active() != null) {
-            journeys.markChanged(0);
-            // Route files contain waypoint snapshots, including mutable shared objects.
-            Map<String, Waypoint> byId = new HashMap<>();
-            for (Waypoint point : points) if (point.id != null) byId.put(point.id, point);
-            nav.onWaypointsChanged(byId, knownPersonalWaypointIds);
-        }
+        if (instance == null) return;
+        journeys.markChanged(Part.WAYPOINTS);
+        // Routes retain waypoint snapshots. Refresh references before scheduling any writes.
+        Map<String, Waypoint> byId = new HashMap<>();
+        for (Waypoint point : waypoints()) if (point.id != null) byId.put(point.id, point);
+        nav.onWaypointsChanged(byId, knownPersonalWaypointIds);
     }
-    public void markGroupsChanged() { waypointRevision++; journeys.markChanged(1); }
-    public void markRoutesChanged() { journeys.markChanged(2); }
-    public void markTrackChanged() { journeys.markChanged(3); }
+    public void markGroupsChanged() { waypointRevision++; journeys.markChanged(Part.GROUPS); }
+    public void markRoutesChanged() { journeys.markChanged(Part.ROUTES); }
+    public void markTrackChanged() { journeys.markChanged(Part.TRACK); }
     public Navigation navigation() { return nav.navigation(); }
-    public List<Waypoint> waypoints() { return points; }
-    public List<WaypointManager.Group> groups() { return groups; }
-    public List<Route> routes() { return routes; }
-    public Track track() { return track; }
+    public ProfileArchives archives() { return archives; }
+    public List<Waypoint> waypoints() { return mutableWaypoints(); }
+    public List<WaypointManager.Group> groups() { return mutableGroups(); }
+    public List<Route> routes() { return mutableRoutes(); }
+    public Track track() { return journeys.active().track; }
+    List<Waypoint> mutableWaypoints() { return journeys.active().points; }
+    List<WaypointManager.Group> mutableGroups() { return journeys.active().groups; }
+    List<Route> mutableRoutes() { return journeys.active().routes; }
     /** Read-only view of the server's public waypoints. */
     public List<Waypoint> publicWaypoints() { return collaboration.publicPoints(); }
     public boolean isPublicWaypoint(Waypoint w) { return CollaborationState.isPublic(w); }
@@ -250,7 +252,7 @@ public final class MapClient implements ClientBridge {
             lastLevel = minecraft.level; dimension = newDimension;
             nav.onDimensionChanged();
             radar.clear(); collaboration.clearTeam(); cave.reset();
-            layer = 0; fixedLayer = false; configuredFollowLayer = null; track.disconnect(); skip = false;
+            layer = 0; fixedLayer = false; configuredFollowLayer = null; track().disconnect(); skip = false;
             resolveIdentity(true, confirmDimension && enabled(SettingKeys.PROFILE_CONFIRM_DIMENSION_CHANGE));
         } else if (ticks % 20 == 0) resolveIdentity(false, false);
         if (instance != null && dataError == null && !terrainReady && ticks % 20 == 0) terrainReady = terrain.activateResult(instance.id, dimension).success();
@@ -264,7 +266,7 @@ public final class MapClient implements ClientBridge {
         updateCave();
         MapUi.tick();
         ClientShortcuts.handleKeys(this);
-        nav.tickDisabledOrInvalidRoute(enabled(SettingKeys.NAVIGATION_ENABLED), routes);
+        nav.tickDisabledOrInvalidRoute(enabled(SettingKeys.NAVIGATION_ENABLED), routes());
         if (!active()) return;
         if (skip) { terrain.setRecording(false); radar.clear(); return; }
         String allowed = settings.get(SettingKeys.TERRAIN_ALLOWED_DIMENSIONS, instance.id, dimension);
@@ -300,7 +302,7 @@ public final class MapClient implements ClientBridge {
         if (ticks % 20 == 0) {
             long now = System.currentTimeMillis();
             var player = minecraft.player;
-            boolean removedTemp = points.removeIf(w -> "temporary".equals(w.type)
+            boolean removedTemp = mutableWaypoints().removeIf(w -> "temporary".equals(w.type)
                     && w.deletedAt == 0
                     && Objects.equals(dimension, w.dimension)
                     && now - w.createdAt >= 10_000L
@@ -313,15 +315,15 @@ public final class MapClient implements ClientBridge {
         }
         if (ticks % 20 == 0 && enabled(SettingKeys.NAVIGATION_TRACK)) {
             var p = minecraft.player;
-            if (!track.segments.isEmpty()) {
-                var segment = track.segments.getLast();
+            if (!track().segments.isEmpty()) {
+                var segment = track().segments.getLast();
                 if (!segment.isEmpty()) {
                     var previous = segment.getLast();
-                    if (Math.hypot(p.getX()-previous.x(),p.getZ()-previous.z()) > 128) track.disconnect();
+                    if (Math.hypot(p.getX()-previous.x(),p.getZ()-previous.z()) > 128) track().disconnect();
                 }
             }
-            if (track.enabled) markTrackChanged();
-            track.add(new Track.Point(dimension,p.getX(),p.getY(),p.getZ(),System.currentTimeMillis()));
+            if (track().enabled) markTrackChanged();
+            track().add(new Track.Point(dimension,p.getX(),p.getY(),p.getZ(),System.currentTimeMillis()));
         }
     }
     private boolean createdInstance;
@@ -392,13 +394,9 @@ public final class MapClient implements ClientBridge {
             throw ex;
         }
     }
-    public void skipRecording() { identity.skip(profile); skip = true; terrain.setRecording(false); radar.clear(); nav.clearTrackedPlayer(); track.disconnect(); }
+    public void skipRecording() { identity.skip(profile); skip = true; terrain.setRecording(false); radar.clear(); nav.clearTrackedPlayer(); track().disconnect(); }
     public void deleteProfile(WorldProfile target, Path backup) throws IOException {
-        for (MapInstance member : target.instances) {
-            if (!journeys.persistInstance(member.id, dataError != null)) {
-                throw new IOException(Component.translatable("yangworldmap.ui.save_failed_retry").getString());
-            }
-        }
+        archives.savePersonalData(target);
         boolean activeProfile = profile == target;
         MapInstance previous = activeProfile ? instance : null;
         try {
@@ -419,7 +417,9 @@ public final class MapClient implements ClientBridge {
     private void resetInstance() {
         if (instance != null) MapChat.clearPreviews();
         journeys.deactivate(instance == null ? null : instance.id);
-        instance = null; terrainReady = false; points = new ArrayList<>(); groups = new ArrayList<>(); routes = new ArrayList<>(); track = new Track();
+        instance = null;
+        terrainReady = false;
+        knownPersonalWaypointIds.clear();
         pendingDeath = null; deathTracker.reset(); nav.reset(); radar.clear();
         waypointRevision++;
         cave.reset(); fixedLayer = false; layer = 0;
@@ -428,41 +428,26 @@ public final class MapClient implements ClientBridge {
     private void activate(WorldProfile p, MapInstance i) throws IOException {
         if (instance != null && instance.id.equals(i.id) && dataError == null) { terrainReady = terrain.activateResult(i.id, dimension).success(); return; }
         persistJourney();
-        // Always inspect all on-disk files before using retained edits, including future versions.
-        List<Waypoint> loadedPoints;
-        List<WaypointManager.Group> loadedGroups;
-        List<Route> loadedRoutes;
-        Track loadedTrack;
-        loadedPoints = loadData(i.id, "waypoints", () -> data.loadWaypoints(i.id));
-        loadedGroups = loadData(i.id, "groups", () -> data.loadGroups(i.id));
-        loadedRoutes = loadData(i.id, "routes", () -> data.loadRoutes(i.id));
-        loadedTrack = loadData(i.id, "track", () -> data.loadTrack(i.id));
-        JourneyPersistence.Journey loadedJourney = new JourneyPersistence.Journey(loadedPoints, loadedGroups, loadedRoutes, loadedTrack);
-        JourneyPersistence.Journey retained = journeys.retained(i.id);
-        if (retained != null) { loadedPoints = retained.points; loadedGroups = retained.groups; loadedRoutes = retained.routes; loadedTrack = retained.track; }
-        Waypoint loadedDeath = loadedPoints.stream().filter(w -> w.deathPending && "death".equals(w.type)).max(Comparator.comparingLong(w -> w.createdAt)).orElse(null);
-        if (!Objects.equals(instanceId(), i.id)) MapChat.clearPreviews();
-        resetInstance(); profile = p; instance = i; points = loadedPoints; groups = loadedGroups; routes = loadedRoutes; track = loadedTrack; pendingDeath = loadedDeath; dataError = null;
-        knownPersonalWaypointIds.clear(); for (Waypoint point : points) if (point.id != null) knownPersonalWaypointIds.add(point.id);
-        journeys.activate(i.id, retained != null ? retained : loadedJourney);
-        if (loadedDeath != null) deathTracker.restore(loadedDeath.id.startsWith("death:") ? loadedDeath.id.substring(6) : loadedDeath.id);
-        waypointRevision++;
-        track.disconnect(); terrainReady = terrain.activateResult(i.id, dimension).success();
+        var loaded = journeys.load(i.id, kind -> notify("yangworldmap.data.restored.title",
+                Component.translatable("yangworldmap.data.restored.message",
+                        Component.translatable("yangworldmap.data.kind." + kind)).getString(), "warning"));
+        resetInstance();
+        profile = p;
+        instance = i;
+        journeys.activate(i.id, loaded);
+        dataError = null;
+        for (Waypoint point : loaded.points) if (point.id != null) knownPersonalWaypointIds.add(point.id);
+        pendingDeath = loaded.points.stream().filter(w -> w.deathPending && "death".equals(w.type))
+                .max(Comparator.comparingLong(w -> w.createdAt)).orElse(null);
+        if (pendingDeath != null) {
+            String id = pendingDeath.id;
+            deathTracker.restore(id.startsWith("death:") ? id.substring(6) : id);
+        }
+        track().disconnect();
+        terrainReady = terrain.activateResult(i.id, dimension).success();
         // Recognising a known map is the normal case and stays silent; only a new map is announced.
         if (createdInstance) notify("yangworldmap.client.map_created", p.name + " / " + i.name, "info");
         createdInstance = false;
-    }
-    @FunctionalInterface private interface DataLoader<T> { T load() throws IOException; }
-    private <T> T loadData(String instanceId, String kind, DataLoader<T> loader) throws IOException {
-        try { return loader.load(); }
-        catch (WorldDataStore.UnsupportedVersionException ex) { throw ex; }
-        catch (IOException | RuntimeException ex) {
-            try { data.restoreBackup(instanceId, kind); }
-            catch (IOException | RuntimeException recovery) { ex.addSuppressed(recovery); throw new IOException(kind + ": " + Objects.toString(ex.getMessage(), ex.getClass().getSimpleName()), ex); }
-            T restored = loader.load();
-            notify("yangworldmap.data.restored.title", Component.translatable("yangworldmap.data.restored.message", Component.translatable("yangworldmap.data.kind." + kind)).getString(), "warning");
-            return restored;
-        }
     }
     private void updateCave() {
         var level = minecraft.level; var player = minecraft.player;
@@ -475,9 +460,9 @@ public final class MapClient implements ClientBridge {
     }
     static boolean isNaturalCaveRoof(BlockState state) { return CaveDetector.isNaturalCaveRoof(state); }
     public Waypoint newWaypoint(double x, Double y, double z, String dim, String source) {
-        Waypoint point = new Waypoint(); point.name = Component.translatable("yangworldmap.client.default_waypoint", points.stream().filter(w -> w.deletedAt == 0).count() + 1).getString();
+        Waypoint point = new Waypoint(); point.name = Component.translatable("yangworldmap.client.default_waypoint", waypoints().stream().filter(w -> w.deletedAt == 0).count() + 1).getString();
         point.x = x; point.y = y; point.z = z; point.dimension = dim; point.ySource = source;
-        point.color = java.awt.Color.HSBtoRGB((float) ((points.size() * 0.61803398875) % 1), .7f, 1) & 0xffffff;
+        point.color = java.awt.Color.HSBtoRGB((float) ((waypoints().size() * 0.61803398875) % 1), .7f, 1) & 0xffffff;
         if (caveMode()) point.layer = layer;
         return point;
     }
@@ -494,7 +479,7 @@ public final class MapClient implements ClientBridge {
         point.type = "temporary"; point.group = WaypointManager.GROUP_TEMPORARY;
         point.color = 0x55d8ff; point.beam = true;
         if (caveMode()) point.layer = layer;
-        points.add(point);
+        mutableWaypoints().add(point);
         knownPersonalWaypointIds.add(point.id);
         waypointRevision++;
         notify("yangworldmap.ui.temporary_created", bx + ", " + bz, "success");
@@ -508,6 +493,8 @@ public final class MapClient implements ClientBridge {
         if (!active() || dataReadOnly()) { notify("yangworldmap.ui.save_failed", dataError == null ? Component.translatable("yangworldmap.client.select_profile_instance").getString() : dataError, "warning"); return SaveResult.REJECTED; }
         if (!WaypointValidator.isValidAccepted(point)) return SaveResult.REJECTED;
         point.updatedAt = System.currentTimeMillis();
+        var points = mutableWaypoints();
+        var groups = mutableGroups();
         int index = -1; for (int n = 0; n < points.size(); n++) if (Objects.equals(points.get(n).id, point.id)) { index = n; break; }
         if (index < 0) points.add(point); else points.set(index, point);
         boolean newGroup = point.group != null && !point.group.isBlank() && groups.stream().noneMatch(g -> point.group.equals(g.name));
@@ -524,9 +511,8 @@ public final class MapClient implements ClientBridge {
         return saveWaypointEdits(false);
     }
     private boolean saveWaypointEdits(boolean includeGroups) {
-        boolean saved = journeys.saveActiveParts(instance.id, includeGroups ? 2 : 1);
-        if (saved) waypointRevision++;
-        else notify("yangworldmap.client.waypoint_write_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
+        boolean saved = journeys.saveWaypoints(instance.id, includeGroups);
+        if (!saved) notify("yangworldmap.client.waypoint_write_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
         return saved;
     }
     public void deleteWaypoint(Waypoint point) { if (point == null || !active() || dataReadOnly()) return; point.deletedAt = System.currentTimeMillis(); saveWaypoint(point); }
@@ -595,7 +581,7 @@ public final class MapClient implements ClientBridge {
         DeathTracker.Transition transition = deathTracker.update(player.getHealth() > 0, minecraft.gui.screen() instanceof DeathScreen, enabled(SettingKeys.DEATH_AUTO_CREATE));
         if (transition.createdEventId() != null) {
             String name = Component.translatable("yangworldmap.client.death_name", LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")), moe.liar.yangworldmap.client.ui.UiLabels.dimension(dimension)).getString();
-            pendingDeath = new WaypointManager(points).recordDeath(transition.createdEventId(), name, dimension, player.getX(), player.getY(), player.getZ(), System.currentTimeMillis(), settings.get(SettingKeys.DEATH_KEEP_COUNT, instance.id, dimension));
+            pendingDeath = new WaypointManager(mutableWaypoints()).recordDeath(transition.createdEventId(), name, dimension, player.getX(), player.getY(), player.getZ(), System.currentTimeMillis(), settings.get(SettingKeys.DEATH_KEEP_COUNT, instance.id, dimension));
             pendingDeath.deathPending = true;
             if (player.getY() < minecraft.level.getMinY()) pendingDeath.note = Component.translatable("yangworldmap.client.void_death_warning").getString();
             if (saveWaypoint(pendingDeath)) unsavedDeaths.remove(instance.id);
@@ -607,7 +593,7 @@ public final class MapClient implements ClientBridge {
             else unsavedDeaths.add(instance.id);
             pendingDeath = null;
         } else if (ticks % 20 == 0 && unsavedDeaths.contains(instance.id)) {
-            if (!journeys.hasFailed(0) || saveAllWaypoints()) unsavedDeaths.remove(instance.id);
+            if (!journeys.pending(Part.WAYPOINTS) || saveAllWaypoints()) unsavedDeaths.remove(instance.id);
         }
     }
     public void openSettings() { MapUi.openSettings(); }
@@ -623,7 +609,15 @@ public final class MapClient implements ClientBridge {
     }
     public void report(String title, Exception ex) { YangWorldMap.LOGGER.error(title,ex); notify(title,Objects.toString(ex.getMessage(),ex.getClass().getSimpleName()),"error"); }
     private void persistJourney() { journeys.persistAll(dataError != null); }
-    public void saveJourney() { persistJourney(); }
+    public SaveResult saveActiveJourney() {
+        if (!active() || dataReadOnly()) return SaveResult.REJECTED;
+        return journeys.persistInstance(instance.id, false) ? SaveResult.SAVED : SaveResult.ACCEPTED_PENDING;
+    }
+    public void saveJourney() {
+        if (!journeys.persistAll(dataError != null)) {
+            notify("yangworldmap.ui.save_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
+        }
+    }
     public void shutdown() {
         journeys.shutdown(dataError != null);
         terrain.close();
@@ -635,10 +629,10 @@ public final class MapClient implements ClientBridge {
     @Override public void disconnected() {
         EntityIconResolver.clearEntityCache();
         WorldMarkers.clearCache();
-        if (points.removeIf(w -> "temporary".equals(w.type))) markWaypointsChanged();
+        if (mutableWaypoints().removeIf(w -> "temporary".equals(w.type))) markWaypointsChanged();
         dimensionModes.clear();
         MapChat.clearPreviews();
-        persistJourney(); terrain.flush(); track.disconnect();
+        persistJourney(); terrain.flush(); track().disconnect();
         collaboration.clearAll(settings); identity.reset(); MapUi.disconnect(); resetInstance(); profile = null; dataError = null;
         lastLevel = null;
         admin = false; operatorLevel = 0; claimActionsSupported = false; skip = false; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();

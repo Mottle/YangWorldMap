@@ -9,6 +9,8 @@ import moe.liar.yangworldmap.storage.WorldDataStore;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,208 +18,215 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 
 /** Manages per-instance journey versioning, thread-safe snapshots, and background/sync disk persistence. */
 final class JourneyPersistence {
+    enum Part { WAYPOINTS, GROUPS, ROUTES, TRACK }
+    private static final List<Part> ALL = List.of(Part.values());
+    private static final List<Part> WAYPOINTS = List.of(Part.WAYPOINTS);
+    private static final List<Part> WITH_GROUPS = List.of(Part.WAYPOINTS, Part.GROUPS);
+
     static final class Journey {
         final List<Waypoint> points;
         final List<WaypointManager.Group> groups;
         final List<Route> routes;
         final Track track;
-        final long[] versions = new long[4];
-        final long[] saved = new long[4];
-        final boolean[] failed = new boolean[4];
+        final List<Waypoint> waypointView;
+        final List<WaypointManager.Group> groupView;
+        final List<Route> routeView;
+        private final EnumMap<Part, Long> pending = new EnumMap<>(Part.class);
+        private long revision;
 
         Journey(List<Waypoint> points, List<WaypointManager.Group> groups, List<Route> routes, Track track) {
             this.points = points;
             this.groups = groups;
             this.routes = routes;
             this.track = track;
+            waypointView = Collections.unmodifiableList(points);
+            groupView = Collections.unmodifiableList(groups);
+            routeView = Collections.unmodifiableList(routes);
         }
 
-        boolean dirty() {
-            for (int n = 0; n < saved.length; n++) if (failed[n] || saved[n] != versions[n]) return true;
-            return false;
+        static Journey empty() {
+            return new Journey(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new Track());
         }
+
+        boolean dirty() { return !pending.isEmpty(); }
     }
 
     private final WorldDataStore data;
-    private final Map<String, Journey> unsavedJourneys = new LinkedHashMap<>();
+    private final Map<String, Journey> retained = new LinkedHashMap<>();
     private final ExecutorService journeyIo = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "yangworldmap-journey-io");
         t.setDaemon(true);
         return t;
     });
-    private volatile Future<?> activeJourneyWrite;
+    private Future<?> activeWrite;
     private final ConcurrentLinkedQueue<Runnable> completedCallbacks = new ConcurrentLinkedQueue<>();
-    private Journey activeJourney;
+    private Journey active = Journey.empty();
 
-    JourneyPersistence(WorldDataStore data) {
-        this.data = data;
+    JourneyPersistence(WorldDataStore data) { this.data = data; }
+    Journey active() { return active; }
+
+    Journey load(String id, Consumer<String> restored) throws IOException {
+        // A retained edit must never bypass an unreadable or newer file on disk.
+        Journey loaded = new Journey(
+                loadPart(id, "waypoints", data::loadWaypoints, restored),
+                loadPart(id, "groups", data::loadGroups, restored),
+                loadPart(id, "routes", data::loadRoutes, restored),
+                loadPart(id, "track", data::loadTrack, restored));
+        return retained.getOrDefault(id, loaded);
     }
 
-    Journey active() { return activeJourney; }
+    @FunctionalInterface private interface Reader<T> { T load(String id) throws IOException; }
 
-    Journey retained(String id) { return unsavedJourneys.get(id); }
+    private <T> T loadPart(String id, String kind, Reader<T> reader, Consumer<String> restored) throws IOException {
+        try {
+            return reader.load(id);
+        } catch (WorldDataStore.CorruptDataException corrupt) {
+            try {
+                data.recoverCorruptData(id, kind);
+                T result = reader.load(id);
+                restored.accept(kind);
+                return result;
+            } catch (IOException recovery) {
+                corrupt.addSuppressed(recovery);
+                throw corrupt;
+            }
+        }
+    }
 
     void activate(String id, Journey journey) {
-        activeJourney = journey;
-        unsavedJourneys.put(id, journey);
+        active = journey;
+        retained.put(id, journey);
     }
 
     void deactivate(String id) {
-        if (id != null && activeJourney != null && !activeJourney.dirty()) {
-            unsavedJourneys.remove(id, activeJourney);
-        }
-        activeJourney = null;
+        if (id != null && !active.dirty()) retained.remove(id, active);
+        active = Journey.empty();
     }
 
-    void forget(String id) { unsavedJourneys.remove(id); }
-
-    void markChanged(int part) {
-        if (activeJourney != null) activeJourney.versions[part]++;
-    }
-
-    boolean hasFailed(int part) {
-        return activeJourney != null && activeJourney.failed[part];
-    }
+    void forget(String id) { retained.remove(id); }
+    void markChanged(Part part) { active.pending.put(part, ++active.revision); }
+    boolean pending(Part part) { return active.pending.containsKey(part); }
 
     void drainCallbacks() {
-        Runnable cb;
-        while ((cb = completedCallbacks.poll()) != null) cb.run();
+        Runnable callback;
+        while ((callback = completedCallbacks.poll()) != null) callback.run();
     }
 
-    private void awaitWrite() {
-        Future<?> pending = activeJourneyWrite;
-        if (pending != null && !pending.isDone()) {
-            try { pending.get(); }
-            catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
-            catch (Exception ex) { YangWorldMap.LOGGER.warn("Background journey save failed", ex); }
+    /** Never let a synchronous write overtake an interrupted, still-running background write. */
+    private boolean awaitWrite() {
+        if (activeWrite != null) {
+            try {
+                activeWrite.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (ExecutionException ex) {
+                YangWorldMap.LOGGER.warn("Background journey save failed, retrying pending changes", ex.getCause());
+            }
+            activeWrite = null;
         }
         drainCallbacks();
-    }
-
-    private void savePartData(String id, int part, List<Waypoint> wp, List<WaypointManager.Group> grp,
-                              List<Route> rte, Track trk) throws IOException {
-        switch (part) {
-            case 0 -> data.saveWaypoints(id, persistentWaypoints(wp));
-            case 1 -> data.saveGroups(id, grp);
-            case 2 -> data.saveRoutes(id, rte);
-            case 3 -> data.saveTrack(id, trk);
-            default -> throw new IllegalArgumentException("Unknown journey part: " + part);
-        }
-    }
-
-    private boolean savePart(String id, Journey journey, int part) {
-        long version = journey.versions[part];
-        if (!journey.failed[part] && journey.saved[part] == version) return true;
-        try {
-            savePartData(id, part, journey.points, journey.groups, journey.routes, journey.track);
-            journey.saved[part] = version;
-            journey.failed[part] = false;
-            return true;
-        } catch (IOException | RuntimeException ex) {
-            journey.failed[part] = true;
-            YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex);
-            return false;
-        }
-    }
-
-    private boolean saveParts(String id, Journey journey, int count) {
-        awaitWrite();
-        try {
-            data.verifyInstance(id);
-        } catch (IOException | RuntimeException ex) {
-            YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex);
-            return false;
-        }
-        boolean saved = true;
-        for (int part = 0; part < count; part++) saved &= savePart(id, journey, part);
-        return saved;
-    }
-
-    boolean saveActiveParts(String id, int count) {
-        return saveParts(id, activeJourney, count);
-    }
-
-    void persistAsync(boolean activeHasDataError) {
-        drainCallbacks();
-        Future<?> pending = activeJourneyWrite;
-        if (pending != null && !pending.isDone()) return;
-        List<Runnable> tasks = new ArrayList<>();
-        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) {
-            String id = entry.getKey();
-            Journey journey = entry.getValue();
-            if (!journey.dirty() || (journey == activeJourney && activeHasDataError)) continue;
-            long[] snapVersions = journey.versions.clone();
-            boolean[] snapFailed = journey.failed.clone();
-            long[] snapSaved = journey.saved.clone();
-            // Deep-copy dirty payloads on the client thread so background serialization is race-free.
-            List<Waypoint> wpSnap = (snapFailed[0] || snapSaved[0] != snapVersions[0]) ? snapshotWaypoints(journey.points) : null;
-            List<WaypointManager.Group> grpSnap = (snapFailed[1] || snapSaved[1] != snapVersions[1]) ? snapshotGroups(journey.groups) : null;
-            List<Route> rteSnap = (snapFailed[2] || snapSaved[2] != snapVersions[2]) ? snapshotRoutes(journey.routes) : null;
-            Track trackSnap = (snapFailed[3] || snapSaved[3] != snapVersions[3]) ? snapshotTrack(journey.track) : null;
-            if (wpSnap == null && grpSnap == null && rteSnap == null && trackSnap == null) continue;
-            tasks.add(() -> {
-                try {
-                    data.verifyInstance(id);
-                } catch (IOException | RuntimeException ex) {
-                    YangWorldMap.LOGGER.warn("Async map edits retained for retry: {}", id, ex);
-                    return;
-                }
-                boolean[] ok = new boolean[4];
-                boolean[] attempted = {wpSnap != null, grpSnap != null, rteSnap != null, trackSnap != null};
-                for (int part = 0; part < 4; part++) {
-                    if (!attempted[part]) continue;
-                    try { savePartData(id, part, wpSnap, grpSnap, rteSnap, trackSnap); ok[part] = true; }
-                    catch (IOException | RuntimeException ex) { YangWorldMap.LOGGER.warn("Async journey save part {} failed: {}", part, id, ex); }
-                }
-                completedCallbacks.add(() -> {
-                    for (int part = 0; part < 4; part++) {
-                        if (!attempted[part]) continue;
-                        if (ok[part]) {
-                            if (journey.saved[part] < snapVersions[part]) journey.saved[part] = snapVersions[part];
-                            if (journey.versions[part] == snapVersions[part]) journey.failed[part] = false;
-                        } else {
-                            journey.failed[part] = true;
-                        }
-                    }
-                    if (!journey.dirty() && journey != activeJourney) unsavedJourneys.remove(id, journey);
-                });
-            });
-        }
-        if (tasks.isEmpty()) return;
-        try {
-            activeJourneyWrite = journeyIo.submit(() -> { for (Runnable task : tasks) task.run(); });
-        } catch (RejectedExecutionException ignored) { }
-    }
-
-    boolean persistInstance(String id, boolean activeHasDataError) {
-        Journey journey = unsavedJourneys.get(id);
-        if (journey == null) return true;
-        return persistJourney(id, journey, activeHasDataError);
-    }
-
-    private boolean persistJourney(String id, Journey journey, boolean activeHasDataError) {
-        awaitWrite();
-        if (journey.dirty()) {
-            if (journey == activeJourney && activeHasDataError) return false;
-            if (!saveParts(id, journey, journey.saved.length)) return false;
-        }
-        if (journey != activeJourney) unsavedJourneys.remove(id, journey);
         return true;
     }
 
-    void persistAll(boolean activeHasDataError) {
-        awaitWrite();
-        for (var entry : new ArrayList<>(unsavedJourneys.entrySet())) {
-            persistJourney(entry.getKey(), entry.getValue(), activeHasDataError);
+    @FunctionalInterface private interface Write { void run() throws IOException; }
+    private record PendingWrite(Part part, long revision, Write write) {}
+
+    /** Capture only dirty parts. Workers see detached values and never read the live journey. */
+    private List<PendingWrite> prepare(String id, Journey journey, List<Part> parts, boolean background) {
+        List<PendingWrite> writes = new ArrayList<>(parts.size());
+        for (Part part : parts) {
+            Long revision = journey.pending.get(part);
+            if (revision == null) continue;
+            Write write = switch (part) {
+                case WAYPOINTS -> {
+                    var points = persistentWaypoints(journey.points);
+                    yield () -> data.saveWaypoints(id, points);
+                }
+                case GROUPS -> {
+                    var groups = background ? snapshotGroups(journey.groups) : journey.groups;
+                    yield () -> data.saveGroups(id, groups);
+                }
+                case ROUTES -> {
+                    var routes = background ? snapshotRoutes(journey.routes) : journey.routes;
+                    yield () -> data.saveRoutes(id, routes);
+                }
+                case TRACK -> {
+                    var track = background ? snapshotTrack(journey.track) : journey.track;
+                    yield () -> data.saveTrack(id, track);
+                }
+            };
+            writes.add(new PendingWrite(part, revision, write));
         }
+        return writes;
+    }
+
+    private boolean write(String id, List<PendingWrite> writes, Consumer<PendingWrite> saved) {
+        try {
+            data.verifyInstance(id);
+        } catch (IOException ex) {
+            YangWorldMap.LOGGER.warn("Map edits retained for retry: {}", id, ex);
+            return false;
+        }
+        boolean complete = true;
+        for (PendingWrite item : writes) {
+            try {
+                item.write.run();
+                saved.accept(item);
+            } catch (IOException ex) {
+                complete = false;
+                YangWorldMap.LOGGER.warn("Map {} retained for retry: {}", item.part, id, ex);
+            }
+        }
+        return complete;
+    }
+
+    private void acknowledge(String id, Journey journey, PendingWrite item) {
+        // A newer edit may have happened while the worker wrote the older snapshot.
+        journey.pending.remove(item.part, item.revision);
+        if (journey != active && !journey.dirty()) retained.remove(id, journey);
+    }
+
+    boolean saveWaypoints(String id, boolean includeGroups) {
+        if (!awaitWrite() || retained.get(id) != active) return false;
+        return write(id, prepare(id, active, includeGroups ? WITH_GROUPS : WAYPOINTS, false),
+                item -> acknowledge(id, active, item));
+    }
+
+    void persistAsync(boolean activeHasDataError) {
+        if (activeWrite != null && !activeWrite.isDone()) return;
+        if (!awaitWrite()) return;
+        List<Runnable> tasks = new ArrayList<>();
+        retained.forEach((id, journey) -> {
+            if (!journey.dirty() || (journey == active && activeHasDataError)) return;
+            var writes = prepare(id, journey, ALL, true);
+            tasks.add(() -> write(id, writes, item -> completedCallbacks.add(() -> acknowledge(id, journey, item))));
+        });
+        if (!tasks.isEmpty()) activeWrite = journeyIo.submit(() -> tasks.forEach(Runnable::run));
+    }
+
+    boolean persistInstance(String id, boolean activeHasDataError) {
+        if (!awaitWrite()) return false;
+        Journey journey = retained.get(id);
+        if (journey == null || !journey.dirty()) return true;
+        if (journey == active && activeHasDataError) return false;
+        return write(id, prepare(id, journey, ALL, false), item -> acknowledge(id, journey, item));
+    }
+
+    boolean persistAll(boolean activeHasDataError) {
+        if (!awaitWrite()) return false;
+        boolean complete = true;
+        for (String id : List.copyOf(retained.keySet())) complete &= persistInstance(id, activeHasDataError);
+        return complete;
     }
 
     void shutdown(boolean activeHasDataError) {
-        persistAll(activeHasDataError);
+        if (!persistAll(activeHasDataError)) YangWorldMap.LOGGER.warn("Some map edits were still pending at shutdown");
         journeyIo.shutdown();
     }
 
