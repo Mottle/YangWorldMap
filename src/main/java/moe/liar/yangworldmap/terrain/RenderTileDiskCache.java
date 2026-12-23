@@ -22,12 +22,12 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -68,7 +68,8 @@ final class RenderTileDiskCache {
     }
 
     private final TerrainEngine engine;
-    private final Map<Path, PendingTileWrite> pendingTileWrites = new LinkedHashMap<>();
+    private final Executor io;
+    private final TileWriteQueue<Path, PendingTileWrite> pendingTileWrites = new TileWriteQueue<>();
     private final Map<Path, DirIndex> dirIndices = synchronizedLruMap(64, 512);
     private final Map<Path, BranchCache> branchCaches = synchronizedLruMap(64, 512);
     private final AtomicLong dirIndexVersion = new AtomicLong();
@@ -92,8 +93,9 @@ final class RenderTileDiskCache {
         return writable() && !source.instance().isEmpty() && source.epoch() == engine.renderEpoch;
     }
 
-    RenderTileDiskCache(TerrainEngine engine) {
+    RenderTileDiskCache(TerrainEngine engine, Executor io) {
         this.engine = engine;
+        this.io = io;
     }
 
     static boolean usesPalette(ViewRequest request) {
@@ -307,12 +309,12 @@ final class RenderTileDiskCache {
         if (current && writable(source)) commitTile(source, stamp, pixels, lightMap, null);
     }
 
-    private void commitTile(TileSource source, TileStamp stamp, int[] pixels, byte[] lightMap, PendingTileWrite pending) {
+    private void commitTile(TileSource source, TileStamp stamp, int[] pixels, byte[] lightMap, TileWriteQueue.Entry<Path, PendingTileWrite> pending) {
         try {
             RenderTileFiles.write(engine.renderCacheRoot(), source.file(), stamp.revision(), stamp.palette(), pixels, lightMap, move -> {
                 synchronized (engine.diskIoLock) {
                     synchronized (engine.lock) {
-                        if (!writable(source) || (pending != null && !isWriteCurrent(pending))) return;
+                        if (!writable(source) || (pending != null && (!isWriteCurrent(pending.value()) || !isQueuedWriteCurrent(pending)))) return;
                     }
                     move.run();
                 }
@@ -501,93 +503,99 @@ final class RenderTileDiskCache {
         queueWriteInternal(null, lod, buildRevision, source, pixels, lightMap, current);
     }
 
+    int pendingCount() { synchronized (pendingTileWrites) { return pendingTileWrites.size(); } }
+    long pendingBytes() { synchronized (pendingTileWrites) { return pendingTileWrites.bytes(); } }
+    void trimPending() {
+        synchronized (pendingTileWrites) { pendingTileWrites.trim(pendingByteLimit(), pendingCountLimit()); }
+    }
+
+    private long pendingByteLimit() { return Math.max(0, engine.cpuBudget / 16); }
+    private int pendingCountLimit() { return (int) Math.max(1, Math.min(MAX_PENDING_WRITES, pendingByteLimit() / (64L << 10))); }
+
     private void queueWriteInternal(TileKey key, int entryLod, long buildRevision, TileSource source, int[] pixels, byte[] lightMap, boolean current) {
         if (!current || !writable(source)) return;
         boolean shouldSubmit = false;
         synchronized (pendingTileWrites) {
             if (!writable(source)) return;
-            if (!pendingTileWrites.containsKey(source.file()) && pendingTileWrites.size() >= MAX_PENDING_WRITES) {
-                Path victim = null;
-                int lowestLod = Integer.MAX_VALUE;
-                for (var entry : pendingTileWrites.entrySet()) {
-                    int lod = entry.getValue().lod();
-                    if (lod < lowestLod) {
-                        lowestLod = lod;
-                        victim = entry.getKey();
-                        if (lod == 0) break;
-                    }
-                }
-                if (victim != null) pendingTileWrites.remove(victim);
-            }
-            pendingTileWrites.put(source.file(), new PendingTileWrite(key, entryLod, buildRevision, source, pixels, lightMap));
-            if (!tileWriteScheduled) {
+            long bytes = (long) pixels.length * Integer.BYTES + (lightMap == null ? 0L : lightMap.length);
+            var item = new PendingTileWrite(key, entryLod, buildRevision, source, pixels, lightMap);
+            pendingTileWrites.offer(new TileWriteQueue.Entry<>(source.file(), entryLod, buildRevision, bytes, item),
+                    pendingByteLimit(), pendingCountLimit());
+            if (!pendingTileWrites.isEmpty() && !tileWriteScheduled) {
                 tileWriteScheduled = true;
                 shouldSubmit = true;
             }
         }
-        if (shouldSubmit) {
-            try {
-                engine.ioWorker.execute(this::runTileWriteLoop);
-            } catch (RejectedExecutionException ex) {
-                synchronized (pendingTileWrites) { tileWriteScheduled = false; }
+        if (shouldSubmit) submitTileWrite();
+    }
+
+    private void submitTileWrite() {
+        try {
+            io.execute(this::runTileWriteLoop);
+        } catch (RejectedExecutionException ex) {
+            synchronized (pendingTileWrites) {
+                tileWriteScheduled = false;
+                pendingTileWrites.clear();
             }
         }
     }
 
+    // One write per executor turn lets region saves and flushes make progress under continuous load.
     private void runTileWriteLoop() {
         try {
-            while (true) {
-                PendingTileWrite item;
-                synchronized (pendingTileWrites) {
-                    if (!writable()) {
-                        pendingTileWrites.clear();
-                        tileWriteScheduled = false;
-                        return;
-                    }
-                    Iterator<PendingTileWrite> it = pendingTileWrites.values().iterator();
-                    if (!it.hasNext()) {
-                        tileWriteScheduled = false;
-                        return;
-                    }
-                    item = it.next();
-                    it.remove();
-                }
-                writePendingTile(item);
+            writeNext();
+        } finally {
+            boolean again;
+            synchronized (pendingTileWrites) {
+                if (!writable()) pendingTileWrites.clear();
+                again = !pendingTileWrites.isEmpty();
+                if (!again) tileWriteScheduled = false;
             }
-        } catch (Throwable t) {
-            synchronized (pendingTileWrites) { tileWriteScheduled = false; }
-            throw t;
+            if (again) submitTileWrite();
         }
     }
 
+    // Explicit flushes drain the bounded backlog observed at the barrier, even if producers stay busy.
     void drainWrites() {
-        while (true) {
-            PendingTileWrite item;
-            synchronized (pendingTileWrites) {
-                if (!writable()) {
-                    pendingTileWrites.clear();
-                    return;
-                }
-                Iterator<PendingTileWrite> it = pendingTileWrites.values().iterator();
-                if (!it.hasNext()) return;
-                item = it.next();
-                it.remove();
+        int remaining;
+        synchronized (pendingTileWrites) { remaining = pendingTileWrites.size(); }
+        for (int i = 0; i < remaining; i++) writeNext();
+    }
+
+    private void writeNext() {
+        TileWriteQueue.Entry<Path, PendingTileWrite> entry;
+        synchronized (pendingTileWrites) {
+            if (!writable()) {
+                pendingTileWrites.clear();
+                return;
             }
-            writePendingTile(item);
+            pendingTileWrites.trim(pendingByteLimit(), pendingCountLimit());
+            entry = pendingTileWrites.poll();
         }
+        if (entry == null) return;
+        try {
+            writePendingTile(entry);
+        } finally {
+            synchronized (pendingTileWrites) { pendingTileWrites.done(entry); }
+        }
+    }
+
+    private boolean isQueuedWriteCurrent(TileWriteQueue.Entry<Path, PendingTileWrite> entry) {
+        synchronized (pendingTileWrites) { return pendingTileWrites.current(entry); }
     }
 
     private boolean isWriteCurrent(PendingTileWrite item) {
         return item.key() != null
                 ? item.buildRevision() == engine.tileStamp(item.key())
-                : item.buildRevision() == renderTileRevision(item.source());
+                : item.buildRevision() == engine.renderTileRevision(item.source());
     }
 
-    private void writePendingTile(PendingTileWrite item) {
+    private void writePendingTile(TileWriteQueue.Entry<Path, PendingTileWrite> entry) {
+        PendingTileWrite item = entry.value();
         synchronized (engine.lock) {
             if (!writable(item.source()) || !isWriteCurrent(item)) return;
         }
-        commitTile(item.source(), renderTileSourceStamp(item.source()), item.pixels(), item.lightMap(), item);
+        commitTile(item.source(), renderTileSourceStamp(item.source()), item.pixels(), item.lightMap(), entry);
     }
 
     /** Removes obsolete format directories and enforces a disk quota (LRU by lastModifiedTime) asynchronously on ioWorker. */
@@ -595,7 +603,7 @@ final class RenderTileDiskCache {
         if (ownerId == null || ownerId.isEmpty() || maxBytes <= 0 || !writable()) return;
         Path ownerDir = engine.renderCache(ownerId);
         try {
-            engine.ioWorker.execute(() -> pruneRenderCache(ownerDir, maxBytes));
+            io.execute(() -> pruneRenderCache(ownerDir, maxBytes));
         } catch (RejectedExecutionException ignored) { }
     }
 

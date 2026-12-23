@@ -149,7 +149,7 @@ public final class TerrainEngine implements AutoCloseable {
     /** Cell indices of a (2r+1)^2 square, row-major, sorted by distance from the centre cell. */
     public static int[] spiralOrder(int radius) { return ChunkSampler.spiralOrder(radius); }
     private final ChunkSampler sampler = new ChunkSampler(this);
-    final RenderTileDiskCache renderTileCache = new RenderTileDiskCache(this);
+    final RenderTileDiskCache renderTileCache = new RenderTileDiskCache(this, ioWorker);
     private final TerrainExporter exporter = new TerrainExporter(this);
     private volatile String style = "texture", view = "color";
     private volatile boolean shading = true;
@@ -191,6 +191,7 @@ public final class TerrainEngine implements AutoCloseable {
         long requestedGpu=(long)gpuMiB << 20;
         if(cpuBudget==requestedCpu && gpuBudget==requestedGpu)return;
         cpuBudget = requestedCpu;
+        renderTileCache.trimPending();
         CpuBudget.setLimit(cpuBudget);
         synchronized (lock) { evictRegions(); if (CpuBudget.usage().shrinkPending()) memoryPaused = true; }
         if (CpuBudget.usage().shrinkPending()) scheduleSave();
