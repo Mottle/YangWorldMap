@@ -1,6 +1,7 @@
 package moe.liar.yangworldmap.terrain;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -141,6 +142,9 @@ final class TerrainFiles {
                     if (!gate.admit(decodedBytes)) return ReadResult.ABANDONED;
                     long lastReserved = decodedBytes;
                     int readCols = 0;
+                    // Each v4 column has 7 fixed bytes and optional depth (2) and time (8).
+                    // One bulk read per chunk avoids millions of synchronized stream operations.
+                    ByteBuffer columns = ByteBuffer.allocate(256 * (7 + 2 + 8));
                     for (int n = 0; n < chunkCount; n++) {
                         int ci = data.readUnsignedShort();
                         if (ci >= 1024) throw new IOException("invalid chunk index");
@@ -151,7 +155,11 @@ final class TerrainFiles {
                         if (baseX != expectedX || baseZ != expectedZ) throw new IOException("invalid coordinate");
                         long chunkTime = data.readLong();
                         long[] present = new long[4];
-                        for (int wi = 0; wi < 4; wi++) present[wi] = data.readLong();
+                        int count = 0;
+                        for (int wi = 0; wi < 4; wi++) {
+                            present[wi] = data.readLong();
+                            count += Long.bitCount(present[wi]);
+                        }
                         int matCount = data.readUnsignedShort();
                         if (matCount > 512) throw new IOException("invalid material count");
                         int nonNullMats = 0;
@@ -181,21 +189,24 @@ final class TerrainFiles {
                         byte[] waterDepth = new byte[256];
                         short[] caveDepth = (flags & 1) != 0 ? new short[256] : null;
                         long[] timeOverrides = (flags & 2) != 0 ? new long[256] : null;
+                        int stride = 7 + (caveDepth == null ? 0 : 2) + (timeOverrides == null ? 0 : 8);
+                        columns.clear().limit(count * stride);
+                        data.readFully(columns.array(), 0, columns.limit());
                         for (int wi = 0; wi < 4; wi++) {
                             long word = present[wi];
                             while (word != 0) {
                                 int bit = Long.numberOfTrailingZeros(word);
                                 word &= word - 1;
                                 int si = (wi << 6) | bit;
-                                height[si] = data.readShort();
-                                short mIdx = data.readShort();
+                                height[si] = columns.getShort();
+                                short mIdx = columns.getShort();
                                 int mInt = mIdx & 0xffff;
                                 if (mInt >= matCount || mats[mInt] == null) throw new IOException("invalid material index");
                                 matIdx[si] = mIdx;
-                                light[si] = data.readShort();
-                                waterDepth[si] = data.readByte();
-                                if (caveDepth != null) caveDepth[si] = data.readShort();
-                                if (timeOverrides != null) timeOverrides[si] = data.readLong();
+                                light[si] = columns.getShort();
+                                waterDepth[si] = columns.get();
+                                if (caveDepth != null) caveDepth[si] = columns.getShort();
+                                if (timeOverrides != null) timeOverrides[si] = columns.getLong();
                             }
                         }
                         Map<Integer, List<MapColumn.Span>> colSpans = null;

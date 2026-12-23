@@ -86,11 +86,9 @@ final class RegionColumns {
 
     private static final class ChunkStorage {
         final int baseX, baseZ;
-        final long[] present = new long[4];
-        final short[] height = new short[256];
-        final short[] matIdx = new short[256];
-        final short[] light = new short[256];
-        final byte[] waterDepth = new byte[256];
+        final long[] present;
+        final short[] height, matIdx, light;
+        final byte[] waterDepth;
         short[] caveDepth;
         long chunkRecordedAt;
         long[] recordedAtOverrides;
@@ -105,6 +103,16 @@ final class RegionColumns {
         boolean summaryDirty;
 
         ChunkStorage(int baseX, int baseZ, long initialRecordedAt) {
+            this(baseX, baseZ, initialRecordedAt, new long[4], new short[256], new short[256], new short[256], new byte[256]);
+        }
+
+        ChunkStorage(int baseX, int baseZ, long initialRecordedAt, long[] present, short[] height,
+                     short[] matIdx, short[] light, byte[] waterDepth) {
+            this.present = present;
+            this.height = height;
+            this.matIdx = matIdx;
+            this.light = light;
+            this.waterDepth = waterDepth;
             this.baseX = baseX;
             this.baseZ = baseZ;
             this.chunkRecordedAt = initialRecordedAt;
@@ -542,16 +550,11 @@ final class RegionColumns {
         }
     }
 
-    /** Zero-MapColumn direct v4 chunk loader. Validates coordinates and updates region memory accounting. */
+    /** Takes ownership of the decoder's per-chunk arrays and updates region memory accounting. */
     int putChunkV4(int ci, int baseX, int baseZ, long chunkRecordedAt, long[] present,
                    MaterialKeyRaw[] rawMats, short[] height, short[] matIdx, short[] light, byte[] waterDepth,
                    short[] caveDepth, long[] recordedAtOverrides, Map<Integer, List<MapColumn.Span>> colSpans) {
-        ChunkStorage cs = new ChunkStorage(baseX, baseZ, chunkRecordedAt);
-        System.arraycopy(present, 0, cs.present, 0, 4);
-        System.arraycopy(height, 0, cs.height, 0, 256);
-        System.arraycopy(matIdx, 0, cs.matIdx, 0, 256);
-        System.arraycopy(light, 0, cs.light, 0, 256);
-        System.arraycopy(waterDepth, 0, cs.waterDepth, 0, 256);
+        ChunkStorage cs = new ChunkStorage(baseX, baseZ, chunkRecordedAt, present, height, matIdx, light, waterDepth);
         cs.caveDepth = caveDepth;
         cs.recordedAtOverrides = recordedAtOverrides;
         for (MaterialKeyRaw raw : rawMats) {
