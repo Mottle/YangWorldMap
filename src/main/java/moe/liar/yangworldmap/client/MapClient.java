@@ -51,6 +51,7 @@ public final class MapClient implements ClientBridge {
     private MapInstance instance;
     private final JourneyPersistence journeys;
     private final ProfileArchives archives;
+    private final WaypointService waypointService;
     private String dataError;
     private long waypointRevision;
     private String dimension = "minecraft:overworld", mode = "auto", connectionFingerprint = "";
@@ -89,6 +90,7 @@ public final class MapClient implements ClientBridge {
         journeys = new JourneyPersistence(data);
         terrain = new TerrainEngine(root);
         archives = new ProfileArchives(data, journeys, () -> dataError != null, terrain::flushResult);
+        waypointService = new WaypointService(this);
         identity = new WorldIdentity(data);
         identity.setNaming(m -> m.getSingleplayerServer() != null ? m.getSingleplayerServer().getWorldData().getLevelName()
                         : m.getCurrentServer() != null && m.getCurrentServer().name != null && !m.getCurrentServer().name.isBlank() ? m.getCurrentServer().name
@@ -119,6 +121,7 @@ public final class MapClient implements ClientBridge {
     public boolean readOnly() { return dataReadOnly(); }
     public String readOnlyReason() { return dataError != null ? dataError : instance == null ? Component.translatable("yangworldmap.client.select_profile_instance").getString() : ""; }
     public long waypointRevision() { return waypointRevision + collaboration.publicPointsRevision(); }
+    public long personalWaypointRevision() { return waypointRevision; }
     public void markWaypointsChanged() {
         waypointRevision++;
         if (instance == null) return;
@@ -133,8 +136,9 @@ public final class MapClient implements ClientBridge {
     public void markTrackChanged() { journeys.markChanged(Part.TRACK); }
     public Navigation navigation() { return nav.navigation(); }
     public ProfileArchives archives() { return archives; }
-    public List<Waypoint> waypoints() { return mutableWaypoints(); }
-    public List<WaypointManager.Group> groups() { return mutableGroups(); }
+    public WaypointService waypointService() { return waypointService; }
+    public List<Waypoint> waypoints() { return journeys.active().waypointView; }
+    public List<WaypointManager.Group> groups() { return journeys.active().groupView; }
     public List<Route> routes() { return mutableRoutes(); }
     public Track track() { return journeys.active().track; }
     List<Waypoint> mutableWaypoints() { return journeys.active().points; }
@@ -515,8 +519,8 @@ public final class MapClient implements ClientBridge {
         if (!saved) notify("yangworldmap.client.waypoint_write_failed", Component.translatable("yangworldmap.ui.save_failed_retry").getString(), "warning");
         return saved;
     }
-    public void deleteWaypoint(Waypoint point) { if (point == null || !active() || dataReadOnly()) return; point.deletedAt = System.currentTimeMillis(); saveWaypoint(point); }
-    public void restoreWaypoint(Waypoint point) { if (point == null || !active() || dataReadOnly()) return; point.deletedAt = 0; saveWaypoint(point); }
+    public void deleteWaypoint(Waypoint point) { waypointService.setDeleted(point, true); }
+    public void restoreWaypoint(Waypoint point) { waypointService.setDeleted(point, false); }
     public void temporaryTarget(double x, Double y, double z, String dim) { nav.temporaryTarget(x, y, z, dim); }
     public void navigateTo(Waypoint point) { nav.navigateTo(point); }
     public void cancelNavigation() { nav.cancelNavigation(); }

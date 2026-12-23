@@ -116,6 +116,10 @@ public final class WaypointMutationSmoke {
 
             // An unwritable waypoint destination forces acceptWaypoint to retain its first submission.
             Files.createDirectories(dir.resolve("waypoints.json"));
+            require(client.waypointService().hide(existing.copy()) == MapClient.SaveResult.REJECTED && existing.enabled,
+                    "A detached map menu target changed the active waypoint");
+            require(client.waypointService().hide(existing) == MapClient.SaveResult.ACCEPTED_PENDING && !existing.enabled,
+                    "Write failure reverted an accepted hide");
             Waypoint source = new Waypoint(); source.name = "Smoke shared";
             int[] dismissed = {0};
             BindingContext preview = SharedPreviewUi.bindings(source, true, () -> dismissed[0]++);
@@ -143,6 +147,7 @@ public final class WaypointMutationSmoke {
             require(retried != retained && Objects.equals(retried.id, id) && Objects.equals(retried.group, "second group") && Objects.equals(retained.group, "first group") && client.waypoints().size() == 2, "Pending retry did not replace an independent copy with the same ID");
             Files.delete(dir.resolve("waypoints.json"));
             invoke(preview, "save");
+            require(!client.data().loadWaypoints(fixture.id).getFirst().enabled, "Retry lost the pending hide");
             require(dismissed[0] == 1 && client.waypoints().size() == 2 && Objects.equals(client.waypoints().get(1).id, id), "Successful retry duplicated or failed to save waypoint");
         } finally {
             Files.deleteIfExists(importFile);

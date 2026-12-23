@@ -337,13 +337,7 @@ final class WorldMapContextMenu {
                     UiWindows.closeActive();
                 }
             }
-            case "hide" -> {
-                if (personal && !m.dataReadOnly()) {
-                    boolean prev = selected.enabled;
-                    selected.enabled = false;
-                    if (!m.saveWaypoint(selected)) selected.enabled = prev;
-                }
-            }
+            case "hide" -> { if (personal) m.waypointService().hide(selected); }
             case "delete" -> { if (personal) m.deleteWaypoint(selected); }
             case "share" -> {
                 Double targetY = target.liveY();
