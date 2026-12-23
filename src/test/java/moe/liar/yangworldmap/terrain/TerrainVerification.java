@@ -1,7 +1,7 @@
-package moe.liar.yangworldmap;
+package moe.liar.yangworldmap.terrain;
 
-import moe.liar.yangworldmap.terrain.AnvilBackfill;
-import moe.liar.yangworldmap.terrain.TerrainEngine;
+import moe.liar.yangworldmap.terrain.FlatTilePipeline.TextureEntry;
+import moe.liar.yangworldmap.terrain.TerrainEngine.TileKey;
 import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -9,7 +9,7 @@ import java.util.*;
 import java.util.zip.GZIPOutputStream;
 
 /** Exercises the real persisted region reader and view coloring without a window or GPU. */
-final class TerrainVerification {
+public final class TerrainVerification {
     private static String hash(String text)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
     private static Object field(Object target,String name)throws Exception{var f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);}
@@ -29,7 +29,7 @@ final class TerrainVerification {
     }
 
     private static void completedPalette(TerrainEngine engine, long signature) throws Exception {
-        Object colors = field(engine, "blockColors");
+        var colors = engine.blockColors;
         var version = colors.getClass().getDeclaredField("paletteVersion"); version.setAccessible(true);
         var complete = colors.getClass().getDeclaredField("complete"); complete.setAccessible(true);
         version.setLong(colors, signature);
@@ -60,7 +60,7 @@ final class TerrainVerification {
                 var tile = engine.readRenderTile(tileSource(engine, kind, dimension, kind.equals("flat") ? "surface" : "north"));
                 check(tile != null && tile.current() && Arrays.equals(tile.pixels(), pixels), "Cold engine restores " + kind + " pixels and the saved source version");
             }
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Restoring rendered tiles does not decode terrain columns");
+            check(engine.regions.isEmpty(), "Restoring rendered tiles does not decode terrain columns");
             var empty = engine.readRenderTile(tileSource(engine, "iso", dimension, "south"));
             check(empty != null && empty.current() && empty.pixels().length == 0, "Known empty coverage survives restart");
             check(engine.readRenderTile(tileSource(engine, "iso", dimension, "east")) == null, "Separate tile variants cannot borrow cached output");
@@ -82,8 +82,7 @@ final class TerrainVerification {
             engine.activate(owner, dimension);
             flat = tileSource(engine, "flat", dimension, "surface");
             check(engine.readRenderTile(flat).current(), "Rebuilt region summary agrees with the saved tile after reopening");
-            var focusX = TerrainEngine.class.getDeclaredField("focusX"); focusX.setAccessible(true); focusX.setDouble(engine, 0);
-            var focusZ = TerrainEngine.class.getDeclaredField("focusZ"); focusZ.setAccessible(true); focusZ.setDouble(engine, 0);
+            engine.focusX = engine.focusZ = 0;
             long near = engine.renderRefreshNanos(dimension, 0, 0, 100, 100);
             long middle = engine.renderRefreshNanos(dimension, 400, 0, 500, 100);
             long far = engine.renderRefreshNanos(dimension, 4096, 0, 4607, 511);
@@ -182,35 +181,30 @@ final class TerrainVerification {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private static void tileCoverage(Path root)throws Exception {
         TerrainEngine engine=new TerrainEngine(root);
-        Object flat=field(engine,"flatTiles");
-        Map<Object,Object> textures=(Map<Object,Object>)field(flat,"textures");
+        var flat = engine.flatTiles;
+        var textures = flat.textures;
         try {
-            var instance=TerrainEngine.class.getDeclaredField("instance");instance.setAccessible(true);instance.set(engine,"coverage");
-            Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Class<?> entryType=Class.forName("moe.liar.yangworldmap.terrain.FlatTilePipeline$TextureEntry");
-            var constructor=entryType.getDeclaredConstructors()[0];constructor.setAccessible(true);
+            engine.instance = "coverage";
             var view=new TerrainEngine.ViewRequest("standard","color",false,false,false);
-            Object parent=construct(keyType,"test:coverage",-1,2,0,0,view);
-            Object exact=construct(keyType,"test:coverage",-1,1,1,0,view);
-            Object empty=construct(keyType,"test:coverage",-1,1,0,1,view);
-            Object missing=construct(keyType,"test:coverage",-1,1,0,0,view);
-            Object missingSibling=construct(keyType,"test:coverage",-1,1,1,1,view);
-            Object fine=construct(keyType,"test:coverage",-1,0,0,0,view);
-            Object fineEmpty=construct(keyType,"test:coverage",-1,0,1,0,view);
+            var parent = new TileKey("test:coverage",-1,2,0,0,view);
+            var exact = new TileKey("test:coverage",-1,1,1,0,view);
+            var empty = new TileKey("test:coverage",-1,1,0,1,view);
+            var missing = new TileKey("test:coverage",-1,1,0,0,view);
+            var missingSibling = new TileKey("test:coverage",-1,1,1,1,view);
+            var fine = new TileKey("test:coverage",-1,0,0,0,view);
+            var fineEmpty = new TileKey("test:coverage",-1,0,1,0,view);
             var parentId=net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap","test_parent");
             var exactId=net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap","test_exact");
             var fineId=net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap","test_fine");
-            textures.put(parent,constructor.newInstance(parentId,0L,1L,null,new Object()));
-            textures.put(exact,constructor.newInstance(exactId,0L,1L,null,new Object()));
-            textures.put(fine,constructor.newInstance(fineId,0L,1L,null,new Object()));
-            var stamp=method(TerrainEngine.class,"tileStamp",keyType);
-            Map<Object,Long> empties=(Map<Object,Long>)field(flat,"emptyTiles");
-            empties.put(empty,(long)stamp.invoke(engine,empty));
-            empties.put(fineEmpty,(long)stamp.invoke(engine,fineEmpty));
-            Map<Object,Long> retry=(Map<Object,Long>)field(flat,"tileRetryAt");
+            textures.put(parent,new TextureEntry(parentId,0L,1L,null,new Object()));
+            textures.put(exact,new TextureEntry(exactId,0L,1L,null,new Object()));
+            textures.put(fine,new TextureEntry(fineId,0L,1L,null,new Object()));
+            var empties = flat.emptyTiles;
+            empties.put(empty,engine.tileStamp(empty));
+            empties.put(fineEmpty,engine.tileStamp(fineEmpty));
+            var retry = flat.tileRetryAt;
             retry.put(missing,System.nanoTime()+10_000_000_000L);retry.put(missingSibling,System.nanoTime()+10_000_000_000L);
             var tiles=engine.tiles("test:coverage",0,0,2048,2048,0.5,-1,view);
             check(tiles.stream().anyMatch(t->t.texture().equals(fineId)&&t.x()==0&&t.z()==0&&t.size()==512),"Fine tile takes priority over cached parent");
@@ -220,7 +214,105 @@ final class TerrainVerification {
             check(tiles.stream().anyMatch(t->t.texture().equals(parentId)&&t.x()==1024&&t.z()==1024&&t.size()==1024&&t.sourceX()==0&&t.sourceZ()==0&&t.sourceSize()==2048),"Missing sibling uses a correctly cropped parent");
             check(tiles.stream().anyMatch(t->t.texture().equals(parentId)&&t.x()==0&&t.z()==512&&t.size()==512),"Parent fills only the remaining fine area");
             check(tiles.stream().noneMatch(t->t.texture().equals(parentId)&&t.x()<2048&&t.x()+t.size()>1024&&t.z()<1024),"Parent does not overlap exact sibling");
+
+            textures.clear();
+            var world = new TerrainEngine.ViewRequest("texture", "color", true, false, false, true, 4);
+            var overview = new TileKey("test:coverage",-1,3,-1,-1,world.cacheKey(3));
+            var detail = new TileKey("test:coverage",-1,0,-1,-1,world.cacheKey(0));
+            var middle = new TileKey("test:coverage",-1,1,-1,-1,world.cacheKey(1));
+            long later = System.nanoTime() + 10_000_000_000L;
+            retry.put(detail,later); retry.put(middle,later); retry.put(overview,later);
+            textures.put(overview,new TextureEntry(parentId,0L,1L,null,new Object()));
+            tiles=engine.tiles("test:coverage",-512,-512,0,0,1,-1,world);
+            check(tiles.size()==1 && tiles.getFirst().texture().equals(parentId)
+                    && tiles.getFirst().sourceX()==-4096 && tiles.getFirst().sourceZ()==-4096 && tiles.getFirst().size()==512,
+                    "Zooming in from an opaque overview crops the correct negative-coordinate LOD 0 area at night");
+            var partial = new TextureEntry(exactId,0L,1L,null,new Object());
+            partial.needsRefresh = true;
+            textures.put(middle,partial);
+            textures.put(detail,new TextureEntry(fineId,0L,1L,null,new Object()));
+            tiles=engine.tiles("test:coverage",-1024,-1024,0,0,.5,-1,world);
+            check(tiles.size()==4 && tiles.stream().filter(t->t.texture().equals(parentId)).count()==3
+                    && tiles.stream().anyMatch(t->t.texture().equals(fineId) && t.x()==-512 && t.z()==-512),
+                    "A partial middle level keeps both the complete parent and finer detail visible");
+            textures.remove(overview); textures.remove(middle);
+            tiles=engine.tiles("test:coverage",-4096,-4096,0,0,.1,-1,world);
+            check(tiles.size()==1 && tiles.getFirst().texture().equals(fineId) && tiles.getFirst().size()==512,
+                    "Zooming out finds shared LOD 0 detail through multiple uncached levels");
         } finally {textures.clear();engine.close();}
+    }
+
+    private static void overviewRestore(Path root, Path fixture) throws Exception {
+        String owner = "overview", dim = "test:overview";
+        Path region = root.resolve("terrain").resolve(hash(owner)).resolve(hash(dim)).resolve("surface/-1_0.ywm");
+        Files.createDirectories(region.getParent());
+        Files.copy(fixture, region);
+        var view = new TerrainEngine.ViewRequest("texture", "color", true, false, false, true, -1);
+        var key = new TileKey(dim, -1, 3, -1, 0, view.cacheKey(3));
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            completedPalette(engine, 42);
+            engine.preloadOverview(0, 0, view);
+            engine.flushResult();
+            check(!engine.hasReadyTiles() && engine.tileStats().built()==0 && engine.regions.isEmpty(),
+                    "A prefetch miss leaves recorded regions unloaded and does not publish empty tiles");
+            var source = FlatTileBuilder.source(engine, key);
+            int[] pixels = new int[512*512];
+            pixels[511]=0xff123456;
+            engine.writeRenderTile(source,engine.renderTileSourceStamp(source),pixels,true);
+        }
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            var flat = engine.flatTiles;
+            var ready = flat.readyTiles;
+            engine.tiles(dim,-4096,0,0,4096,.1,-1,view);
+            engine.flushResult();
+            var draft = ready.poll();
+            check(draft!=null && draft.draftColors() && draft.pixels()[511]==0xff123456,
+                    "Matching terrain can preview cached colors before the palette is ready");
+            completedPalette(engine, 42);
+            engine.preloadOverview(0,0,view);
+            engine.flushResult();
+            var restored = flat.readyPreviews.poll();
+            check(restored!=null && !restored.draftColors() && restored.key().equals(key)
+                            && !engine.hasReadyTiles() && engine.tileStats().built()==0 && engine.regions.isEmpty(),
+                    "Only the matching overview is restored, without rebuilding or loading terrain");
+            engine.setPersistentRenderCache(false);
+            long requests=engine.tileStats().requested();
+            engine.preloadOverview(0,0,view);
+            check(engine.tileStats().requested()==requests,"Disabled render caching also disables overview prefetch");
+        }
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            completedPalette(engine, 42);
+            var flat = engine.flatTiles;
+            Files.delete(FlatTileBuilder.source(engine,key).file());
+            var child = new TileKey(dim, -1, 2, -2, 0, view.cacheKey(2));
+            var childSource = FlatTileBuilder.source(engine,child);
+            int[] pixels = new int[512*512];
+            Arrays.fill(pixels,0xff123456);
+            engine.writeRenderTile(childSource,engine.renderTileSourceStamp(childSource),pixels,true);
+            engine.preloadOverview(0,0,view);
+            engine.flushResult();
+            var partial = flat.readyPreviews.element();
+            check(partial.needsRefresh() && partial.pixels()[0]==0xff123456
+                            && engine.regions.isEmpty(),
+                    "A missing overview previews valid children without decoding the missing quadrant or marking it complete");
+        }
+        try (var engine = new TerrainEngine(root)) {
+            engine.activate(owner, dim);
+            completedPalette(engine, 42);
+            var grandchild = new TileKey(dim, -1, 1, -1, 0, view.cacheKey(1));
+            var source = FlatTileBuilder.source(engine, grandchild);
+            int[] pixels = new int[512 * 512];
+            Arrays.fill(pixels, 0xff649632);
+            engine.writeRenderTile(source, engine.renderTileSourceStamp(source), pixels, true);
+            check(engine.preloadOverview(0, 0, view) && engine.flushResult().success(), "Restore a two-level hole");
+            var restored = engine.flatTiles.readyPreviews.element();
+            check(restored.key().equals(key) && !restored.needsRefresh() && restored.pixels()[511] == 0xff649632
+                            && engine.regions.isEmpty() && !Files.exists(FlatTileBuilder.source(engine, key).file()),
+                    "Two missing levels reuse the correct negative-coordinate quadrant without terrain reads or writes");
+        }
     }
     @SuppressWarnings("unchecked")
     private static void recoveryBoundaries(Path root,Path fixture)throws Exception {
@@ -230,7 +322,7 @@ final class TerrainVerification {
         TerrainEngine engine=new TerrainEngine(root);
         try {
             check(engine.activateResult(instance,dim).success(),"Activate recovery fixture");
-            var worker=(java.util.concurrent.ExecutorService)field(engine,"worker");
+            var worker=engine.worker;
             var entered=new java.util.concurrent.CountDownLatch(1); var release=new java.util.concurrent.CountDownLatch(1);
             worker.submit(()->{entered.countDown();try{release.await();}catch(InterruptedException ex){Thread.currentThread().interrupt();}});
             check(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"Hold region worker");
@@ -245,7 +337,7 @@ final class TerrainVerification {
                 release.countDown();
                 check(retried.await(5,java.util.concurrent.TimeUnit.SECONDS),"Retry after an in-flight failure actually loads again");
                 worker.submit(()->{}).get();
-                check(attempts.get()==2&&((Map<?,?>)field(engine,"loadFaults")).isEmpty(),"Concurrent retries coalesce and stale failure does not block the follow-up");
+                check(attempts.get()==2 && engine.loadFaults.isEmpty(),"Concurrent retries coalesce and stale failure does not block the follow-up");
             } finally { release.countDown(); worker.submit(()->{}).get(); revisions.set(engine,original); }
 
             engine.setDiskWrites(false);
@@ -261,18 +353,15 @@ final class TerrainVerification {
             worker.submit(()->{}).get();
             check(((Set<?>)field(engine,"loading")).isEmpty(),"Old worker does not reschedule into the new generation");
 
-            ((Map<?,?>)field(engine,"regions")).clear();
+            engine.regions.clear();
             engine.onChunkLoaded(-1,0); engine.onChunkLoaded(32,0);
             long loaded=(-1L<<32), retained=(-2L<<32), other=(32L<<32);
-            Set<Long> dirty=moe.liar.yangworldmap.terrain.SchedulerTestAccess.dirty(engine); dirty.clear();
-            Set<Long> faults=moe.liar.yangworldmap.terrain.SchedulerTestAccess.faults(engine); faults.addAll(List.of(loaded,retained,other));
-            (moe.liar.yangworldmap.terrain.SchedulerTestAccess.retained(engine)).put(retained,null);
-            Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
-            Object key=construct(keyType,instance,dim,-1,16,-1,0);
-            Class<?> faultType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$LoadFault");
-            long generation=((java.util.concurrent.atomic.AtomicLong)field(engine,"generation")).get();
-            Object version=method(TerrainEngine.class,"fileVersion",Path.class).invoke(null,dir.resolve("-1_0.ywm"));
-            ((Map<Object,Object>)field(engine,"loadFaults")).put(key,construct(faultType,generation,version));
+            Set<Long> dirty=engine.scheduler.dirtyChunks; dirty.clear();
+            Set<Long> faults=engine.scheduler.chunkFaults; faults.addAll(List.of(loaded,retained,other));
+            engine.scheduler.unloadedChunks.put(retained,null);
+            var key = new TerrainEngine.Key(instance, dim, -1, 16, -1, 0);
+            var version = TerrainEngine.fileVersion(dir.resolve("-1_0.ywm"));
+            engine.loadFaults.put(key, new TerrainEngine.LoadFault(engine.generation.get(), version));
             var oldTile=tileSource(engine,"iso",dim,"rebuild");
             int[] oldPixels = new int[512 * 512]; oldPixels[0] = 0xff123456;
             engine.writeRenderTile(oldTile,engine.renderTileSourceStamp(oldTile),oldPixels,true);
@@ -292,7 +381,7 @@ final class TerrainVerification {
             try(var backups=Files.list(dir)){check(backups.anyMatch(p->p.getFileName().toString().startsWith("-1_0.ywm.backup-")),"Rebuild preserves the original file");}
             check(!faults.contains(loaded)&&!faults.contains(retained)&&faults.contains(other),"Rebuild clears only target chunk faults");
             check(dirty.contains(loaded)&&dirty.contains(retained)&&!dirty.contains(other),"Rebuild requeues target loaded and retained chunks only");
-            check(!((Map<?,?>)field(engine,"loadFaults")).containsKey(key),"Rebuild removes target load fault");
+            check(!engine.loadFaults.containsKey(key),"Rebuild removes target load fault");
 
         } finally {engine.close();}
     }
@@ -306,7 +395,7 @@ final class TerrainVerification {
             engine.setDiskWrites(false);
             engine.column(dim, -1, -1, 0);
             engine.flushResult();
-            Object recorded = ((Map<?, ?>) field(engine, "regions")).values().iterator().next();
+            Object recorded = engine.regions.values().iterator().next();
             for (String flag : List.of("dirty", "sessionOnly")) {
                 var state = recorded.getClass().getDeclaredField(flag); state.setAccessible(true); state.setBoolean(recorded, true);
             }
@@ -314,7 +403,7 @@ final class TerrainVerification {
             var elsewhere = engine.renderTileSource("iso", dim, -1, "session", MAP_COLORS, 0, 2, 0, 1024, 0, 1535, 511);
             long original = engine.renderTileRevision(source), unaffected = engine.renderTileRevision(elsewhere);
             method(TerrainEngine.class, "evictRegions", long.class).invoke(engine, 0L);
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Memory pressure discards session terrain");
+            check(engine.regions.isEmpty(), "Memory pressure discards session terrain");
             check(engine.renderTileRevision(source) > original && engine.renderTileRevision(elsewhere) == unaffected,
                     "Session eviction invalidates only tiles that use the discarded terrain");
         }
@@ -331,7 +420,7 @@ final class TerrainVerification {
             engine.setCacheBudgets(64,128);
             long p=(long)10<<32;
             engine.onChunkLoaded(10,0);
-            Set<Long> dirty=moe.liar.yangworldmap.terrain.SchedulerTestAccess.dirty(engine);dirty.remove(p);
+            Set<Long> dirty=engine.scheduler.dirtyChunks;dirty.remove(p);
             var defer=method(TerrainEngine.class,"deferChunk",long.class,boolean.class);
             var promote=method(TerrainEngine.class,"promoteDeferred",int.class,int.class,int.class);
             defer.invoke(engine,p,false);promote.invoke(engine,0,0,1);
@@ -339,11 +428,11 @@ final class TerrainVerification {
             promote.invoke(engine,9,0,1);check(dirty.remove(p),"Movement into radius queues the deferred loaded chunk");
             defer.invoke(engine,p,true);engine.onChunkLoaded(1,0);promote.invoke(engine,10,0,1);
             check(!dirty.contains(p)&&dirty.contains(1L<<32),"A backed-off failure does not block another nearby chunk");
-            (moe.liar.yangworldmap.terrain.SchedulerTestAccess.deferred(engine)).put(p,0L);promote.invoke(engine,10,0,1);
+            engine.scheduler.deferredChunks.put(p,0L);promote.invoke(engine,10,0,1);
             check(dirty.contains(p),"Failed chunk returns to the queue after backoff");
 
-            Set<Long> chunkFaults=moe.liar.yangworldmap.terrain.SchedulerTestAccess.faults(engine);
-            Map<Long,Object> retained=moe.liar.yangworldmap.terrain.SchedulerTestAccess.retained(engine);
+            Set<Long> chunkFaults=engine.scheduler.chunkFaults;
+            var retained=engine.scheduler.unloadedChunks;
             long retainedPos=25L<<32;
             retained.put(retainedPos,null);chunkFaults.add(retainedPos);
             engine.retryRegion(dimension,-1,0,0);
@@ -365,7 +454,7 @@ final class TerrainVerification {
             Object sections=java.lang.reflect.Array.newInstance(net.minecraft.world.level.chunk.LevelChunkSection.class,0);
             Object lights=java.lang.reflect.Array.newInstance(net.minecraft.world.level.chunk.DataLayer.class,0);
             Object snap=construct(snapshot,-1,0,0,sections,lights,-1,-1,16,0,1L,false,384,null);
-            long gen=((java.util.concurrent.atomic.AtomicLong)field(engine,"generation")).get();
+            long gen=engine.generation.get();
             var sample=method(TerrainEngine.class,"sample",snapshot,String.class,String.class,long.class,java.util.concurrent.CompletableFuture.class);
             check(!result(sample.invoke(engine,snap,instance,dimension,gen,null),"complete"),"Budget failure does not acknowledge a sample");
             moe.liar.yangworldmap.cache.CpuBudget.release(pressure);
@@ -387,17 +476,17 @@ final class TerrainVerification {
             saveFailed.setBoolean(engine,true);paused.setBoolean(engine,true);recheck.invoke(engine);
             check(paused.getBoolean(engine),"Memory recheck preserves a real save failure pause");
             saveFailed.setBoolean(engine,false);paused.setBoolean(engine,false);
-            var io=(java.util.concurrent.ExecutorService)field(engine,"worker");
+            var io=engine.worker;
             var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
             io.submit(()->{entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}});
             check(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"Hold metadata IO before generation change");
-            long stamp=(long)field(engine,"colorStamp");
+            long stamp=engine.currentColorStamp();
             try {
                 engine.dimensionMetadata("test:pending");engine.recordedHeightBounds("test:pending",-1);
                 check(!((Set<?>)field(field(engine,"metadata"),"boundsLoading")).isEmpty()&&!((Set<?>)field(field(engine,"metadata"),"dimensionLoading")).isEmpty(),"Metadata requests are genuinely pending");
                 engine.setDiskWrites(true);
                 check(((Set<?>)field(field(engine,"metadata"),"boundsLoading")).isEmpty()&&((Set<?>)field(field(engine,"metadata"),"dimensionLoading")).isEmpty(),"Generation change cancels pending metadata markers");
-                check((long)field(engine,"colorStamp")>stamp,"Discarding session terrain invalidates uploaded tile revisions");
+                check(engine.currentColorStamp()>stamp,"Discarding session terrain invalidates uploaded tile revisions");
             } finally {release.countDown();}
             io.submit(()->{}).get();
             engine.dimensionMetadata("test:pending");engine.recordedHeightBounds("test:pending",-1);io.submit(()->{}).get();
@@ -410,98 +499,98 @@ final class TerrainVerification {
             check(tiles.activateResult(instance,dimension).success(),"Activate tile retry fixture");tiles.setCacheBudgets(64,128);
             long free=moe.liar.yangworldmap.cache.CpuBudget.limitBytes()-moe.liar.yangworldmap.cache.CpuBudget.usedBytes();
             check(free>8192&&moe.liar.yangworldmap.cache.CpuBudget.reserve(tilePressure,free-1024,null),"Create tile load pressure");
-            Class<?> tileKey=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Object key=construct(tileKey,dimension,-1,0,-1,0,new TerrainEngine.ViewRequest("vanilla","color",false,false,false));
-            Object tilesFlat=field(tiles,"flatTiles");
-            var request=method(tilesFlat.getClass(),"requestTile",tileKey,long.class);
-            var worker=(java.util.concurrent.ExecutorService)field(tiles,"worker");
-            request.invoke(tilesFlat,key,0L);worker.submit(()->{}).get();
-            check(((Queue<?>)field(tilesFlat,"readyTiles")).isEmpty()&&((Map<?,?>)field(tilesFlat,"emptyTiles")).isEmpty(),"Incomplete tile is not published or cached as empty");
-            long count=tiles.tileStats().requested();request.invoke(tilesFlat,key,0L);
+            var key=new TerrainEngine.TileKey(dimension,-1,0,-1,0,new TerrainEngine.ViewRequest("vanilla","color",false,false,false));
+            var tilesFlat=tiles.flatTiles;
+
+            var worker=tiles.worker;
+            tilesFlat.requestTile(key,key.request(),0L);worker.submit(()->{}).get();
+            check(tilesFlat.readyTiles.isEmpty()&&tilesFlat.emptyTiles.isEmpty(),"Incomplete tile is not published or cached as empty");
+            long count=tiles.tileStats().requested();tilesFlat.requestTile(key,key.request(),0L);
             check(tiles.tileStats().requested()==count,"Incomplete tile retries are throttled");
             moe.liar.yangworldmap.cache.CpuBudget.release(tilePressure);
             ((Map<Object,Long>)field(tiles,"loadRetryAt")).replaceAll((k,v)->0L);
-            ((Map<Object,Long>)field(tilesFlat,"tileRetryAt")).replaceAll((k,v)->0L);
-            request.invoke(tilesFlat,key,0L);worker.submit(()->{}).get();
-            check(!((Queue<?>)field(tilesFlat,"readyTiles")).isEmpty(),"Tile is rebuilt after its region becomes available");
-            ((Queue<?>)field(tilesFlat,"readyTiles")).clear();
-            Object broken=construct(tileKey,dimension,-1,0,-1,0,null);
-            request.invoke(tilesFlat,broken,7L);worker.submit(()->{}).get();
+            tilesFlat.tileRetryAt.replaceAll((k,v)->0L);
+            tilesFlat.requestTile(key,key.request(),0L);worker.submit(()->{}).get();
+            check(!tilesFlat.readyTiles.isEmpty(),"Tile is rebuilt after its region becomes available");
+            tilesFlat.readyTiles.clear();
+            var broken=new TerrainEngine.TileKey(dimension,-1,0,-1,0,null);
+            tilesFlat.requestTile(broken,broken.request(),7L);worker.submit(()->{}).get();
             long brokenCount=tiles.tileStats().requested();
-            check(((Map<?,?>)field(tilesFlat,"tileFaults")).containsKey(broken),"Unexpected tile exception is recorded");
-            request.invoke(tilesFlat,broken,7L);worker.submit(()->{}).get();
+            check(tilesFlat.tileFaults.containsKey(broken),"Unexpected tile exception is recorded");
+            tilesFlat.requestTile(broken,broken.request(),7L);worker.submit(()->{}).get();
             check(tiles.tileStats().requested()==brokenCount,"Unchanged failed tile is not repeatedly scheduled");
-            request.invoke(tilesFlat,broken,8L);worker.submit(()->{}).get();
+            tilesFlat.requestTile(broken,broken.request(),8L);worker.submit(()->{}).get();
             check(tiles.tileStats().requested()==brokenCount+1,"Changed tile content permits another attempt");
             tiles.retryRegion(dimension,-1,-1,0);worker.submit(()->{}).get();
-            request.invoke(tilesFlat,broken,8L);worker.submit(()->{}).get();
+            tilesFlat.requestTile(broken,broken.request(),8L);worker.submit(()->{}).get();
             check(tiles.tileStats().requested()==brokenCount+2,"Explicit retry permits another tile attempt");
             long touches=tiles.tileStats().regionTouches();
-            ((Map<?,?>)field(tiles,"regions")).clear();method(TerrainEngine.class,"publishTerrain").invoke(tiles);
-            request.invoke(tilesFlat,key,0L);worker.submit(()->{}).get();
-            check(!((Queue<?>)field(tilesFlat,"readyTiles")).isEmpty()&&tiles.tileStats().regionTouches()==touches,"Reloading unchanged evicted data does not make its tile stale again");
-            ((Queue<?>)field(tilesFlat,"readyTiles")).clear();
+            tiles.regions.clear();method(TerrainEngine.class,"publishTerrain").invoke(tiles);
+            tilesFlat.requestTile(key,key.request(),0L);worker.submit(()->{}).get();
+            check(!tilesFlat.readyTiles.isEmpty()&&tiles.tileStats().regionTouches()==touches,"Reloading unchanged evicted data does not make its tile stale again");
+            tilesFlat.readyTiles.clear();
             Path north=dir.resolve("-1_-1.ywm");Files.write(north,new byte[]{1,2,3});
-            Object shaded=construct(tileKey,dimension,-1,0,-1,0,new TerrainEngine.ViewRequest("vanilla","color",true,false,false));
-            request.invoke(tilesFlat,shaded,0L);worker.submit(()->{}).get();
-            check(((Queue<?>)field(tilesFlat,"readyTiles")).isEmpty()&&!((Map<?,?>)field(tilesFlat,"emptyTiles")).containsKey(shaded),"Missing shading neighbour prevents an incomplete tile from becoming current");
-            Files.delete(north);((Map<Object,Long>)field(tilesFlat,"tileRetryAt")).replaceAll((k,v)->0L);
-            request.invoke(tilesFlat,shaded,0L);worker.submit(()->{}).get();
-            check(!((Queue<?>)field(tilesFlat,"readyTiles")).isEmpty(),"Tile retries after its unavailable shading neighbour disappears");
-            ((Queue<?>)field(tilesFlat,"readyTiles")).clear();
+            var shaded=new TerrainEngine.TileKey(dimension,-1,0,-1,0,new TerrainEngine.ViewRequest("vanilla","color",true,false,false));
+            tilesFlat.requestTile(shaded,shaded.request(),0L);worker.submit(()->{}).get();
+            check(tilesFlat.readyTiles.isEmpty()&&!tilesFlat.emptyTiles.containsKey(shaded),"Missing shading neighbour prevents an incomplete tile from becoming current");
+            Files.delete(north);tilesFlat.tileRetryAt.replaceAll((k,v)->0L);
+            tilesFlat.requestTile(shaded,shaded.request(),0L);worker.submit(()->{}).get();
+            check(!tilesFlat.readyTiles.isEmpty(),"Tile retries after its unavailable shading neighbour disappears");
+            tilesFlat.readyTiles.clear();
             try(var out=new DataOutputStream(Files.newOutputStream(north))){out.writeInt(0x59574d54);out.writeInt(Integer.MAX_VALUE);}
             ((Map<Object,Long>)field(tiles,"loadRetryAt")).replaceAll((k,v)->0L);
             tiles.column(dimension,-1,-1,-1);worker.submit(()->{}).get();
-            request.invoke(tilesFlat,shaded,0L);worker.submit(()->{}).get();
+            tilesFlat.requestTile(shaded,shaded.request(),0L);worker.submit(()->{}).get();
             check(Files.exists(north)&&tiles.regionState(dimension,-1,-1,-1)==TerrainEngine.RegionState.READONLY,"Unsupported neighbouring file is preserved as read-only");
-            check(!((Queue<?>)field(tilesFlat,"readyTiles")).isEmpty(),"Valid tile remains renderable without an unsupported shading neighbour");
+            check(!tilesFlat.readyTiles.isEmpty(),"Valid tile remains renderable without an unsupported shading neighbour");
         }finally{moe.liar.yangworldmap.cache.CpuBudget.release(tilePressure);tiles.close();}
 
         TerrainEngine faults=new TerrainEngine(root);
         try{
             check(faults.activateResult(instance,dimension).success(),"Activate load fault fixture");
-            Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
-            Object regionKey=construct(keyType,instance,dimension,-1,16,-1,0);
-            Class<?> tileType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Class<?> faultType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$LoadFault");
-            Object tile=construct(tileType,dimension,-1,0,0,0,new TerrainEngine.ViewRequest("vanilla","color",true,false,false));
-            Object plainTile=construct(tileType,dimension,-1,0,0,0,new TerrainEngine.ViewRequest("vanilla","color",false,false,false));
-            Object faultsFlat=field(faults,"flatTiles");
-            var blocked=method(faultsFlat.getClass(),"tileBlockedByLoadFault",tileType);
-            Map<Object,Object> loadFaults=(Map<Object,Object>)field(faults,"loadFaults");
-            Object fileVersion=method(TerrainEngine.class,"fileVersion",Path.class).invoke(null,dir.resolve("missing.ywm"));
-            long currentGeneration=((java.util.concurrent.atomic.AtomicLong)field(faults,"generation")).get();
-            Object fault=construct(faultType,currentGeneration,fileVersion);
-            Object corner=construct(keyType,instance,dimension,-1,16,-1,-1);
-            Object north=construct(keyType,instance,dimension,-1,16,0,-1);
-            Object west=construct(keyType,instance,dimension,-1,16,-1,0);
+            var regionKey = new TerrainEngine.Key(instance, dimension, -1, 16, -1, 0);
+            var tile = new TileKey(dimension,-1,0,0,0,new TerrainEngine.ViewRequest("vanilla","color",true,false,false));
+            var plainTile = new TileKey(dimension,-1,0,0,0,new TerrainEngine.ViewRequest("vanilla","color",false,false,false));
+
+            var loadFaults = faults.loadFaults;
+            var fileVersion = TerrainEngine.fileVersion(dir.resolve("missing.ywm"));
+            long generation = faults.generation.get();
+            var fault = new TerrainEngine.LoadFault(generation, fileVersion);
+            var corner = new TerrainEngine.Key(instance, dimension, -1, 16, -1, -1);
+            var north = new TerrainEngine.Key(instance, dimension, -1, 16, 0, -1);
             loadFaults.put(corner,fault);
-            check(!(boolean)blocked.invoke(faultsFlat,tile),"Northwest corner is not a tile shading dependency");
+            check(!faults.tileBlockedByLoadFault(tile),"Northwest corner is not a tile shading dependency");
             loadFaults.clear();loadFaults.put(north,fault);
-            check((boolean)blocked.invoke(faultsFlat,tile)&&!(boolean)blocked.invoke(faultsFlat,plainTile),"North dependency blocks only shaded tiles");
-            loadFaults.clear();loadFaults.put(west,fault);
-            check((boolean)blocked.invoke(faultsFlat,tile),"West dependency blocks shaded tiles");
-            loadFaults.clear();loadFaults.put(construct(keyType,instance,dimension,-1,16,0,0),fault);
-            check((boolean)blocked.invoke(faultsFlat,plainTile),"A tile's own region blocks all views");
+            check(faults.tileBlockedByLoadFault(tile)&&!faults.tileBlockedByLoadFault(plainTile),"North dependency blocks only shaded tiles");
+            loadFaults.clear();loadFaults.put(regionKey,fault);
+            check(faults.tileBlockedByLoadFault(tile),"West dependency blocks shaded tiles");
+            loadFaults.clear();loadFaults.put(new TerrainEngine.Key(instance,dimension,-1,16,0,0),fault);
+            check(faults.tileBlockedByLoadFault(plainTile),"A tile's own region blocks all views");
             loadFaults.clear();
-            var load=method(TerrainEngine.class,"loadNow",keyType,long.class);
-            long generation=((java.util.concurrent.atomic.AtomicLong)field(faults,"generation")).get();
             var revisions=TerrainEngine.class.getDeclaredField("regionRevisions");revisions.setAccessible(true);
             Object original=revisions.get(faults);
             RuntimeException injected=new IllegalStateException("injected load failure",new IOException("underlying failure"));
             revisions.set(faults,new LinkedHashMap<Object,Long>(){ @Override public Long put(Object key,Long value){throw injected;} });
             try{
-                try{load.invoke(faults,regionKey,generation);throw new AssertionError("Injected load must fail");}
-                catch(java.lang.reflect.InvocationTargetException ex){check(ex.getCause()==injected,"Load propagates the original runtime failure");}
-                check(load.invoke(faults,regionKey,generation)==null,"Unchanged failed region does not load again");
-                check(!((Map<?,?>)field(faults,"regions")).containsKey(regionKey),"Failed load does not publish a partial region");
+                try{faults.loadNow(regionKey,generation);throw new AssertionError("Injected load must fail");}
+                catch(IllegalStateException ex){check(ex==injected,"Load propagates the original runtime failure");}
+                check(faults.loadNow(regionKey,generation)==null,"Unchanged failed region does not load again");
+                check(!faults.regions.containsKey(regionKey),"Failed load does not publish a partial region");
             }finally{revisions.set(faults,original);}
             Path region=dir.resolve("-1_0.ywm");
             Files.setLastModifiedTime(region,java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(region).toMillis()+5000));
-            check(load.invoke(faults,regionKey,generation)!=null,"Changed region file permits another load");
+            long before = faults.tileStamp(tile);
+            synchronized (faults.lock) {
+                faults.requestLoad(regionKey);
+                check(loadFaults.containsKey(regionKey), "Client request defers the file check to the worker");
+            }
+            faults.worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            check(!faults.tileBlockedByLoadFault(tile) && faults.tileStamp(tile) > before,
+                    "Changed region releases shaded dependents and invalidates their cached versions");
+            check(faults.loadNow(regionKey,generation)!=null,"Changed region file permits another load");
         }finally{faults.close();}
     }
-    static void run()throws Exception{
+    public static void run()throws Exception{
         Path coverageRoot=Files.createTempDirectory("ywm-coverage-");
         try {tileCoverage(coverageRoot);} finally {Files.deleteIfExists(coverageRoot);}
         RuntimeException cause=new IllegalStateException("injected worker failure",new IOException("root cause"));
@@ -569,8 +658,7 @@ final class TerrainVerification {
             check(engine.regionState(dimension,-1,1,0)==TerrainEngine.RegionState.ERROR,"Oversized palette is rejected before allocation");
             check(moe.liar.yangworldmap.cache.CpuBudget.usedBytes()<=accountedBefore+4096,"Rejected palette releases temporary memory reservations");
             check(engine.column(dimension,-1,-1,0,color)!=null,"Malformed region leaves valid neighbouring data available");
-            var workerField=TerrainEngine.class.getDeclaredField("worker");workerField.setAccessible(true);
-            var worker=(java.util.concurrent.ExecutorService)workerField.get(engine);
+            var worker = engine.worker;
             var entered=new java.util.concurrent.CountDownLatch(1);var continueLoad=new java.util.concurrent.CountDownLatch(1);
             worker.submit(()->{entered.countDown();try{continueLoad.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}});
             check(entered.await(5,java.util.concurrent.TimeUnit.SECONDS),"Hold asynchronous IO to exercise a genuine loading state");
@@ -592,6 +680,7 @@ final class TerrainVerification {
             check(engine.column(dimension,-1,-1,0,color)==null,"Empty region load does not borrow prior instance columns");
             check(engine.closeResult().success(),"Disk-disabled session can be closed normally");
             persistedRenderTiles(root, region);
+            overviewRestore(root.resolve("overview"), region);
             renderPaletteReload(root);
             discardedSessionTiles(root, region);
             deletedProfileTiles(root.resolve("profile-deletion"));
@@ -850,16 +939,14 @@ final class TerrainVerification {
                     "Create tight CPU budget for coarse LOD streaming");
             long evictionsBefore = engine.renderDiagnostics().evictionCount();
             var view = new TerrainEngine.ViewRequest("vanilla", "color", true, false, false);
-            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Object lod1Key = construct(tileKeyType, dim, -1, 1, 0, 0, view);
-            Object flat = field(engine, "flatTiles");
-            method(flat.getClass(), "requestTile", tileKeyType, TerrainEngine.ViewRequest.class, long.class)
-                    .invoke(flat, lod1Key, view, 0L);
-            ((java.util.concurrent.ExecutorService) field(engine, "worker")).submit(() -> {}).get();
-            Queue<?> ready = (Queue<?>) field(flat, "readyTiles");
-            Object tile = ready.poll();
-            check(tile != null && (boolean) field(tile, "any"), "Coarse lod=1 tile completes under tight CPU budget");
-            int[] pixels = (int[]) field(tile, "pixels");
+            var lod1Key = new TileKey(dim, -1, 1, 0, 0, view);
+            var flat = engine.flatTiles;
+            flat.requestTile(lod1Key, view, 0L);
+            (engine.worker).submit(() -> {}).get();
+            var ready = flat.readyTiles;
+            var tile = ready.poll();
+            check(tile != null && tile.any(), "Coarse lod=1 tile completes under tight CPU budget");
+            int[] pixels = tile.pixels();
             for (int qz = 0; qz <= 1; qz++) for (int qx = 0; qx <= 1; qx++) {
                 int p = pixels[(qz * 256) * 512 + (qx * 256)];
                 check((p >>> 24) != 0, "Coarse lod=1 quadrant (" + qx + "," + qz + ") rendered under budget pressure");
@@ -949,87 +1036,65 @@ final class TerrainVerification {
         Files.copy(fixture, region);
         try (TerrainEngine engine = new TerrainEngine(root)) {
             engine.activate(owner, dim);
-            var worker = (java.util.concurrent.ExecutorService) field(engine, "worker");
-            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Object flat = field(engine, "flatTiles");
-            Class<?> flatType = flat.getClass();
-            var requestTile = method(flatType, "requestTile", tileKeyType, long.class);
-            var tileStamp = method(TerrainEngine.class, "tileStamp", tileKeyType);
-            Queue<Object> readyTiles = (Queue<Object>) field(flat, "readyTiles");
+            var worker = engine.worker;
+            var flat = engine.flatTiles;
+            var readyTiles = flat.readyTiles;
             for (int dz = 0; dz < 2; dz++) for (int dx = -2; dx < 0; dx++) {
-                Object childKey = construct(tileKeyType, dim, -1, 0, dx, dz, MAP_COLORS);
-                long stamp = (long) tileStamp.invoke(engine, childKey);
-                requestTile.invoke(flat, childKey, stamp);
+                var childKey = new TileKey(dim, -1, 0, dx, dz, MAP_COLORS);
+                long stamp = engine.tileStamp(childKey);
+                flat.requestTile(childKey, MAP_COLORS, stamp);
             }
             worker.submit(() -> {}).get();
             engine.flushResult();
             readyTiles.clear();
-            ((Map<?, ?>) field(engine, "regions")).clear();
+            engine.regions.clear();
             Files.deleteIfExists(region);
-            Object parentKey = construct(tileKeyType, dim, -1, 1, -1, 0, MAP_COLORS);
-            long parentStamp = (long) tileStamp.invoke(engine, parentKey);
-            requestTile.invoke(flat, parentKey, parentStamp);
+            var parentKey = new TileKey(dim, -1, 1, -1, 0, MAP_COLORS);
+            long parentStamp = engine.tileStamp(parentKey);
+            flat.requestTile(parentKey, MAP_COLORS, parentStamp);
             worker.submit(() -> {}).get();
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "LOD > 0 tile downsamples from cached LOD 0 pixels without reloading regions");
+            check(engine.regions.isEmpty(), "LOD > 0 tile downsamples from cached LOD 0 pixels without reloading regions");
             boolean foundDownsampled = false;
-            for (Object tp : readyTiles) {
-                if (field(tp, "key").equals(parentKey) && (boolean) field(tp, "any")) foundDownsampled = true;
+            for (var tp : readyTiles) {
+                if (tp.key().equals(parentKey) && tp.any()) foundDownsampled = true;
             }
             check(foundDownsampled, "LOD > 0 downsampling produces non-empty ready tile pixels");
 
             readyTiles.clear();
-            Object pinnedKey = construct(tileKeyType, dim, -1, 0, 10, 10, MAP_COLORS);
-            Object unpinnedEmptyKey = construct(tileKeyType, dim, -1, 0, 11, 10, MAP_COLORS);
-            Class<?> texEntryType = Class.forName("moe.liar.yangworldmap.terrain.FlatTilePipeline$TextureEntry");
-            var texCtor = texEntryType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, long.class, long.class,
-                    moe.liar.yangworldmap.client.platform.DynamicMapTexture.class, Object.class);
-            texCtor.setAccessible(true);
-            var pinnedEntry = texCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_pinned"), 1L, 1L, null, new Object());
-            var pinsField = texEntryType.getDeclaredField("pins"); pinsField.setAccessible(true); pinsField.setInt(pinnedEntry, 1);
-            ((Map<Object, Object>) field(flat, "textures")).put(pinnedKey, pinnedEntry);
-            Object src1 = tileSource(engine, "flat", dim, "pinned");
-            Object src2 = tileSource(engine, "flat", dim, "empty");
-            Class<?> tilePixelsType = Class.forName("moe.liar.yangworldmap.terrain.FlatTilePipeline$TilePixels");
-            long gen = ((java.util.concurrent.atomic.AtomicLong) field(engine, "generation")).get();
-            readyTiles.add(construct(tilePixelsType, pinnedKey, new int[512 * 512], 1L, gen, true, false, src1, false, -1, null));
-            long emptyStamp = (long) tileStamp.invoke(engine, unpinnedEmptyKey);
-            readyTiles.add(construct(tilePixelsType, unpinnedEmptyKey, new int[0], emptyStamp, gen, false, false, src2, false, -1, null));
-            method(flatType, "uploadReady").invoke(flat);
-            check(((Map<?, ?>) field(flat, "emptyTiles")).containsKey(unpinnedEmptyKey), "uploadReady defers pinned tile instead of blocking later tiles");
-            check(readyTiles.size() == 1 && field(readyTiles.peek(), "key").equals(pinnedKey), "uploadReady retains skipped pinned tile for retry");
-            ((Map<?, ?>) field(flat, "textures")).clear();
+            var pinnedKey = new TileKey(dim, -1, 0, 10, 10, MAP_COLORS);
+            var unpinnedEmptyKey = new TileKey(dim, -1, 0, 11, 10, MAP_COLORS);
+            var pinnedEntry = new TextureEntry(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_pinned"), 1L, 1L, null, new Object());
+            pinnedEntry.pins = 1;
+            flat.textures.put(pinnedKey, pinnedEntry);
+            var src1 = tileSource(engine, "flat", dim, "pinned");
+            var src2 = tileSource(engine, "flat", dim, "empty");
+            long gen = engine.generation.get();
+            readyTiles.add(new FlatTilePipeline.TilePixels(pinnedKey, new int[512 * 512], 1L, gen, true, false, src1, false, -1, null));
+            long emptyStamp = engine.tileStamp(unpinnedEmptyKey);
+            readyTiles.add(new FlatTilePipeline.TilePixels(unpinnedEmptyKey, new int[0], emptyStamp, gen, false, false, src2, false, -1, null));
+            flat.uploadReady();
+            check(flat.emptyTiles.containsKey(unpinnedEmptyKey), "uploadReady defers pinned tile instead of blocking later tiles");
+            check(readyTiles.size() == 1 && readyTiles.peek().key().equals(pinnedKey), "uploadReady retains skipped pinned tile for retry");
+            flat.textures.clear();
 
             // Verify stale background .tile writes abort when region stamp advances before ioWorker drains.
-            var staleKey = construct(tileKeyType, dim, -1, 0, -1, 0, MAP_COLORS);
-            long staleStamp = (long) tileStamp.invoke(engine, staleKey);
+            var staleKey = new TileKey(dim, -1, 0, -1, 0, MAP_COLORS);
+            long staleStamp = engine.tileStamp(staleKey);
             var staleSource = tileSource(engine, "flat", dim, "stale-check");
             Files.deleteIfExists(staleSource.file());
-            var ioWorker = (java.util.concurrent.ExecutorService) field(engine, "ioWorker");
+            var ioWorker = engine.ioWorker;
             var ioHold = new java.util.concurrent.CountDownLatch(1);
             var ioEntered = new java.util.concurrent.CountDownLatch(1);
             ioWorker.submit(() -> { ioEntered.countDown(); try { ioHold.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); } });
             check(ioEntered.await(5, java.util.concurrent.TimeUnit.SECONDS), "Hold ioWorker before queueing tile write");
             try {
-                var queueWrite = method(flatType, "queueRenderTileWrite", tileKeyType, long.class, TerrainEngine.TileSource.class, int[].class, boolean.class);
-                queueWrite.invoke(flat, staleKey, staleStamp, staleSource, new int[512 * 512], true);
-                method(TerrainEngine.class, "touchTiles", Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"))
-                        .invoke(engine, construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, -1, 0));
+                engine.renderTileCache.queueWrite(staleKey, staleStamp, staleSource, new int[512 * 512], null, true);
+                engine.versions.touch(new TerrainEngine.Key(owner, dim, -1, 16, -1, 0));
             } finally { ioHold.countDown(); }
             engine.flushResult();
             check(!Files.exists(staleSource.file()), "Touched tile must not persist stale pixels onto disk with a newer region stamp");
 
-            // Verify flatPixels stays bounded by its dynamic budget-based entry cap.
-            var cacheFlat = method(flatType, "cacheFlatTile", tileKeyType, long.class, long.class, long.class, int.class, int[].class, boolean.class, boolean.class, long[].class);
-            long epoch = engine.terrainEpoch();
-            long budgetBytes = (long) field(engine, "cpuBudget");
-            int expectedCap = (int) Math.max(16, Math.min(256, budgetBytes / (4L * 512 * 512 * 4L)));
-            int[] dummyPixels = new int[512 * 512];
-            for (int i = 0; i < expectedCap + 8; i++) {
-                var k = construct(tileKeyType, dim, -1, 0, 100 + i, 0, MAP_COLORS);
-                cacheFlat.invoke(flat, k, 1L, epoch, 0L, -1, dummyPixels, true, false, null);
-            }
-            var flatPixels = (moe.liar.yangworldmap.cache.CpuBudget.Pixels<?>) field(flat, "flatPixels");
-            check(flatPixels.size() <= expectedCap, "flatPixels cache enforces bounded entry cap (" + flatPixels.size() + " <= " + expectedCap + ")");
+            // Cache eviction is checked with lighting and stamps in TerrainLifecycleVerification.
         }
         verifyBlockColorLightingAndOverlays();
         verifyColumnScannerHelpers();
@@ -1441,159 +1506,132 @@ final class TerrainVerification {
             engine.activate(owner, dim);
             engine.column(dim, -1, -1, 0);
             engine.flushResult();
-            var regionKey = construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, -1, 0);
-            Object rd = ((Map<Object, Object>) field(engine, "regions")).get(regionKey);
-            Object rdCols = field(rd, "columns");
-            Class<?> colType = Class.forName("moe.liar.yangworldmap.terrain.MapColumn");
-            var colCtor = colType.getDeclaredConstructor(int.class, int.class, int.class, String.class, String.class,
-                    int.class, int.class, long.class, int.class, String.class, int.class, int.class, int.class, String.class, int.class, int.class);
-            colCtor.setAccessible(true);
-            var put = method(rdCols.getClass(), "put", int.class, colType);
-            var idx = method(TerrainEngine.class, "index", int.class, int.class);
-            put.invoke(rdCols, (int) idx.invoke(null, -1, 0),
-                    colCtor.newInstance(-1, 0, 68, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
+            var regionKey = new TerrainEngine.Key(owner, dim, -1, 16, -1, 0);
+            var rd = engine.regions.get(regionKey);
+            rd.columns.put(TerrainEngine.index(-1, 0),
+                    new MapColumn(-1, 0, 68, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
 
-            var worker = (java.util.concurrent.ExecutorService) field(engine, "worker");
-            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Object flat = field(engine, "flatTiles");
-            Class<?> flatType = flat.getClass();
-            var requestTile = method(flatType, "requestTile", tileKeyType, TerrainEngine.ViewRequest.class, long.class);
-            var tileStamp = method(TerrainEngine.class, "tileStamp", tileKeyType);
-            var flatTileSource = method(flatType, "flatTileSource", tileKeyType);
-            Queue<Object> readyTiles = (Queue<Object>) field(flat, "readyTiles");
-            Map<Object, Object> flatMeta = (Map<Object, Object>) field(flat, "flatPixelMeta");
-            Object cacheKey = construct(tileKeyType, dim, -1, 0, -1, 0, dayReq.cacheKey());
-            var source = (TerrainEngine.TileSource) flatTileSource.invoke(flat, cacheKey);
+            var worker = engine.worker;
+            var flat = engine.flatTiles;
+            var readyTiles = flat.readyTiles;
+            var flatMeta = flat.cache.entries;
+            var cacheKey = new TileKey(dim, -1, 0, -1, 0, dayReq.cacheKey());
+            var source = FlatTileBuilder.source(engine,cacheKey);
 
-            long stamp = (long) tileStamp.invoke(engine, cacheKey);
-            requestTile.invoke(flat, cacheKey, dayReq, stamp);
+            long stamp = engine.tileStamp(cacheKey);
+            flat.requestTile(cacheKey, dayReq, stamp);
             worker.submit(() -> {}).get();
             engine.flushResult();
             var savedDay = engine.readRenderTile(source);
             check(savedDay != null && savedDay.current(), "Daytime canonical tile persists on disk");
-            int dayPixel = savedDay.pixels()[0 * 512 + 511];
+            int dayPixel = savedDay.pixels()[511];
             readyTiles.clear();
 
             // Step 1: With textures & regions empty, a cold night request relights directly from the v5 .tile disk cache.
-            ((Map<?, ?>) field(engine, "regions")).clear();
-            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+            engine.regions.clear();
+            flat.cache.entries.clear();
             method(TerrainEngine.class, "publishTerrain").invoke(engine);
-            requestTile.invoke(flat, cacheKey, nightReq, stamp);
+            flat.requestTile(cacheKey, nightReq, stamp);
             worker.submit(() -> {}).get();
-            Object directNightTile = readyTiles.poll();
-            check(directNightTile != null && (int) field(directNightTile, "lightingLevel") == 4 && !(boolean) field(directNightTile, "needsRefresh"),
+            var directNightTile = readyTiles.poll();
+            check(directNightTile != null && directNightTile.lightingLevel() == 4 && !directNightTile.needsRefresh(),
                     "Cold night request relights directly from v5 .tile cache with needsRefresh=false");
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+            check(engine.regions.isEmpty(),
                     "Cold night v5 .tile relight does not reload raw .ywm regions");
-            int coldNightPixel = ((int[]) field(directNightTile, "pixels"))[0 * 512 + 511];
+            int coldNightPixel = directNightTile.pixels()[511];
             check((dayPixel & 255) > (coldNightPixel & 255), "Direct v5 disk night tile darkens unlit stone");
             readyTiles.clear();
 
             // Step 2: Once TextureEntry is resident, follow-up night request renders night colors in-place in the same cache slot.
-            Class<?> texEntryType = Class.forName("moe.liar.yangworldmap.terrain.FlatTilePipeline$TextureEntry");
-            var texCtor = texEntryType.getDeclaredConstructor(net.minecraft.resources.Identifier.class, long.class, long.class,
-                    moe.liar.yangworldmap.client.platform.DynamicMapTexture.class, Object.class);
-            texCtor.setAccessible(true);
-            var residentEntry = texCtor.newInstance(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_lighting"), stamp, 1L, null, new Object());
-            Map<Object, Object> textures = (Map<Object, Object>) field(flat, "textures");
+            var residentEntry = new TextureEntry(net.minecraft.resources.Identifier.fromNamespaceAndPath("yangworldmap", "test_lighting"), stamp, 1L, null, new Object());
+            var textures = flat.textures;
             textures.put(cacheKey, residentEntry);
             try {
-                requestTile.invoke(flat, cacheKey, nightReq, stamp);
+                flat.requestTile(cacheKey, nightReq, stamp);
                 worker.submit(() -> {}).get();
                 engine.flushResult();
-                Object nightTile = readyTiles.poll();
-                check(nightTile != null && (int) field(nightTile, "lightingLevel") == 4,
+                var nightTile = readyTiles.poll();
+                check(nightTile != null && nightTile.lightingLevel() == 4,
                         "Resident slot night request emits recolored night tile");
-                int nightPixel = ((int[]) field(nightTile, "pixels"))[0 * 512 + 511];
+                int nightPixel = nightTile.pixels()[511];
                 check((dayPixel & 255) > (nightPixel & 255), "Shared-slot night tile darkens unlit stone");
                 check(flatMeta.size() == 1, "Day/night transitions reuse 1 cache slot instead of creating duplicates (" + flatMeta.size() + ")");
                 var persistedAfterNight = engine.readRenderTile(source);
-                check(persistedAfterNight != null && persistedAfterNight.pixels()[0 * 512 + 511] == dayPixel,
+                check(persistedAfterNight != null && persistedAfterNight.pixels()[511] == dayPixel,
                         "Non-canonical night pass does not overwrite canonical daytime disk tile");
 
                 // Step 2b: Night -> Day transition restores canonical daytime disk tile even with regions evicted.
-                var lightingField = texEntryType.getDeclaredField("lightingLevel");
-                lightingField.setAccessible(true);
-                lightingField.setInt(residentEntry, 4);
-                ((Map<?, ?>) field(engine, "regions")).clear();
-                method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+                residentEntry.lightingLevel = 4;
+                engine.regions.clear();
+                flat.cache.entries.clear();
                 method(TerrainEngine.class, "publishTerrain").invoke(engine);
-                requestTile.invoke(flat, cacheKey, dayReq, stamp);
+                flat.requestTile(cacheKey, dayReq, stamp);
                 worker.submit(() -> {}).get();
-                Object restoredDay = readyTiles.poll();
-                check(restoredDay != null && (int) field(restoredDay, "lightingLevel") == 15
-                        && !(boolean) field(restoredDay, "needsRefresh"),
+                var restoredDay = readyTiles.poll();
+                check(restoredDay != null && restoredDay.lightingLevel() == 15
+                        && !restoredDay.needsRefresh(),
                         "Night->Day transition restores canonical daytime tile from disk");
-                check(((int[]) field(restoredDay, "pixels"))[0 * 512 + 511] == dayPixel,
+                check(restoredDay.pixels()[511] == dayPixel,
                         "Restored daytime tile matches original daytime pixel");
-                check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+                check(engine.regions.isEmpty(),
                         "Night->Day canonical disk restore does not reload raw .ywm regions");
 
                 // Step 3: Multi-bucket transition across 4 regions (0,0)..(1,1), stale readyTiles non-blocking, and lod=1 downsample.
-                var regionsMap = (Map<Object, Object>) field(engine, "regions");
-                Class<?> regionDataType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$RegionData");
-                var regionDataCtor = regionDataType.getDeclaredConstructor();
-                regionDataCtor.setAccessible(true);
-                var touchTilesMethod = method(TerrainEngine.class, "touchTiles", regionKey.getClass());
-                List<Object> lod0Keys = new ArrayList<>();
+                List<TileKey> lod0Keys = new ArrayList<>();
                 for (int rz = 0; rz <= 1; rz++) {
                     for (int rx = 0; rx <= 1; rx++) {
-                        var rk = construct(regionKey.getClass(), owner, dim, -1, 16, rx, rz);
-                        Object reg = regionDataCtor.newInstance();
-                        Object cols = field(reg, "columns");
+                        var rk = new TerrainEngine.Key(owner, dim, -1, 16, rx, rz);
+                        var reg = new TerrainEngine.RegionData();
                         int bx = rx * 512, bz = rz * 512;
-                        put.invoke(cols, (int) idx.invoke(null, bx, bz),
-                                colCtor.newInstance(bx, bz, 68, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
-                        ((long[]) field(reg, "chunkRevisions"))[0] = 1L;
-                        var dirtyField = regionDataType.getDeclaredField("dirty");
-                        var revField = regionDataType.getDeclaredField("revision");
-                        dirtyField.setAccessible(true); revField.setAccessible(true);
-                        dirtyField.setBoolean(reg, true);
-                        revField.setLong(reg, 1L);
-                        regionsMap.put(rk, reg);
-                        touchTilesMethod.invoke(engine, rk);
-                        Object tk = construct(tileKeyType, dim, -1, 0, rx, rz, dayReq.cacheKey());
+                        reg.columns.put(TerrainEngine.index(bx, bz),
+                                new MapColumn(bx, bz, 68, "minecraft:stone", "minecraft:plains", 0, 0, 100L, 0xffc0c0c0, "minecraft:stone", 0xc0c0c0, 0x334455, 0xc0c0c0, "stone", 0xffffff, 0));
+                        reg.chunkRevisions[0] = 1L;
+                        reg.dirty = true;
+                        reg.revision = 1L;
+                        engine.regions.put(rk, reg);
+                        engine.versions.touch(rk);
+                        var tk = new TileKey(dim, -1, 0, rx, rz, dayReq.cacheKey());
                         lod0Keys.add(tk);
                         textures.put(tk, residentEntry);
                     }
                 }
                 // Warm daytime across all 4 tiles, then transition 15 -> 12 -> 9 -> 6 -> 4 without clearing textures.
                 int[] buckets = {15, 12, 9, 6, 4};
-                Map<Object, Integer> daySamples = new HashMap<>();
+                Map<TileKey, Integer> daySamples = new HashMap<>();
                 for (int bucket : buckets) {
                     var req = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, bucket);
                     readyTiles.clear();
-                    for (Object tk : lod0Keys) {
-                        long st = (long) tileStamp.invoke(engine, tk);
-                        requestTile.invoke(flat, tk, req, st);
+                    for (var tk : lod0Keys) {
+                        long st = engine.tileStamp(tk);
+                        flat.requestTile(tk, req, st);
                         worker.submit(() -> {}).get();
-                        Object tp = readyTiles.poll();
-                        check(tp != null && (int) field(tp, "lightingLevel") == bucket,
+                        var tp = readyTiles.poll();
+                        check(tp != null && tp.lightingLevel() == bucket,
                                 "Bucket " + bucket + " emits matching lightingLevel for " + tk);
-                        int px = ((int[]) field(tp, "pixels"))[0];
+                        int px = tp.pixels()[0];
                         if (bucket == 15) daySamples.put(tk, px);
                         else if (bucket == 4) check((daySamples.get(tk) & 255) > (px & 255), "Every adjacent region darkens at night");
                     }
                 }
                 // Stale bucket in readyTiles must not block queueing the newer lighting bucket.
-                Object firstKey = lod0Keys.get(0);
-                long firstStamp = (long) tileStamp.invoke(engine, firstKey);
+                var firstKey = lod0Keys.get(0);
+                long firstStamp = engine.tileStamp(firstKey);
                 var dusk12 = new TerrainEngine.ViewRequest("map", "color", false, false, false, false, 12);
                 readyTiles.clear();
-                requestTile.invoke(flat, firstKey, dusk12, firstStamp);
+                flat.requestTile(firstKey, dusk12, firstStamp);
                 worker.submit(() -> {}).get();
                 check(readyTiles.size() == 1, "Queued dusk bucket 12 is waiting in readyTiles");
-                requestTile.invoke(flat, firstKey, nightReq, firstStamp);
+                flat.requestTile(firstKey, nightReq, firstStamp);
                 worker.submit(() -> {}).get();
                 check(readyTiles.size() == 2, "Pending dusk readyTile must not block newer night request for same slot");
                 // LOD 1 parent spanning (0,0)..(1,1) downsamples cleanly at night bucket 4.
-                Object lod1Key = construct(tileKeyType, dim, -1, 1, 0, 0, dayReq.cacheKey());
+                var lod1Key = new TileKey(dim, -1, 1, 0, 0, dayReq.cacheKey());
                 textures.put(lod1Key, residentEntry);
                 readyTiles.clear();
-                requestTile.invoke(flat, lod1Key, nightReq, (long) tileStamp.invoke(engine, lod1Key));
+                flat.requestTile(lod1Key, nightReq, engine.tileStamp(lod1Key));
                 worker.submit(() -> {}).get();
-                Object lod1Tile = readyTiles.poll();
-                check(lod1Tile != null && (int) field(lod1Tile, "lightingLevel") == 4,
+                var lod1Tile = readyTiles.poll();
+                check(lod1Tile != null && lod1Tile.lightingLevel() == 4,
                         "LOD 1 downsampled tile also picks up night bucket 4");
             } finally {
                 textures.clear();
@@ -1610,61 +1648,59 @@ final class TerrainVerification {
             engine.activate(owner, dim);
             engine.column(dim, -1, -1, 0);
             engine.flushResult();
-            var regionKey = construct(Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"), owner, dim, -1, 16, -1, 0);
-            Object rd = ((Map<Object, Object>) field(engine, "regions")).get(regionKey);
-            Object rdCols = field(rd, "columns");
-            Class<?> colType = Class.forName("moe.liar.yangworldmap.terrain.MapColumn");
-            var colCtor = colType.getDeclaredConstructor(int.class, int.class, int.class, String.class, String.class,
-                    int.class, int.class, long.class, int.class, String.class, int.class, int.class, int.class, String.class, int.class, int.class);
-            colCtor.setAccessible(true);
-            var put = method(rdCols.getClass(), "put", int.class, colType);
-            var idx = method(TerrainEngine.class, "index", int.class, int.class);
-            put.invoke(rdCols, (int) idx.invoke(null, -512, 0),
-                    colCtor.newInstance(-512, 0, 68, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff224466, "minecraft:stone", 0x224466, 0x334455, 0x224466, "stone", 0xffffff, 0));
+            var regionKey = new TerrainEngine.Key(owner, dim, -1, 16, -1, 0);
+            var rd = engine.regions.get(regionKey);
+            rd.columns.put(TerrainEngine.index(-512, 0),
+                    new MapColumn(-512, 0, 68, "minecraft:stone", "minecraft:plains", 0, 15, 100L, 0xff224466, "minecraft:stone", 0x224466, 0x334455, 0x224466, "stone", 0xffffff, 0));
 
-            var worker = (java.util.concurrent.ExecutorService) field(engine, "worker");
-            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Object flat = field(engine, "flatTiles");
-            Class<?> flatType = flat.getClass();
-            var requestTile = method(flatType, "requestTile", tileKeyType, long.class);
-            var tileStamp = method(TerrainEngine.class, "tileStamp", tileKeyType);
-            Queue<Object> readyTiles = (Queue<Object>) field(flat, "readyTiles");
-            Object key = construct(tileKeyType, dim, -1, 0, -1, 0, MAP_COLORS);
+            var worker = engine.worker;
+            var flat = engine.flatTiles;
+            var readyTiles = flat.readyTiles;
+            var key = new TileKey(dim, -1, 0, -1, 0, MAP_COLORS);
 
-            long stamp1 = (long) tileStamp.invoke(engine, key);
-            requestTile.invoke(flat, key, stamp1);
+            // Cross both a chunk edge and the boundary between snapshot strips.
+            for (int z = 13; z < 20; z++) for (int x = -260; x < -249; x++) {
+                if (Math.floorMod(x + z, 7) == 0) continue;
+                int depth = (x & 3) - 1;
+                int rgb = z % 3 == 0 ? 0x809060 : 0x445566;
+                rd.columns.put(TerrainEngine.index(x, z),
+                        new MapColumn(x, z, 65 + (x & 1) + z % 5, "minecraft:stone", "minecraft:plains", depth,
+                                15, 100L, 0xff000000 | rgb, "minecraft:stone", rgb, 0x3366bb, rgb, "stone", 0xffffff, 0));
+            }
+            long stamp1 = engine.tileStamp(key);
+            flat.requestTile(key, MAP_COLORS, stamp1);
             worker.submit(() -> {}).get();
+            int[] surface = readyTiles.element().pixels();
+            for (int z = 13; z < 20; z++) for (int x = -260; x < -249; x++) {
+                var reference = engine.column(dim, -1, x, z, MAP_COLORS);
+                check(surface[z * 512 + x + 512] == (reference == null ? 0 : reference.color()),
+                        "Surface shading agrees with individual column rendering at " + x + "," + z);
+            }
             readyTiles.clear();
 
             // Mutate only chunk (-1, 0) [local chunk 31, row 0 -> sub-tile (7, 0)].
-            put.invoke(rdCols, (int) idx.invoke(null, -1, 0),
-                    colCtor.newInstance(-1, 0, 90, "minecraft:gold_block", "minecraft:plains", 0, 15, 200L, 0xffffd700, "minecraft:gold_block", 0xffd700, 0x334455, 0xffd700, "gold_block", 0xffffff, 0));
-            long[] chunkRevs = (long[]) field(rd, "chunkRevisions");
-            chunkRevs[31] += 10;
-            var rdRevField = rd.getClass().getDeclaredField("revision");
-            rdRevField.setAccessible(true);
-            rdRevField.setLong(rd, rdRevField.getLong(rd) + 1);
-            method(TerrainEngine.class, "touchTiles", Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"))
-                    .invoke(engine, regionKey);
-            long stamp2 = (long) tileStamp.invoke(engine, key);
-            requestTile.invoke(flat, key, stamp2);
+            rd.columns.put(TerrainEngine.index(-1, 0),
+                    new MapColumn(-1, 0, 90, "minecraft:gold_block", "minecraft:plains", 0, 15, 200L, 0xffffd700, "minecraft:gold_block", 0xffd700, 0x334455, 0xffd700, "gold_block", 0xffffff, 0));
+            rd.chunkRevisions[31] += 10;
+            rd.revision++;
+            engine.versions.touch(regionKey);
+            long stamp2 = engine.tileStamp(key);
+            flat.requestTile(key, MAP_COLORS, stamp2);
             worker.submit(() -> {}).get();
-            long skipped = (long) method(flatType, "subTilesSkipped").invoke(flat);
+            long skipped = flat.cache.skipped.get();
             check(skipped >= 60, "Incremental LOD 0 re-color skips untouched 64x64 sub-tiles (" + skipped + ")");
-            Object incTile = null;
-            for (Object tp : readyTiles) incTile = tp;
+            var incTile = readyTiles.poll();
             check(incTile != null, "Incremental build emits updated tile pixels");
-            int[] incPixels = (int[]) field(incTile, "pixels");
+            int[] incPixels = incTile.pixels();
 
             // Compare bit-for-bit against a fresh full rebuild with flatPixelCache cleared.
             readyTiles.clear();
-            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
-            rdRevField.setLong(rd, rdRevField.getLong(rd) + 1);
-            requestTile.invoke(flat, key, stamp2);
+            flat.cache.entries.clear();
+            rd.revision++;
+            flat.requestTile(key, MAP_COLORS, stamp2);
             worker.submit(() -> {}).get();
-            Object fullTile = null;
-            for (Object tp : readyTiles) fullTile = tp;
-            check(fullTile != null && Arrays.equals(incPixels, (int[]) field(fullTile, "pixels")),
+            var fullTile = readyTiles.poll();
+            check(fullTile != null && Arrays.equals(incPixels, fullTile.pixels()),
                     "Incremental 64x64 patch produces bit-exact output matching full rebuild");
         }
     }
@@ -1793,7 +1829,7 @@ final class TerrainVerification {
             engine.setDiskWrites(true);
             engine.flushResult();
             engine.column(dim, -1, -32, 0);
-            ((java.util.concurrent.ExecutorService) field(engine, "worker")).submit(() -> {}).get();
+            (engine.worker).submit(() -> {}).get();
             check(engine.cachedHeight(dim, -1, -32, 0) != null, "Session-only clearChunks is discarded when disk writes re-enable");
         }
     }
@@ -1953,59 +1989,50 @@ final class TerrainVerification {
         }
         try (TerrainEngine engine = new TerrainEngine(root)) {
             engine.activate(owner, dim);
-            var worker = (java.util.concurrent.ExecutorService) field(engine, "worker");
-            var tileKeyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$TileKey");
-            Object flat = field(engine, "flatTiles");
-            Class<?> flatType = flat.getClass();
-            var requestTile = method(flatType, "requestTile", tileKeyType, TerrainEngine.ViewRequest.class, long.class);
-            var tileStamp = method(TerrainEngine.class, "tileStamp", tileKeyType);
-            Queue<Object> readyTiles = (Queue<Object>) field(flat, "readyTiles");
+            var worker = engine.worker;
+            var flat = engine.flatTiles;
+            var readyTiles = flat.readyTiles;
             var nightReq = new TerrainEngine.ViewRequest("map", "color", false, false, false, true, 4);
             for (int rx = 0; rx <= 1; rx++) {
-                Object ck = construct(tileKeyType, dim, -1, 0, rx, 0, nightReq.cacheKey(0));
-                requestTile.invoke(flat, ck, nightReq, (long) tileStamp.invoke(engine, ck));
+                var ck = new TileKey(dim, -1, 0, rx, 0, nightReq.cacheKey(0));
+                flat.requestTile(ck, nightReq, engine.tileStamp(ck));
             }
             worker.submit(() -> {}).get();
             engine.flushResult(); // Persist v5 LOD 0 tiles written even at night!
             readyTiles.clear();
-            ((Map<?, ?>) field(engine, "regions")).clear();
-            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
+            engine.regions.clear();
+            flat.cache.entries.clear();
             method(TerrainEngine.class, "publishTerrain").invoke(engine);
             // Keep raw .ywm files for stamp verification, and assert regions stays EMPTY while LOD 1 & LOD 2 read purely from disk .tile v5.
-            Object lod1Key = construct(tileKeyType, dim, -1, 1, 0, 0, nightReq.cacheKey());
-            requestTile.invoke(flat, lod1Key, nightReq, (long) tileStamp.invoke(engine, lod1Key));
+            var lod1Key = new TileKey(dim, -1, 1, 0, 0, nightReq.cacheKey());
+            flat.requestTile(lod1Key, nightReq, engine.tileStamp(lod1Key));
             worker.submit(() -> {}).get();
             engine.flushResult();
-            Object lod1Tile = readyTiles.poll();
-            check(lod1Tile != null && (boolean) field(lod1Tile, "any") && (int) field(lod1Tile, "lightingLevel") == 4,
+            var lod1Tile = readyTiles.poll();
+            check(lod1Tile != null && lod1Tile.any() && lod1Tile.lightingLevel() == 4,
                     "Disk-backed LOD 1 pyramid builds cleanly from v5 LOD 0 night tiles");
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+            check(engine.regions.isEmpty(),
                     "LOD 1 pyramid never decodes raw .ywm regions when v5 child tiles exist on disk");
             readyTiles.clear();
-            method(TerrainEngine.class, "clearFlatPixelCache").invoke(engine);
-            Object lod2Key = construct(tileKeyType, dim, -1, 2, 0, 0, nightReq.cacheKey());
-            requestTile.invoke(flat, lod2Key, nightReq, (long) tileStamp.invoke(engine, lod2Key));
+            flat.cache.entries.clear();
+            var lod2Key = new TileKey(dim, -1, 2, 0, 0, nightReq.cacheKey());
+            flat.requestTile(lod2Key, nightReq, engine.tileStamp(lod2Key));
             worker.submit(() -> {}).get();
-            Object lod2Tile = readyTiles.poll();
-            check(lod2Tile != null && (boolean) field(lod2Tile, "any") && (int) field(lod2Tile, "lightingLevel") == 4,
+            var lod2Tile = readyTiles.poll();
+            check(lod2Tile != null && lod2Tile.any() && lod2Tile.lightingLevel() == 4,
                     "Disk-backed LOD 2 pyramid builds cleanly from v5 LOD 1 tile");
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(),
+            check(engine.regions.isEmpty(),
                     "LOD 2 pyramid never decodes raw .ywm regions when v5 child tile exists on disk");
 
             // 5. Cooperative pyramid yields cleanly (returns partial empty sentinel instead of null) when a non-empty child needs a cold build and coldBudget == 0.
             Files.copy(dir.resolve("0_0.ywm"), dir.resolve("4_0.ywm"));
-            method(TerrainEngine.class, "clearPendingTileWrites").invoke(engine); // clears DirIndex so 4_0.ywm is discovered
-            var buildPyramid = method(flatType, "buildPyramidFlatTile",
-                    tileKeyType, TerrainEngine.ViewRequest.class, String.class, int.class,
-                    long.class, long.class, long.class, boolean.class, boolean.class, boolean.class, int[].class);
-            long gen = ((java.util.concurrent.atomic.AtomicLong) field(engine, "generation")).get();
-            long epoch = engine.terrainEpoch();
-            long cStamp = (long) field(engine, "colorStamp");
-            Object coldLod2 = construct(tileKeyType, dim, -1, 2, 1, 0, nightReq.cacheKey(2));
-            Object yielded = buildPyramid.invoke(flat, coldLod2, nightReq, owner, 16, gen, epoch, cStamp, false, true, false, new int[]{0});
-            check(yielded != null && (boolean) field(yielded, "partial") && !(boolean) field(yielded, "any"),
-                    "Cooperative LOD >= 2 pyramid yields partial empty sentinel instead of discarding sibling quadrants");
-            check(((Map<?, ?>) field(engine, "regions")).isEmpty(), "Cooperative yield did not decode raw .ywm region when coldBudget == 0");
+            engine.renderTileCache.clearPendingWrites(); // Rediscover the new region in the directory index.
+            var session = new FlatTileBuilder.Session(owner, 16, engine.generation.get(), engine.terrainEpoch());
+            var cold = new TerrainEngine.TileKey(dim, -1, 2, 1, 0, nightReq.cacheKey(2));
+            var builder = new FlatTileBuilder(engine, flat.cache, session, nightReq, FlatTileBuilder.Mode.CACHE_ONLY);
+            var yielded = builder.build(cold, engine.tileStamp(cold));
+            check(yielded.partial() && !yielded.hasPixels(), "Missing cached quadrants are partial, never known-empty");
+            check(engine.regions.isEmpty(), "Cache-only previews do not decode raw regions");
 
             // 6. Verify legacy v3 file backward-compatibility read AND v4 compact round-trip + hierarchical LOD 2 stamp update.
             Path v3File = root.resolve("legacy_v3_0_0.ywm");
@@ -2038,7 +2065,7 @@ final class TerrainVerification {
             var invalidateMethod = method(Class.forName("moe.liar.yangworldmap.terrain.RenderTileDiskCache"), "invalidateRegion",
                     Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key"));
             var keyType = Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
-            invalidateMethod.invoke(field(engine, "renderTileCache"), construct(keyType, owner, dim, -1, 16, 2, 2));
+            invalidateMethod.invoke(engine.renderTileCache, construct(keyType, owner, dim, -1, 16, 2, 2));
             var stampAfter = engine.renderTileSourceStamp(lod2Source);
             check(stampAfter.revision() != stampBefore.revision(), "Hierarchical LOD 2 stamp updates when a child region is invalidated");
 
@@ -2087,7 +2114,7 @@ final class TerrainVerification {
             var westBorderSrc = engine.renderTileSource("flat", dim, -1, "westborder", nightReq, 2, 0, 0, -1, 0, 0, 63 * 512);
             var wbBefore = engine.renderTileSourceStamp(westBorderSrc);
             Files.copy(dir.resolve("0_0.ywm"), dir.resolve("-1_2.ywm"));
-            invalidateMethod.invoke(field(engine, "renderTileCache"), construct(keyType, owner, dim, -1, 16, -1, 2));
+            invalidateMethod.invoke(engine.renderTileCache, construct(keyType, owner, dim, -1, 16, -1, 2));
             var wbAfter = engine.renderTileSourceStamp(westBorderSrc);
             check(wbAfter.revision() != wbBefore.revision(), "Hierarchical stamp includes west neighbor row (-1, 2) when xSpan < zSpan");
 

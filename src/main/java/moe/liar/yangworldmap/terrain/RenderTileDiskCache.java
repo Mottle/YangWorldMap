@@ -88,6 +88,13 @@ final class RenderTileDiskCache {
         }
     }
 
+    boolean enabled() { return enabled; }
+    // LOD 0 has a different coverage key, so only pyramid levels share this variant directory.
+    boolean hasPyramidLevel(TileSource source, int lod) {
+        return enabled && source.epoch() == engine.renderEpoch && lod > 0
+                && Files.isDirectory(source.file().getParent().resolveSibling(Integer.toString(lod)));
+    }
+
     private boolean writable() { return enabled && engine.diskWrites && !engine.closed; }
     private boolean writable(TileSource source) {
         return writable() && !source.instance().isEmpty() && source.epoch() == engine.renderEpoch;
@@ -476,23 +483,6 @@ final class RenderTileDiskCache {
         }
         summaryCache.put(key, new SummaryCacheEntry(version, sumVer, revision));
         return revision;
-    }
-
-    /** In-process render invalidation only tracks actual changes, independent of region residency. */
-    long renderTileRevision(TileSource source) {
-        synchronized (engine.lock) {
-            long stamp = engine.colorStamp;
-            for (int z = Math.floorDiv(source.minZ(), TerrainFiles.REGION); z <= Math.floorDiv(source.maxZ(), TerrainFiles.REGION); z++) {
-                for (int x = Math.floorDiv(source.minX(), TerrainFiles.REGION); x <= Math.floorDiv(source.maxX(), TerrainFiles.REGION); x++) {
-                    stamp = Math.max(stamp, engine.flatTiles.lod0Stamp(source.dimension(), source.layer(), x, z));
-                }
-            }
-            return stamp;
-        }
-    }
-
-    void queueWrite(TileKey key, long buildRevision, TileSource source, int[] pixels, boolean current) {
-        queueWrite(key, buildRevision, source, pixels, null, current);
     }
 
     void queueWrite(TileKey key, long buildRevision, TileSource source, int[] pixels, byte[] lightMap, boolean current) {

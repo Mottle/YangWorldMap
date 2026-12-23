@@ -1,7 +1,6 @@
 package moe.liar.yangworldmap.cache;
 
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Shared retained CPU cache budget. Starts at zero until the terrain owner joins accounting. */
@@ -76,56 +75,5 @@ public final class CpuBudget {
         long before = used;
         best.evict.run();
         return used < before || !ENTRIES.containsKey(victim);
-    }
-
-    /** Thread-safe LRU of pixel arrays; close releases all references and reservations. */
-    public static final class Pixels<K> implements AutoCloseable {
-        private final LinkedHashMap<K, int[]> values = new LinkedHashMap<>(32, .75f, true);
-        private boolean closed;
-        public int[] get(K key) {
-            synchronized (CpuBudget.class) {
-                int[] value = values.get(key);
-                if (value != null) touch(this);
-                return value;
-            }
-        }
-        public boolean put(K key, int[] value) {
-            if (key == null || value == null || value.length == 0) throw new IllegalArgumentException();
-            synchronized (CpuBudget.class) {
-                if (closed) return false;
-                int[] previous = values.remove(key);
-                if (previous != null) subtract((long)previous.length * Integer.BYTES);
-                long bytes = bytes() + (long)value.length * Integer.BYTES;
-                while (!reserve(this, bytes, this::evictOne)) {
-                    if (values.isEmpty()) return false;
-                    evictOne(); bytes = bytes() + (long)value.length * Integer.BYTES;
-                }
-                values.put(key, value);
-                return true;
-            }
-        }
-        private long bytes() { long n = 0; for (int[] value : values.values()) n += (long)value.length * Integer.BYTES; return n; }
-        private void subtract(long bytes) {
-            Entry e = ENTRIES.get(this);
-            if (e != null) { e.bytes -= bytes; used -= bytes; if (e.bytes == 0) ENTRIES.remove(this); settle(); }
-        }
-        private void evictOne() {
-            var it = values.entrySet().iterator();
-            if (it.hasNext()) { int[] value = it.next().getValue(); it.remove(); subtract((long)value.length * Integer.BYTES); }
-        }
-        public int size() { synchronized (CpuBudget.class) { return values.size(); } }
-        public void remove(K key) {
-            synchronized (CpuBudget.class) {
-                int[] previous = values.remove(key);
-                if (previous != null) subtract((long) previous.length * Integer.BYTES);
-            }
-        }
-        public void trimTo(int maxEntries) {
-            synchronized (CpuBudget.class) {
-                while (values.size() > Math.max(0, maxEntries)) evictOne();
-            }
-        }
-        public void clear() { synchronized (CpuBudget.class) { values.clear(); release(this); } }
-        @Override public void close() { synchronized (CpuBudget.class) { closed = true; clear(); } }
     }
 }

@@ -121,14 +121,27 @@ public final class TerrainEngine implements AutoCloseable {
     public MapFrameBudget frameBudget() { return frameBudget; }
     public void setPersistentRenderCache(boolean enabled) { renderTileCache.setEnabled(enabled); }
     private final TerrainIsoQueries isoQueries = new TerrainIsoQueries(this);
-    private void clearFlatPixelCache() { flatTiles.clearFlatPixelCache(); }
     private void clearPendingTileWrites() { renderTileCache.clearPendingWrites(); }
-    /** Content stamp per tile area (any view request); a tile is current when built at or after this stamp. */
-    record TileArea(String dimension, int layer, int lod, int x, int z) { }
-    long colorStamp;
-    /** Marks every LOD tile showing this region stale; east and south neighbours shade against it. */
-    private void touchTiles(Key k) { flatTiles.touchTiles(k); }
-    long tileStamp(TileKey key) { return flatTiles.tileStamp(key); }
+    final TileVersions versions = new TileVersions();
+    private void touchTiles(Key key) { versions.touch(key); }
+    long tileStamp(TileKey key) { synchronized (lock) { return versions.stamp(key); } }
+    long currentColorStamp() { synchronized (lock) { return versions.colors(); } }
+    boolean tileBlockedByLoadFault(TileKey tile) {
+        synchronized (lock) {
+            if (loadFaults.isEmpty()) return false;
+            int span = 1 << tile.lod();
+            int minX = tile.x() * span, minZ = tile.z() * span;
+            boolean shaded = tile.request().shading() || tile.request().contours();
+            for (Key key : loadFaults.keySet()) {
+                if (!key.instance().equals(instance) || !key.dimension().equals(tile.dimension())
+                        || key.layer() != tile.layer() || key.height() != layerHeight) continue;
+                boolean insideX = key.rx() >= minX && key.rx() < minX + span;
+                boolean insideZ = key.rz() >= minZ && key.rz() < minZ + span;
+                if (insideX && insideZ || shaded && (insideX && key.rz() == minZ - 1 || insideZ && key.rx() == minX - 1)) return true;
+            }
+            return false;
+        }
+    }
     final AtomicLong generation = new AtomicLong();
     volatile long renderEpoch;
     public long terrainEpoch() { return renderEpoch; }
@@ -212,7 +225,7 @@ public final class TerrainEngine implements AutoCloseable {
         regionRevisions.clear();
         if (clearAllMetadata) metadata.clearAll(); else metadata.clearSummariesOnly();
         loading.clear(); failed.clear(); readOnly.clear();
-        flatTiles.clearOnReset();
+        versions.reset();
         flatTiles.clearFlatTileState();
     }
     public void activate(String instance, String dimension) { activateResult(instance, dimension); }
@@ -396,7 +409,7 @@ public final class TerrainEngine implements AutoCloseable {
                     publishTerrain();
                     availability.clear(); metadata.clearSummariesNoLoading(); regionRevisions.clear();
                     clearBackfillPresence();
-                    flatTiles.invalidateEmptyAndColors();
+                    versions.reset();
                     if (!saveFailed) memoryPaused = false;
                     revision++;
                     message = translate("session_discarded");
@@ -840,7 +853,7 @@ public final class TerrainEngine implements AutoCloseable {
 
     /** In-process render invalidation only tracks actual changes, independent of region residency. */
     public long renderTileRevision(TileSource source) {
-        return renderTileCache.renderTileRevision(source);
+        synchronized (lock) { return versions.stamp(source); }
     }
 
     public long renderRefreshNanos(String dim, int minX, int minZ, int maxX, int maxZ) {
@@ -1394,6 +1407,12 @@ public final class TerrainEngine implements AutoCloseable {
     static int index(int x, int z) { return Math.floorMod(z, REGION) * REGION + Math.floorMod(x, REGION); }
     static long pack(int x, int z) { return (long)x << 32 | (z & 0xffffffffL); }
 
+    /** Restore nearby surface previews on the worker. Uploads share the normal frame budget. */
+    public boolean preloadOverview(double x, double z, ViewRequest request) {
+        return !closed && !instance.isEmpty() && diskWrites && renderTileCache.enabled()
+                && flatTiles.preloadOverview(x, z, request);
+    }
+
     public List<MapTile> tiles(double minX, double minZ, double maxX, double maxZ, double pixelsPerBlock, int layer) {
         return tiles(dimension, minX, minZ, maxX, maxZ, pixelsPerBlock, layer);
     }
@@ -1426,10 +1445,10 @@ public final class TerrainEngine implements AutoCloseable {
             renderPackKey = packs;
             renderEpoch++;
             revision++;
-            flatTiles.recordColorInvalidation();
+            versions.invalidateColors();
         }
     }
-    private void invalidateColors() { flatTiles.invalidateColors(); }
+    private void invalidateColors() { synchronized (lock) { revision++; versions.invalidateColors(); } }
     private void releaseTextures() { flatTiles.releaseTextures(); }
     public CpuBudget.Usage cpuBudgetUsage() { return CpuBudget.usage(); }
     public String status() {

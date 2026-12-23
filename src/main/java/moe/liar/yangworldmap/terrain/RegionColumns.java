@@ -221,6 +221,17 @@ final class RegionColumns {
                     height, light, waterDepth, caveDepth, chunkRecordedAt, recordedAtOverrides, spans);
         }
 
+        // Flat maps need only the surface arrays, not per-column objects or vertical spans.
+        int height(int slot) { return height[slot]; }
+        int depth(int slot) { return waterDepth[slot]; }
+        int light(int slot) { return light[slot]; }
+        int material(int slot) { return matIdx[slot] & 0xffff; }
+        long presentWord(int word) { return present[word]; }
+        int slopeHeight(int slot, boolean bed, int fallback) {
+            if (!isPresent(present, slot)) return fallback;
+            return height[slot] - (bed ? Math.max(0, waterDepth[slot]) : 0);
+        }
+
         void forEach(Consumer<MapColumn> sink) {
             forEachPresent(present, si -> sink.accept(columnAt(si)));
         }

@@ -361,6 +361,18 @@ public final class BlockColors {
         return rgb;
     }
 
+    static int shade(int rgb, int delta, boolean water) {
+        if (delta == 0) return rgb;
+        if (water) return scale(rgb, 1.0 + Math.tanh(delta * 0.18) * 0.20);
+        return delta > 0 ? scale(rgb, 1.0 + Math.tanh(delta * 0.30) * 0.25)
+                : scale(rgb, 1.0 - Math.tanh(-delta * 0.32) * 0.34);
+    }
+
+    int surfaceRgb(MapColumn c, TerrainEngine.ViewRequest request) {
+        return resolveBaseRgb(c.underwaterBlock(), c.stateKey(), c.tintColor(), c.baseColor(), c.mapColor(),
+                c.waterDepth(), c.waterColor(), c.biome(), c.light(), c.height(), request, 0, 0);
+    }
+
     /** Final ARGB for one column without applying ambient/block lighting (for relightable caches). */
     int colorUnlit(MapColumn c, int layer, int layerHeight, TerrainEngine.ViewRequest request, Neighbors neighbors) {
         return colorUnlit(c, layer, layerHeight, request, neighbors, -64, 320);
@@ -391,15 +403,10 @@ public final class BlockColors {
                     int bed = c.height() - c.waterDepth();
                     int nBed = north == null ? bed : (north.waterDepth() > 0 ? north.height() - north.waterDepth() : north.height());
                     int wBed = west == null ? bed : (west.waterDepth() > 0 ? west.height() - west.waterDepth() : west.height());
-                    int bedDelta = (bed - nBed) + (bed - wBed);
-                    if (bedDelta != 0) rgb = scale(rgb, 1.0 + Math.tanh(bedDelta * 0.18) * 0.20);
+                    rgb = shade(rgb, (bed - nBed) + (bed - wBed), true);
                 } else {
                     int delta = (north == null ? 0 : c.height() - north.height()) + (west == null ? 0 : c.height() - west.height());
-                    if (delta > 0) {
-                        rgb = scale(rgb, 1.0 + Math.tanh(delta * 0.30) * 0.25);
-                    } else if (delta < 0) {
-                        rgb = scale(rgb, 1.0 - Math.tanh(-delta * 0.32) * 0.34);
-                    }
+                    rgb = shade(rgb, delta, false);
                 }
             }
             if (request.contours()) {
