@@ -31,6 +31,7 @@ public final class ClientContractVerification {
                 "TerrainEngine.MAX_SECTIONS must support tall worlds (256+ sections)");
         TerrainVerification.run();
         moe.liar.yangworldmap.client.JourneyPersistenceVerification.run();
+        moe.liar.yangworldmap.client.exploration.ExplorationExportVerification.run();
         checkPersistentRenderCache();
         checkFrameBudget();
         moe.liar.yangworldmap.terrain.ChunkSamplerVerification.main(args);

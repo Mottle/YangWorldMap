@@ -52,6 +52,7 @@ public final class MapClient implements ClientBridge {
     private final JourneyPersistence journeys;
     private final ProfileArchives archives;
     private final WaypointService waypointService;
+    private final JourneyActions journeyActions;
     private String dataError;
     private long waypointRevision;
     private String dimension = "minecraft:overworld", mode = "auto", connectionFingerprint = "";
@@ -91,6 +92,7 @@ public final class MapClient implements ClientBridge {
         terrain = new TerrainEngine(root);
         archives = new ProfileArchives(data, journeys, () -> dataError != null, terrain::flushResult);
         waypointService = new WaypointService(this);
+        journeyActions = new JourneyActions(this);
         identity = new WorldIdentity(data);
         identity.setNaming(m -> m.getSingleplayerServer() != null ? m.getSingleplayerServer().getWorldData().getLevelName()
                         : m.getCurrentServer() != null && m.getCurrentServer().name != null && !m.getCurrentServer().name.isBlank() ? m.getCurrentServer().name
@@ -137,9 +139,10 @@ public final class MapClient implements ClientBridge {
     public Navigation navigation() { return nav.navigation(); }
     public ProfileArchives archives() { return archives; }
     public WaypointService waypointService() { return waypointService; }
+    public JourneyActions journeyActions() { return journeyActions; }
     public List<Waypoint> waypoints() { return journeys.active().waypointView; }
     public List<WaypointManager.Group> groups() { return journeys.active().groupView; }
-    public List<Route> routes() { return mutableRoutes(); }
+    public List<Route> routes() { return journeys.active().routeView; }
     public Track track() { return journeys.active().track; }
     List<Waypoint> mutableWaypoints() { return journeys.active().points; }
     List<WaypointManager.Group> mutableGroups() { return journeys.active().groups; }

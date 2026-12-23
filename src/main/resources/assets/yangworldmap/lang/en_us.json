@@ -123,6 +123,7 @@
   "yangworldmap.ui.exploration.too_large": "Region is too large",
   "yangworldmap.ui.exploration.estimate": "Estimate",
   "yangworldmap.ui.exploration.invalid_bounds": "Invalid bounds",
+  "yangworldmap.ui.exploration.invalid_scale": "Invalid export scale",
   "yangworldmap.ui.exploration.exporting": "Exporting",
   "yangworldmap.ui.exploration.legend": "Legend",
   "yangworldmap.ui.exploration.chunk": "Chunk grid",

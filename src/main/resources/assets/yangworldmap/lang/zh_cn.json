@@ -123,6 +123,7 @@
   "yangworldmap.ui.exploration.too_large": "区域过大",
   "yangworldmap.ui.exploration.estimate": "估算",
   "yangworldmap.ui.exploration.invalid_bounds": "区域边界无效",
+  "yangworldmap.ui.exploration.invalid_scale": "无效的导出比例",
   "yangworldmap.ui.exploration.exporting": "正在导出",
   "yangworldmap.ui.exploration.legend": "图例",
   "yangworldmap.ui.exploration.chunk": "区块网格",
