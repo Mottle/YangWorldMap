@@ -264,9 +264,9 @@ final class TerrainVerification {
             ((Map<?,?>)field(engine,"regions")).clear();
             engine.onChunkLoaded(-1,0); engine.onChunkLoaded(32,0);
             long loaded=(-1L<<32), retained=(-2L<<32), other=(32L<<32);
-            Set<Long> dirty=(Set<Long>)field(engine,"dirtyChunks"); dirty.clear();
-            Set<Long> faults=(Set<Long>)field(engine,"chunkFaults"); faults.addAll(List.of(loaded,retained,other));
-            ((Map<Long,Object>)field(engine,"unloadedChunks")).put(retained,null);
+            Set<Long> dirty=moe.liar.yangworldmap.terrain.SchedulerTestAccess.dirty(engine); dirty.clear();
+            Set<Long> faults=moe.liar.yangworldmap.terrain.SchedulerTestAccess.faults(engine); faults.addAll(List.of(loaded,retained,other));
+            (moe.liar.yangworldmap.terrain.SchedulerTestAccess.retained(engine)).put(retained,null);
             Class<?> keyType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$Key");
             Object key=construct(keyType,instance,dim,-1,16,-1,0);
             Class<?> faultType=Class.forName("moe.liar.yangworldmap.terrain.TerrainEngine$LoadFault");
@@ -331,7 +331,7 @@ final class TerrainVerification {
             engine.setCacheBudgets(64,128);
             long p=(long)10<<32;
             engine.onChunkLoaded(10,0);
-            Set<Long> dirty=(Set<Long>)field(engine,"dirtyChunks");dirty.remove(p);
+            Set<Long> dirty=moe.liar.yangworldmap.terrain.SchedulerTestAccess.dirty(engine);dirty.remove(p);
             var defer=method(TerrainEngine.class,"deferChunk",long.class,boolean.class);
             var promote=method(TerrainEngine.class,"promoteDeferred",int.class,int.class,int.class);
             defer.invoke(engine,p,false);promote.invoke(engine,0,0,1);
@@ -339,11 +339,11 @@ final class TerrainVerification {
             promote.invoke(engine,9,0,1);check(dirty.remove(p),"Movement into radius queues the deferred loaded chunk");
             defer.invoke(engine,p,true);engine.onChunkLoaded(1,0);promote.invoke(engine,10,0,1);
             check(!dirty.contains(p)&&dirty.contains(1L<<32),"A backed-off failure does not block another nearby chunk");
-            ((Map<Long,Long>)field(engine,"deferredChunks")).put(p,0L);promote.invoke(engine,10,0,1);
+            (moe.liar.yangworldmap.terrain.SchedulerTestAccess.deferred(engine)).put(p,0L);promote.invoke(engine,10,0,1);
             check(dirty.contains(p),"Failed chunk returns to the queue after backoff");
 
-            Set<Long> chunkFaults=(Set<Long>)field(engine,"chunkFaults");
-            Map<Long,Object> retained=(Map<Long,Object>)field(engine,"unloadedChunks");
+            Set<Long> chunkFaults=moe.liar.yangworldmap.terrain.SchedulerTestAccess.faults(engine);
+            Map<Long,Object> retained=moe.liar.yangworldmap.terrain.SchedulerTestAccess.retained(engine);
             long retainedPos=25L<<32;
             retained.put(retainedPos,null);chunkFaults.add(retainedPos);
             engine.retryRegion(dimension,-1,0,0);

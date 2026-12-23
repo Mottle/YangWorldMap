@@ -64,10 +64,7 @@ final class ChunkSampler {
         SnapshotBuilder b = snapshotBuilder;
         snapshotBuilder = null;
         if (b != null) {
-            synchronized (engine.lock) {
-                engine.samplingChunks.remove(TerrainEngine.pack(b.cx, b.cz));
-                engine.deferChunk(TerrainEngine.pack(b.cx, b.cz), false);
-            }
+            engine.scheduler.cancelSample(TerrainEngine.pack(b.cx, b.cz));
         }
     }
 
@@ -103,94 +100,28 @@ final class ChunkSampler {
                 discoveredBatch[found++] = TerrainEngine.pack(cx, cz);
             }
         }
-        if (found > 0) {
-            synchronized (engine.lock) {
-                for (int i = 0; i < found; i++) {
-                    long pos = discoveredBatch[i];
-                    if (engine.loadedChunks.size() < TerrainEngine.MAX_CHUNKS
-                            && engine.loadedChunks.add(pos)
-                            && engine.canRecord()) {
-                        engine.enqueueChunk(pos);
-                    }
-                }
-            }
-        }
+        if (found > 0) engine.scheduler.discovered(discoveredBatch, found);
         if (discoveryIndex >= total) discoveryPending = false;
     }
 
     /** Copies chunk sections and block-light layers incrementally within a dynamic 0.5–1.5 ms per-tick budget. */
     void stepSampling(ClientLevel level, LocalPlayer player, int playerChunkX, int playerChunkZ) {
         if (!engine.recording || engine.memoryPaused) return;
-        int backlog;
-        synchronized (engine.lock) {
-            backlog = engine.dirtyChunks.size() + engine.unloadedChunks.size();
-        }
+        int backlog = engine.scheduler.backlogSize();
         long budgetNanos = backlog > 64 ? 1_500_000L : 500_000L;
         long deadline = System.nanoTime() + budgetNanos;
+        engine.scheduler.resetBatch();
         do {
             if (pendingSnapshots.get() >= 12) break;
             if (snapshotBuilder == null) {
-                Long pos;
-                // Nearest pending chunk first; prefer unloaded chunks when the retention buffer exceeds half capacity.
-                synchronized (engine.lock) {
-                    if (engine.dirtyChunks.isEmpty()) break;
-                    long now = System.nanoTime();
-                    if (engine.dirtyScanArmed && now - engine.nextDirtyScanAt < 0
-                            && playerChunkX == engine.lastDirtyScanX && playerChunkZ == engine.lastDirtyScanZ) {
-                        break;
-                    }
-                    boolean prioritizeUnloaded = engine.unloadedChunks.size() > TerrainEngine.MAX_UNLOADED / 2;
-                    long best = 0;
-                    long bestDistance = Long.MAX_VALUE;
-                    boolean bestUnloaded = false;
-                    long earliestReadyAt = 0;
-                    boolean hasCooldown = false;
-                    for (long candidate : engine.dirtyChunks) {
-                        long dx = (int) (candidate >> 32) - (long) playerChunkX;
-                        long dz = (int) candidate - (long) playerChunkZ;
-                        boolean isUnloaded = engine.unloadedChunks.containsKey(candidate);
-                        Long lastSample = engine.lastChunkSamples.get(candidate);
-                        if (lastSample != null && !isUnloaded) {
-                            long readyAt = lastSample + TerrainEngine.refreshNanos(16 * Math.max(Math.abs(dx), Math.abs(dz)));
-                            if (now - readyAt < 0) {
-                                if (!hasCooldown || readyAt - earliestReadyAt < 0) {
-                                    earliestReadyAt = readyAt;
-                                    hasCooldown = true;
-                                }
-                                continue;
-                            }
-                        }
-                        long distance = dx * dx + dz * dz;
-                        boolean better;
-                        if (prioritizeUnloaded && isUnloaded != bestUnloaded) {
-                            better = isUnloaded;
-                        } else {
-                            better = distance < bestDistance;
-                        }
-                        if (better) {
-                            bestDistance = distance;
-                            bestUnloaded = isUnloaded;
-                            best = candidate;
-                            if (distance == 0 && (!prioritizeUnloaded || isUnloaded)) break;
-                        }
-                    }
-                    if (bestDistance == Long.MAX_VALUE) {
-                        engine.nextDirtyScanAt = hasCooldown ? earliestReadyAt : now + TerrainEngine.refreshNanos(0);
-                        engine.dirtyScanArmed = true;
-                        engine.lastDirtyScanX = playerChunkX;
-                        engine.lastDirtyScanZ = playerChunkZ;
-                        break;
-                    }
-                    engine.dirtyScanArmed = false;
-                    pos = best;
-                    engine.dirtyChunks.remove(best);
-                }
+                Long pos = engine.scheduler.pick(playerChunkX, playerChunkZ, System.nanoTime());
+                if (pos == null) break;
                 int cx = (int) (pos >> 32);
                 int cz = (int) (long) pos;
                 LevelChunk chunk = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
                 boolean retained = false;
                 if (chunk == null) {
-                    synchronized (engine.lock) { chunk = engine.unloadedChunks.get(pos); }
+                    chunk = engine.scheduler.retained(pos);
                     retained = chunk != null;
                 }
                 int pcx = player.blockPosition().getX() >> 4;
@@ -212,8 +143,7 @@ final class ChunkSampler {
                         LOG.warn("Skipping chunk {}, {} with {} sections (limit {})", cx, cz, chunk.getSections().length, TerrainEngine.MAX_SECTIONS);
                     }
                     synchronized (engine.lock) {
-                        engine.unloadedChunks.remove(pos);
-                        engine.chunkFailures.remove(pos);
+                        engine.scheduler.skipSample(pos);
                         engine.missedChunks++;
                         engine.message = TerrainEngine.translate("chunk_sample_failed", "too many sections");
                     }
@@ -227,7 +157,7 @@ final class ChunkSampler {
                         level.getChunkSource().getChunk(cx, cz + 1, ChunkStatus.FULL, false),
                         level.getChunkSource().getChunk(cx - 1, cz, ChunkStatus.FULL, false),
                         level.getChunkSource().getChunk(cx + 1, cz, ChunkStatus.FULL, false));
-                synchronized (engine.lock) { engine.samplingChunks.add(pos); }
+                engine.scheduler.startSample(pos);
             }
             SnapshotBuilder b = snapshotBuilder;
             try {
@@ -276,34 +206,8 @@ final class ChunkSampler {
                                 LOG.error("Terrain chunk sampling failed at {}, {}", b.cx, b.cz, ex);
                                 engine.message = TerrainEngine.translate("chunk_sample_failed", ex.getMessage());
                             } finally {
-                                synchronized (engine.lock) {
-                                    if (inst.equals(engine.instance) && dim.equals(engine.dimension) && !engine.closed) {
-                                        long pos = TerrainEngine.pack(b.cx, b.cz);
-                                        engine.samplingChunks.remove(pos);
-                                        if (complete && gen == engine.generation.get()) {
-                                            if (b.layer == engine.sampleLayer && b.browseLayer == engine.layer) {
-                                                engine.lastChunkSamples.put(pos, System.nanoTime());
-                                            }
-                                            engine.chunkFailures.remove(pos);
-                                            if (!engine.dirtyChunks.contains(pos) && !engine.deferredChunks.containsKey(pos)) {
-                                                engine.unloadedChunks.remove(pos);
-                                            }
-                                        } else if (programFailure && gen == engine.generation.get()) {
-                                            if (!engine.dirtyChunks.contains(pos)
-                                                    && (engine.loadedChunks.contains(pos) || engine.unloadedChunks.containsKey(pos))) {
-                                                if (b.layer != engine.sampleLayer || b.browseLayer != engine.layer) {
-                                                    engine.enqueueChunk(pos);
-                                                } else if (!engine.hasChunkLoadFault(pos)) {
-                                                    engine.chunkFaults.add(pos);
-                                                } else {
-                                                    engine.deferChunk(pos, true);
-                                                }
-                                            }
-                                        } else if (gen == engine.generation.get() && engine.recording) {
-                                            engine.deferChunk(pos, true);
-                                        }
-                                    }
-                                }
+                                engine.scheduler.finishSample(TerrainEngine.pack(b.cx, b.cz), inst, dim, gen,
+                                        b.layer, b.browseLayer, complete, programFailure);
                                 pendingSnapshots.decrementAndGet();
                             }
                         });
@@ -315,15 +219,7 @@ final class ChunkSampler {
             } catch (RuntimeException ex) {
                 snapshotBuilder = null;
                 LOG.error("Terrain chunk snapshot failed at {}, {}", b.cx, b.cz, ex);
-                synchronized (engine.lock) {
-                    long pos = TerrainEngine.pack(b.cx, b.cz);
-                    engine.samplingChunks.remove(pos);
-                    if (!engine.dirtyChunks.contains(pos)
-                            && (engine.loadedChunks.contains(pos) || engine.unloadedChunks.containsKey(pos))) {
-                        if (b.layer != engine.sampleLayer || b.browseLayer != engine.layer) engine.enqueueChunk(pos);
-                        else engine.chunkFaults.add(pos);
-                    }
-                }
+                engine.scheduler.snapshotFailed(TerrainEngine.pack(b.cx, b.cz), b.layer, b.browseLayer);
                 engine.message = TerrainEngine.translate("chunk_sample_failed", ex.getMessage());
             }
         } while (System.nanoTime() < deadline);

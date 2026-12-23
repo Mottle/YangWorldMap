@@ -31,6 +31,7 @@ public final class WorldSmoke {
     private static String stage = "title";
     private static long since = System.nanoTime();
     private static boolean finished, requestedIdentity;
+    private static String pendingMinimapInstance;
     private static int frames, orientation;
     private static Integer originalGuiScale;
     private static int originalWindowWidth,originalWindowHeight;
@@ -104,6 +105,10 @@ public final class WorldSmoke {
                     }
                     results.add("selected isolated map instance " + map.instanceId());
                     map.settings().setWorld(map.instanceId(),"terrain.recordingRadius",1);
+                    // A missing surface region can trigger a singleplayer .mca preview of the entire region.
+                    // Let live sampling create it first so the movement target stays outside the recorded area.
+                    pendingMinimapInstance = map.instanceId();
+                    map.settings().setWorld(pendingMinimapInstance, "minimap.enabled", false);
                     mc.gui.setScreen(null);
                     next("terrain");
                 }
@@ -111,6 +116,10 @@ public final class WorldSmoke {
                     MapClient map = MapClient.get();
                     int x = mc.player.getBlockX(), z = mc.player.getBlockZ();
                     if (map.terrain().column(map.dimension(), -1, x, z) == null) return;
+                    if (pendingMinimapInstance != null) {
+                        restoreMinimap();
+                        return;
+                    }
                     if(!moe.liar.yangworldmap.client.render.RenderSmokeProbe.minimapTerrainReady())return;
                     if(frames==0) {
                         // The first terrain the minimap shows must be under the player: loading grows outward.
@@ -566,10 +575,16 @@ public final class WorldSmoke {
             });
         }
     }
+    private static void restoreMinimap() {
+        if (pendingMinimapInstance == null) return;
+        MapClient.get().settings().resetWorld(pendingMinimapInstance, "minimap.enabled");
+        pendingMinimapInstance = null;
+    }
     private static void fail(Exception ex) { finish(ex); }
     private static void finish(Exception failure) {
         if (finished) return;
         finished = true;
+        restoreMinimap();
         if(requestedIdentity && MapClient.get().active())
             MapClient.get().settings().resetWorld(MapClient.get().instanceId(),"terrain.recordingRadius");
         if (failure != null) { results.add("FAILED at " + stage + ": " + failure); YangWorldMap.LOGGER.error("World smoke failed at " + stage, failure); }

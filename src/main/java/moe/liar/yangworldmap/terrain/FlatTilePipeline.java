@@ -503,7 +503,8 @@ final class FlatTilePipeline {
             if (tileBlockedByLoadFault(key)) return null;
         }
         if (key.lod() == 0) {
-            return buildLod0FlatTile(key, renderRequest, inst, height, gen, epoch, currentColorStamp, draftColors, relightable, persistDisk, coldBudget);
+            return buildLod0FlatTile(key, renderRequest, inst, height, gen, epoch, currentColorStamp,
+                    draftColors, relightable, persistDisk, coldBudget);
         }
         return buildPyramidFlatTile(key, renderRequest, inst, height, gen, epoch, currentColorStamp, draftColors, relightable, persistDisk, coldBudget);
     }
@@ -526,15 +527,13 @@ final class FlatTilePipeline {
         boolean any = false;
         boolean neighbourDegraded = false;
         long[] subStamps = null;
+        RegionData r;
         engine.setTilePins(k, northKey, westKey);
         try {
-            RegionData r;
             synchronized (engine.lock) { r = engine.regions.get(k); }
             if (r == null && Files.exists(engine.path(k))) {
                 r = engine.loadNow(k, gen);
                 if (r == null) { deferTile(key); return null; }
-            } else if (r == null && key.layer() < 0 && engine.recording) {
-                engine.backfill.requestRegionPreview(inst, key.dimension(), rx, rz, gen);
             }
             if (r != null) {
                 if (coldBudget != null) coldBudget[0]--;
@@ -622,6 +621,10 @@ final class FlatTilePipeline {
             }
         } finally {
             engine.clearTilePinsAndEvict();
+        }
+        // Only a missing surface region needs a preview. Release its build pins first.
+        if (r == null && key.layer() < 0 && engine.recording && gen == engine.generation.get()) {
+            engine.backfill.requestRegionPreview(inst, key.dimension(), rx, rz, gen);
         }
         boolean effectiveDraft = draftColors || engine.blockColors.pendingHitCount() != pendingBefore;
         return finalizeBuiltFlatTile(key, buildRevision, currentColorStamp, renderRequest, relightable, persistDisk,

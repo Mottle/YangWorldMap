@@ -109,21 +109,12 @@ public final class TerrainEngine implements AutoCloseable {
         synchronized (lock) { int count = 0; for (Key key : regions.keySet()) if (protectedRegion(key)) count++; return new RenderDiagnostics(evictionCount, count, loadFailureCount); }
     }
     final TerrainMetadataIndex metadata = new TerrainMetadataIndex(this);
-    long nextDirtyScanAt;
-    boolean dirtyScanArmed;
-    int lastDirtyScanX = Integer.MIN_VALUE, lastDirtyScanZ = Integer.MIN_VALUE;
     private final Set<Key> loading = new HashSet<>(), failed = new HashSet<>();
     final Set<Key> readOnly = new HashSet<>();
     private final Map<Key, CountDownLatch> inFlightLoads = new HashMap<>();
     private final Set<Key> pendingLoadRetries = new HashSet<>();
-    final LinkedHashSet<Long> dirtyChunks = new LinkedHashSet<>();
-    final LinkedHashMap<Long, Long> deferredChunks = new LinkedHashMap<>();
-    final Map<Long, Integer> chunkFailures = new HashMap<>();
-    final Set<Long> chunkFaults = new HashSet<>();
-    final Set<Long> samplingChunks = new HashSet<>();
-    final Set<Long> loadedChunks = new HashSet<>();
-    final LinkedHashMap<Long, LevelChunk> unloadedChunks = new LinkedHashMap<>();
-    static final int MAX_UNLOADED = 1024;
+    final ChunkScheduler scheduler = new ChunkScheduler(this);
+    static final int MAX_UNLOADED = ChunkScheduler.MAX_UNLOADED;
     final FlatTilePipeline flatTiles = new FlatTilePipeline(this);
     private final TerrainIsoQueries isoQueries = new TerrainIsoQueries(this);
     private void clearFlatPixelCache() { flatTiles.clearFlatPixelCache(); }
@@ -137,7 +128,7 @@ public final class TerrainEngine implements AutoCloseable {
     final AtomicLong generation = new AtomicLong();
     volatile long renderEpoch;
     public long terrainEpoch() { return renderEpoch; }
-    private void nextGeneration() { generation.incrementAndGet(); renderEpoch++; lastChunkSamples.clear(); dirtyScanArmed = false; loadFaultCheckArmed = false; loadFaults.clear(); pendingLoadRetries.clear(); flatTiles.clearTileFaults(); chunkFaults.clear(); }
+    private void nextGeneration() { generation.incrementAndGet(); renderEpoch++; scheduler.invalidate(); loadFaultCheckArmed = false; loadFaults.clear(); pendingLoadRetries.clear(); flatTiles.clearTileFaults(); }
     private final java.util.concurrent.atomic.AtomicBoolean saveQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean saveFailed;
     final BlockColors blockColors = new BlockColors();
@@ -151,9 +142,6 @@ public final class TerrainEngine implements AutoCloseable {
     volatile int layerHeight = 16;
     /** Last known player block position; tile generation starts here and grows outward. */
     volatile double focusX = Double.NaN, focusZ = Double.NaN;
-    final Map<Long, Long> lastChunkSamples = new LinkedHashMap<>() {
-        @Override protected boolean removeEldestEntry(Map.Entry<Long, Long> entry) { return size() > MAX_CHUNKS; }
-    };
     /** Cell indices of a (2r+1)^2 square, row-major, sorted by distance from the centre cell. */
     public static int[] spiralOrder(int radius) { return ChunkSampler.spiralOrder(radius); }
     private final ChunkSampler sampler = new ChunkSampler(this);
@@ -206,6 +194,16 @@ public final class TerrainEngine implements AutoCloseable {
         GpuBudget.setLimit(requestedGpu);
     }
 
+    /** Clears region bookkeeping; activation keeps unsaved non-session data, other resets discard it. */
+    private void resetRegionState(boolean preserveUnsaved, boolean clearAllMetadata) {
+        if (preserveUnsaved) regions.entrySet().removeIf(e -> !e.getValue().dirty || e.getValue().sessionOnly);
+        else regions.clear();
+        availability.clear();
+        regionRevisions.clear();
+        if (clearAllMetadata) metadata.clearAll(); else metadata.clearSummariesOnly();
+        loading.clear(); failed.clear(); readOnly.clear();
+        flatTiles.clearOnReset();
+    }
     public void activate(String instance, String dimension) { activateResult(instance, dimension); }
     public SaveResult activateResult(String instance, String dimension) {
         instance = instance == null ? "" : instance; Objects.requireNonNull(dimension);
@@ -213,9 +211,9 @@ public final class TerrainEngine implements AutoCloseable {
         cancelBackfill(); cancelExport(); SaveResult saved = flushResult();
         clearFlatPixelCache(); clearPendingTileWrites();
         lastTickBoundsDim = null; lastTickBounds = null;
-        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); memoryPaused = !saved.success(); saveFailed = !saved.success(); metadataDimension = ""; availability.clear(); regionRevisions.clear(); metadata.clearAll(); unloadedChunks.clear(); clearBackfillPresence(); this.instance = instance; this.dimension = dimension; regions.entrySet().removeIf(e -> !e.getValue().dirty || e.getValue().sessionOnly); loading.clear(); failed.clear(); readOnly.clear(); dirtyChunks.clear(); loadedChunks.clear(); flatTiles.clearOnReset(); revision++; publishTerrain(); }
+        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); memoryPaused = !saved.success(); saveFailed = !saved.success(); metadataDimension = ""; resetRegionState(true, true); scheduler.reset(false); clearBackfillPresence(); this.instance = instance; this.dimension = dimension; revision++; publishTerrain(); }
         releaseTextures(); flatTiles.clearReadyTiles();
-        sampler.clearSnapshotBuilder(); synchronized (lock) { deferredChunks.clear(); chunkFailures.clear(); samplingChunks.clear(); flatTiles.clearTileRetryAt(); } sampler.resetDiscovery(!instance.isEmpty());
+        sampler.clearSnapshotBuilder(); synchronized (lock) { flatTiles.clearTileRetryAt(); } sampler.resetDiscovery(!instance.isEmpty());
         if (!instance.isEmpty() && diskWrites) {
             renderTileCache.pruneRenderCacheAsync(instance, RenderTileDiskCache.DEFAULT_MAX_CACHE_BYTES);
         }
@@ -227,24 +225,9 @@ public final class TerrainEngine implements AutoCloseable {
     public void setSampleLayer(int layer) { if (layer < -1) throw new IllegalArgumentException("layer"); if (sampleLayer != layer) { sampleLayer = layer; cancelSnapshot(); synchronized (lock) { retryChunkFaults(); } } }
     /** Radius in chunks. */
     public void setRecordingRadius(int radius) { if (radius < 0 || radius > 128) throw new IllegalArgumentException("radius"); if (recordingRadius != radius) { recordingRadius = radius; sampler.resetDiscovery(true); } }
-    private void enqueueLoaded() { dirtyScanArmed = false; for (long p : loadedChunks) { if (chunkFaults.contains(p)) continue; if (dirtyChunks.size() >= MAX_CHUNKS) { deferChunk(p, false); continue; } deferredChunks.remove(p); dirtyChunks.add(p); } }
-    private void retryChunkFaults() {
-        chunkFaults.clear();
-        lastChunkSamples.clear();
-        dirtyScanArmed = false;
-        enqueueLoaded();
-        for (long p : unloadedChunks.keySet()) enqueueChunk(p);
-    }
-    void deferChunk(long pos, boolean failure) {
-        synchronized (lock) {
-            if (!loadedChunks.contains(pos) && !unloadedChunks.containsKey(pos)) return;
-            if (!deferredChunks.containsKey(pos) && deferredChunks.size() >= MAX_CHUNKS) { missedChunks++; return; }
-            dirtyChunks.remove(pos);
-            int attempts = failure ? Math.min(5, chunkFailures.getOrDefault(pos, 0)) : 0;
-            if (failure) chunkFailures.put(pos, attempts + 1);
-            deferredChunks.put(pos, failure ? System.nanoTime() + Math.min(4_000_000_000L, 250_000_000L << attempts) : null);
-        }
-    }
+    private void enqueueLoaded() { scheduler.enqueueLoaded(); }
+    private void retryChunkFaults() { scheduler.retryChunkFaults(); }
+    void deferChunk(long pos, boolean failure) { scheduler.deferChunk(pos, failure); }
     /** Layers a chunk sample writes; mirrors the layer set built in {@link #sample}. */
     private Set<Integer> samplingLayers() {
         Set<Integer> layers = new HashSet<>(); layers.add(-1);
@@ -267,19 +250,16 @@ public final class TerrainEngine implements AutoCloseable {
     }
     private void promoteDeferred(int pcx, int pcz, int radius) {
         synchronized (lock) {
-            if (!deferredChunks.isEmpty()) refreshLoadFaults();
+            if (!scheduler.hasDeferred()) return;
+            refreshLoadFaults();
+            if (loadFaults.isEmpty()) {
+                scheduler.promoteDeferred(pcx, pcz, radius, Set.of());
+                return;
+            }
             Set<Long> blockedRegions = new HashSet<>(); Set<Integer> layers = samplingLayers();
             for (Key k : loadFaults.keySet())
                 if (k.instance.equals(instance) && k.dimension.equals(dimension) && k.height == layerHeight && layers.contains(k.layer)) blockedRegions.add(pack(k.rx, k.rz));
-            long now = System.nanoTime();
-            Iterator<Map.Entry<Long, Long>> it = deferredChunks.entrySet().iterator();
-            while (it.hasNext() && dirtyChunks.size() < MAX_CHUNKS) {
-                var entry = it.next(); long p = entry.getKey();
-                if (chunkFaults.contains(p)) continue;
-                if (blockedRegions.contains(pack(Math.floorDiv((int)(p >> 32), 32), Math.floorDiv((int)p, 32)))) continue;
-                if ((entry.getValue() != null && now - entry.getValue() < 0) || (!unloadedChunks.containsKey(p) && (Math.abs((long)(int)(p >> 32) - pcx) > radius || Math.abs((long)(int)p - pcz) > radius))) continue;
-                dirtyChunks.add(p); dirtyScanArmed = false; it.remove();
-            }
+            scheduler.promoteDeferred(pcx, pcz, radius, blockedRegions);
         }
     }
     private void recheckMemory() {
@@ -305,7 +285,7 @@ public final class TerrainEngine implements AutoCloseable {
         cancelBackfill(); cancelExport(); SaveResult saved = flushResult(); if (!saved.success()) return saved;
         clearFlatPixelCache(); clearPendingTileWrites();
         lastTickBoundsDim = null; lastTickBounds = null;
-        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); layerHeight = height; regions.clear(); availability.clear(); metadata.clearSummariesOnly(); regionRevisions.clear(); loading.clear(); failed.clear(); readOnly.clear(); flatTiles.clearOnReset(); enqueueLoaded(); revision++; publishTerrain(); }
+        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); layerHeight = height; resetRegionState(false, false); enqueueLoaded(); revision++; publishTerrain(); }
         releaseTextures(); flatTiles.clearReadyTiles(); cancelSnapshot();
         return saved;
     }
@@ -345,22 +325,9 @@ public final class TerrainEngine implements AutoCloseable {
     public void setStyle(String style) { if (!Objects.equals(this.style, style)) { this.style = Objects.requireNonNull(style); invalidateColors(); } }
     public void setHeightShading(boolean enabled) { if (shading != enabled) { shading = enabled; invalidateColors(); } }
     public void setLayerView(String mode) { if (!Set.of("color", "height", "biome", "light").contains(mode)) throw new IllegalArgumentException("mode"); if (!view.equals(mode)) { view = mode; invalidateColors(); } }
-    void enqueueChunk(long p) {
-        if (dirtyChunks.size() < MAX_CHUNKS || dirtyChunks.contains(p)) { deferredChunks.remove(p); dirtyChunks.add(p); dirtyScanArmed = false; }
-        else { deferChunk(p, false); message = translate("sample_queue_full"); }
-    }
-    public void markDirty(int chunkX, int chunkZ) {
-        if (!canRecord()) return;
-        synchronized (lock) { if (canRecord()) { long p = pack(chunkX, chunkZ); chunkFaults.remove(p); enqueueChunk(p); } }
-    }
-    public void markLoadedDirty(int chunkX, int chunkZ) {
-        if (!canRecord()) return;
-        synchronized (lock) {
-            if (!canRecord()) return;
-            long p = pack(chunkX, chunkZ);
-            if (loadedChunks.contains(p)) { chunkFaults.remove(p); enqueueChunk(p); }
-        }
-    }
+    void enqueueChunk(long p) { scheduler.enqueueChunk(p); }
+    public void markDirty(int chunkX, int chunkZ) { scheduler.markDirty(pack(chunkX, chunkZ), false); }
+    public void markLoadedDirty(int chunkX, int chunkZ) { scheduler.markDirty(pack(chunkX, chunkZ), true); }
     public void prefetchRegion(String dim, int layer, int rx, int rz) {
         if (dim == null) return;
         synchronized (lock) {
@@ -369,28 +336,9 @@ public final class TerrainEngine implements AutoCloseable {
             if (regions.get(key) == null) requestLoad(key);
         }
     }
-    public void onChunkLoaded(int chunkX, int chunkZ) {
-        synchronized (lock) {
-            long p = pack(chunkX, chunkZ);
-            chunkFaults.remove(p);
-            unloadedChunks.remove(p);
-            if (loadedChunks.size() < MAX_CHUNKS || loadedChunks.contains(p)) loadedChunks.add(p);
-            if (canRecord()) enqueueChunk(p);
-        }
-    }
-    public void onChunkUnloaded(int chunkX, int chunkZ) { synchronized (lock) { long p = pack(chunkX, chunkZ); loadedChunks.remove(p); dirtyChunks.remove(p); unloadedChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); chunkFaults.remove(p); } }
-    public void onChunkUnloaded(LevelChunk chunk) {
-        long p = pack(chunk.getPos().x(), chunk.getPos().z());
-        synchronized (lock) {
-            loadedChunks.remove(p);
-            if (canRecord() && (dirtyChunks.contains(p) || deferredChunks.containsKey(p) || samplingChunks.contains(p))) {
-                if (unloadedChunks.size() < MAX_UNLOADED || unloadedChunks.containsKey(p)) { unloadedChunks.put(p, chunk); dirtyScanArmed = false; }
-                else { dirtyChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); chunkFaults.remove(p); missedChunks++; message = translate("unloaded_queue_full"); }
-            } else if (!canRecord()) {
-                dirtyChunks.remove(p); deferredChunks.remove(p); chunkFailures.remove(p); unloadedChunks.remove(p); chunkFaults.remove(p);
-            } else { unloadedChunks.remove(p); chunkFaults.remove(p); }
-        }
-    }
+    public void onChunkLoaded(int chunkX, int chunkZ) { scheduler.onChunkLoaded(pack(chunkX, chunkZ)); }
+    public void onChunkUnloaded(int chunkX, int chunkZ) { scheduler.discard(pack(chunkX, chunkZ)); }
+    public void onChunkUnloaded(LevelChunk chunk) { scheduler.onChunkUnloaded(pack(chunk.getPos().x(), chunk.getPos().z()), chunk); }
 
     public void tick(ClientLevel level, LocalPlayer player) {
         if (closed || level == null || player == null || instance.isEmpty()) return;
@@ -425,7 +373,7 @@ public final class TerrainEngine implements AutoCloseable {
             invalidateColors();
         }
         // Loads can precede identity activation. Revisit the loaded window after
-        // movement; loadedChunks keeps this from resampling completed chunks.
+        // movement; scheduler.loadedChunks keeps this from resampling completed chunks.
         sampler.stepDiscovery(level, player);
         int playerChunkX = player.blockPosition().getX() >> 4, playerChunkZ = player.blockPosition().getZ() >> 4;
         int currentRadius = recordingRadius == 0 ? Minecraft.getInstance().options.getEffectiveRenderDistance() : recordingRadius;
@@ -606,8 +554,7 @@ public final class TerrainEngine implements AutoCloseable {
                         clearBackfillPresence();
                         regions.remove(key); publishTerrain(); failed.remove(key); loadFaults.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); pendingLoadRetries.remove(key); availability.remove(key); metadata.removeSummary(key); regionRevisions.merge(key, 1L, Long::sum); revision++; touchTiles(key);
                         if (key.dimension.equals(dimension)) {
-                            Set<Long> candidates = new HashSet<>(loadedChunks); candidates.addAll(unloadedChunks.keySet());
-                            for (long p : candidates) if (Math.floorDiv((int)(p >> 32), 32) == key.rx && Math.floorDiv((int)p, 32) == key.rz) { chunkFaults.remove(p); enqueueChunk(p); }
+                            scheduler.retryRegion(key.rx, key.rz);
                         }
                     }
                 }
@@ -625,9 +572,7 @@ public final class TerrainEngine implements AutoCloseable {
             if (dim.equals(dimension)) {
                 for (long ox = 0; ox < dx; ox++) for (long oz = 0; oz < dz; oz++) {
                     long p = pack((int) (minCx + ox), (int) (minCz + oz));
-                    if (loadedChunks.contains(p) || unloadedChunks.containsKey(p)) {
-                        chunkFaults.remove(p); chunkFailures.remove(p); enqueueChunk(p); queued++;
-                    }
+                    if (scheduler.refresh(p)) queued++;
                 }
             }
             int rx0 = Math.floorDiv(minCx, 32), rz0 = Math.floorDiv(minCz, 32);
@@ -1373,7 +1318,7 @@ public final class TerrainEngine implements AutoCloseable {
             if (budget.shrinkPending()) {
                 sb.append(translate("status_budget_pending", budget.usedBytes(), budget.requestedLimitBytes(), budget.effectiveLimitBytes()));
             }
-            sb.append(translate("status_counts", droppedRegions, missedChunks, dirtyChunks.size(), unloadedChunks.size(), MAX_UNLOADED, failed.size(), readOnly.size()));
+            sb.append(translate("status_counts", droppedRegions, missedChunks, scheduler.dirtyCount(), scheduler.retainedCount(), MAX_UNLOADED, failed.size(), readOnly.size()));
             if (p.running()) sb.append(translate("status_backfill", p.completed(), p.total()));
             return sb.toString();
         }
@@ -1388,7 +1333,7 @@ public final class TerrainEngine implements AutoCloseable {
         boolean current = instanceId.equals(instance);
         if (current) {
             clearFlatPixelCache(); clearPendingTileWrites();
-            synchronized (lock) { nextGeneration(); regions.clear(); availability.clear(); metadata.clearSummariesOnly(); regionRevisions.clear(); unloadedChunks.clear(); deferredChunks.clear(); chunkFailures.clear(); samplingChunks.clear(); flatTiles.clearTileRetryAt(); failed.clear(); readOnly.clear(); loading.clear(); flatTiles.clearOnReset(); clearBackfillPresence(); dirtyChunks.clear(); enqueueLoaded(); revision++; publishTerrain(); }
+            synchronized (lock) { nextGeneration(); resetRegionState(false, false); scheduler.reset(true); flatTiles.clearTileRetryAt(); clearBackfillPresence(); revision++; publishTerrain(); }
             releaseTextures(); flatTiles.clearReadyTiles(); sampler.clearSnapshotBuilder();
         }
         Path terrain = TerrainLayout.terrainOwnerDir(root, instanceId);
