@@ -13,14 +13,14 @@ public final class BackgroundZoomSmoke {
 
     public static void run() {
         var bounds = new PixelRect(17, 23, 480, 320);
-        var graphics = new GuiGraphicsExtractor(Minecraft.getInstance(), new GuiRenderState(), 0, 0);
         var view = new MapViewState();
+        var background = new UnexploredMapBackground();
         // Both first tiles end 0.375 GUI pixels inside the canvas, where truncation used to leave a gap.
         var regressionBounds = new PixelRect(0, 0, 854, 480);
         view.setZoom(.5);
         view.center(853.25, 479.25);
-        var edge = new Lines(regressionBounds, graphics);
-        UnexploredMapBackground.render(edge.context(), regressionBounds, view);
+        var edge = new Lines(regressionBounds);
+        edge.draw(background, view);
         edge.checkPaperCoverage();
 
         for (boolean iso : new boolean[]{false, true}) {
@@ -33,8 +33,13 @@ public final class BackgroundZoomSmoke {
                     view.zoom = .125 * Math.pow(256, position / 96.0);
                     view.centerX = 1.25;
                     view.centerZ = -3.75;
-                    var drawing = new Lines(bounds, graphics);
-                    UnexploredMapBackground.render(drawing.context(), bounds, view);
+                    var drawing = new Lines(bounds);
+                    drawing.draw(background, view);
+                    var cached = background.geometry();
+                    drawing.checkPaperCoverage();
+                    drawing = new Lines(bounds);
+                    drawing.draw(background, view);
+                    if (cached != background.geometry()) throw new IllegalStateException("Unchanged background was rebuilt");
                     if (!drawing.first || !drawing.second)
                         throw new IllegalStateException("Background grid lost a visible axis: isometric=" + iso
                                 + " orientation=" + orientation + " zoom=" + view.zoom);
@@ -46,54 +51,59 @@ public final class BackgroundZoomSmoke {
 
     private static final class Lines {
         final PixelRect bounds;
-        final GuiGraphicsExtractor graphics;
         long paperArea;
         boolean first, second;
 
-        Lines(PixelRect bounds, GuiGraphicsExtractor graphics) { this.bounds = bounds; this.graphics = graphics; }
+        Lines(PixelRect bounds) { this.bounds = bounds; }
 
         void checkPaperCoverage() {
             if (paperArea != (long) bounds.width() * bounds.height())
                 throw new IllegalStateException("Paper tiles do not cover the canvas: " + paperArea + " in " + bounds);
         }
 
-        UiRenderContext context() {
-            return (UiRenderContext) Proxy.newProxyInstance(UiRenderContext.class.getClassLoader(),
+        void draw(UnexploredMapBackground background, MapViewState view) {
+            var states = new GuiRenderState();
+            var graphics = new GuiGraphicsExtractor(Minecraft.getInstance(), states, 0, 0);
+            var context = (UiRenderContext) Proxy.newProxyInstance(UiRenderContext.class.getClassLoader(),
                     new Class<?>[]{UiRenderContext.class}, (proxy, method, args) -> {
-                        switch (method.getName()) {
-                            case "graphics": return graphics;
-                            case "texture":
-                                var paper = (PixelRect) args[1];
-                                int w = Math.min(bounds.right(), paper.right()) - Math.max(bounds.x(), paper.x());
-                                int h = Math.min(bounds.bottom(), paper.bottom()) - Math.max(bounds.y(), paper.y());
-                                paperArea += (long) Math.max(0,w) * Math.max(0,h);
-                                return null;
-                            case "textureTinted":
-                                var rect = (PixelRect) args[1];
-                                boolean descends = (float) args[3] == 0;
-                                if (rect.width() != 64 || rect.height() != 32)
-                                    throw new IllegalStateException("Grid stroke is not at native pixel size");
-                                if (((int) args[6] >>> 24) == 0) return null;
-                                for (int i = 0; i < rect.width(); i += 2) {
-                                    int py = rect.y() + (descends ? i / 2 : rect.height() - 1 - i / 2);
-                                    if (bounds.contains(rect.x() + i, py) || bounds.contains(rect.x() + i + 1, py)) {
-                                        if (descends) first = true; else second = true;
-                                        break;
-                                    }
-                                }
-                                return null;
-                            case "fill":
-                                if (args.length != 5) throw new IllegalStateException("Unexpected fill");
-                                int x = (int) args[0], y = (int) args[1], width = (int) args[2], height = (int) args[3];
-                                if (((int) args[4] >>> 24) == 0 || width <= 0 || height <= 0) return null;
-                                if (x < bounds.right() && y < bounds.bottom() && x + width > bounds.x() && y + height > bounds.y()) {
-                                    if (width == 1) first = true;
-                                    if (height == 1) second = true;
-                                }
-                                return null;
-                            default: throw new IllegalStateException("Unexpected render operation: " + method.getName());
-                        }
+                        if (method.getName().equals("graphics")) return graphics;
+                        throw new IllegalStateException("Unexpected render operation: " + method.getName());
                     });
+            background.render(context, bounds, view);
+            states.forEachElement(state -> {
+                if (state instanceof GuiQuadBatch.TexturedQuadsState batch) {
+                    float[] v = batch.verts();
+                    for (int i = 0; i < batch.count() * 16; i += 16) {
+                        var rect = new PixelRect((int)v[i], (int)v[i+1], (int)(v[i+8]-v[i]), (int)(v[i+9]-v[i+1]));
+                        if (batch.tint() == 0xffffffff) {
+                            int w = Math.min(bounds.right(), rect.right()) - Math.max(bounds.x(), rect.x());
+                            int h = Math.min(bounds.bottom(), rect.bottom()) - Math.max(bounds.y(), rect.y());
+                            paperArea += (long) Math.max(0,w) * Math.max(0,h);
+                        } else if ((batch.tint() >>> 24) != 0) {
+                            stroke(rect, v[i+3] == 0);
+                        }
+                    }
+                } else if (state instanceof GuiQuadBatch.ColoredQuadsState batch) {
+                    float[] v = batch.coords();
+                    for (int i = 0; i < batch.count() * 8; i += 8) {
+                        if (v[i] >= bounds.right() || v[i+1] >= bounds.bottom() || v[i+4] <= bounds.x() || v[i+5] <= bounds.y()) continue;
+                        if (v[i+4] - v[i] == 1) first = true;
+                        if (v[i+5] - v[i+1] == 1) second = true;
+                    }
+                }
+            }, GuiRenderState.TraverseRange.ALL);
+        }
+
+        void stroke(PixelRect rect, boolean descends) {
+            if (rect.width() != 64 || rect.height() != 32)
+                throw new IllegalStateException("Grid stroke is not at native pixel size");
+            for (int i = 0; i < rect.width(); i += 2) {
+                int py = rect.y() + (descends ? i / 2 : rect.height() - 1 - i / 2);
+                if (bounds.contains(rect.x() + i, py) || bounds.contains(rect.x() + i + 1, py)) {
+                    if (descends) first = true; else second = true;
+                    break;
+                }
+            }
         }
     }
 }

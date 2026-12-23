@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -145,12 +146,45 @@ final class MapOverlayRenderer {
 
     record DisplayedWaypoint(Waypoint waypoint, double x, double z, boolean crossDimension) {}
 
+    // Tracked players move their target in place without changing the saved waypoint revision.
+    record PointKey(String instance, String dimension, long revision, long settings,
+                    boolean showWaypoints, boolean showPublic, double factor,
+                    Waypoint target, String targetDimension, double targetX, double targetZ) {}
+
+    static PointKey pointKey(String instance, String dimension, long revision, long settings,
+                             boolean showWaypoints, boolean showPublic, double factor, Waypoint target) {
+        return new PointKey(instance, dimension, revision, settings, showWaypoints, showPublic, factor,
+                target, target == null ? null : target.dimension,
+                target == null ? 0 : target.x, target == null ? 0 : target.z);
+    }
+    private record PointCache(PointKey key, Map<String, Boolean> groups, List<DisplayedWaypoint> points) {}
+
+    static final class PointCacheOwner {
+        private PointCache points;
+    }
+
+    static PointCacheOwner pointCache(WidgetContext c) {
+        if (c.state("map.pointCache") instanceof PointCacheOwner cache) return cache;
+        var cache = new PointCacheOwner();
+        c.putState("map.pointCache", cache);
+        return cache;
+    }
+
     /** Waypoints to display in dimension {@code d}, including optional 1:8 Overworld/Nether cross-dimension projections. */
-    static List<DisplayedWaypoint> displayedPoints(MapClient m, MapViewState view, String d, boolean minimap) {
+    static List<DisplayedWaypoint> displayedPoints(PointCacheOwner owner, MapClient m, MapViewState view, String d, boolean minimap) {
         if (!MapWidgets.bool(m, "waypoint.enabled", d)
                 || !MapWidgets.bool(m, minimap ? "waypoint.showOnMinimap" : "waypoint.showOnMap", d)) {
             return List.of();
         }
+        String other = MapWidgets.setting(m, SettingKeys.WAYPOINT_CROSS_DIMENSION, d)
+                ? MapProjection.counterpartDimension(d) : null;
+        double factor = other == null ? 0 : scaleForDimension(m, other) / scaleForDimension(m, d);
+        Waypoint target = m.navigation().target();
+        PointKey key = pointKey(m.instanceId(), d, m.waypointRevision(), m.settings().revision(),
+                view.showWaypoints, view.showPublic, factor, target);
+        PointCache cached = owner.points;
+        if (cached != null && key.equals(cached.key) && cached.groups.equals(view.groupVisibility)) return cached.points;
+
         List<Waypoint> local = shownPoints(m, view, d, minimap);
         List<DisplayedWaypoint> result = new ArrayList<>(local.size());
         Set<String> linkedTargets = new HashSet<>();
@@ -160,17 +194,15 @@ final class MapOverlayRenderer {
                 linkedTargets.add(w.linkedPortalId);
             }
         }
-        if (MapWidgets.setting(m, SettingKeys.WAYPOINT_CROSS_DIMENSION, d)) {
-            String other = MapProjection.counterpartDimension(d);
-            if (other != null) {
-                double factor = scaleForDimension(m, other) / scaleForDimension(m, d);
-                for (Waypoint w : shownPoints(m, view, other, minimap)) {
-                    if (w.id != null && linkedTargets.contains(w.id)) continue;
-                    result.add(new DisplayedWaypoint(w, w.x * factor, w.z * factor, true));
-                }
+        if (other != null) {
+            for (Waypoint w : shownPoints(m, view, other, minimap)) {
+                if (w.id != null && linkedTargets.contains(w.id)) continue;
+                result.add(new DisplayedWaypoint(w, w.x * factor, w.z * factor, true));
             }
         }
-        return result;
+        PointCache updated = new PointCache(key, Map.copyOf(view.groupVisibility), List.copyOf(result));
+        owner.points = updated;
+        return updated.points;
     }
 
     static void line(UiRenderContext r, double x1, double y1, double x2, double y2, int color) {
@@ -193,7 +225,7 @@ final class MapOverlayRenderer {
     }
 
     static void tiles(UiRenderContext r, PixelRect b, MapClient m, MapViewState s, String dimension,
-                      double x, double z, double zoom, int layer, FlatPins pins) {
+                      double x, double z, double zoom, int layer, FlatPins pins, UnexploredMapBackground background) {
         double dMinX = x - b.width() / 2.0 / zoom;
         double dMinZ = z - b.height() / 2.0 / zoom;
         double dMaxX = x + b.width() / 2.0 / zoom;
@@ -202,7 +234,7 @@ final class MapOverlayRenderer {
         int guiScale = MapWidgets.guiScale();
         List<MapTile> tiles = m.terrain().tiles(dimension, dMinX, dMinZ, dMaxX, dMaxZ, zoom * guiScale, layer, MapWidgets.viewRequest(m, s, dimension, false));
         pins.hold(m.terrain(), tiles);
-        if (layer < 0) UnexploredMapBackground.render(r, b, s);
+        if (layer < 0) background.render(r, b, s);
         else r.fill(b, 0xff22252a);
         drawTiles(r, b, tiles, x, z, zoom);
     }
@@ -231,14 +263,14 @@ final class MapOverlayRenderer {
     }
 
     static Waypoint waypointAt(WidgetContext c, MapClient m, MapViewState s, double x, double y) {
-        return waypointAt(c.bounds(), m, s, x, y);
+        return waypointAt(c.bounds(), pointCache(c), m, s, x, y);
     }
 
-    static Waypoint waypointAt(PixelRect bounds, MapClient m, MapViewState s, double x, double y) {
+    static Waypoint waypointAt(PixelRect bounds, PointCacheOwner cache, MapClient m, MapViewState s, double x, double y) {
         String d = MapWidgets.dim(s, m);
         Waypoint best = null;
         double bestDist = 9.0001;
-        for (DisplayedWaypoint dw : displayedPoints(m, s, d, false)) {
+        for (DisplayedWaypoint dw : displayedPoints(cache, m, s, d, false)) {
             double[] p = MapWidgets.point(bounds, s, dw.x(), dw.z(), dw.waypoint().y);
             double dist = Math.hypot(x - p[0], y - p[1]);
             if (dist <= bestDist) {
@@ -301,7 +333,7 @@ final class MapOverlayRenderer {
         double[] vb = s.isometric ? null : MapTrackOverlay.flatViewBounds(b, s, 16.0 / Math.max(0.01, s.zoom));
         // Track cluster representatives (sx, sy, hiddenCount) when zoomed out.
         List<double[]> clusters = declutter ? new ArrayList<>() : null;
-        for (DisplayedWaypoint dw : displayedPoints(m, s, d, false)) {
+        for (DisplayedWaypoint dw : displayedPoints(pointCache(c), m, s, d, false)) {
             Waypoint w = dw.waypoint();
             if (vb != null && (dw.x() < vb[0] || dw.x() > vb[1] || dw.z() < vb[2] || dw.z() > vb[3])) continue;
             double[] p = MapWidgets.point(b, s, dw.x(), dw.z(), w.y);

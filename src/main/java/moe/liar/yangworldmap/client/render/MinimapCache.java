@@ -50,6 +50,12 @@ final class MinimapCache implements AutoCloseable {
     private List<MapTile> previousTiles=List.of();
     private long lastUploadBytes;
     private TerrainEngine leaseTerrain;
+    private final GuiQuadBatch overlayBatch = new GuiQuadBatch();
+
+    GuiQuadBatch beginOverlay() {
+        overlayBatch.reset();
+        return overlayBatch;
+    }
 
     Identifier texture(){return clearPending.isEmpty()?id:null;}
     void unpin() { if(pinned) { GpuBudget.unpin(this); pinned=false; } }

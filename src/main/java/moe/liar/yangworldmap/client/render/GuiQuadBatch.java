@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
@@ -51,7 +50,7 @@ final class GuiQuadBatch {
     private float[] coords = new float[256];
     private int[] colors = new int[32];
     private final double[] clipRange = new double[2];
-    private Map<Identifier, TexturedRun> texturedRuns;
+    private LinkedHashMap<Identifier, TexturedRun> texturedRuns;
     private List<Runnable> deferred;
     private int quadCount;
     private float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
@@ -90,6 +89,11 @@ final class GuiQuadBatch {
         }
     }
 
+    java.util.List<Identifier> texturedOrder() {
+        return texturedRuns == null ? java.util.List.of() : texturedRuns.entrySet().stream()
+                .filter(entry -> entry.getValue().quadCount > 0).map(java.util.Map.Entry::getKey).toList();
+    }
+
     int texturedGroupCount() {
         if (texturedRuns == null) return 0;
         int groups = 0;
@@ -108,8 +112,10 @@ final class GuiQuadBatch {
                       float u0, float v0, float u1, float v1, int tint) {
         if (textureId == null || x1 <= x0 || y1 <= y0 || (tint >>> 24) == 0) return;
         if (texturedRuns == null) texturedRuns = new LinkedHashMap<>();
-        texturedRuns.computeIfAbsent(textureId, ignored -> new TexturedRun())
-                .add(x0, y0, x1, y1, u0, v0, u1, v1, tint);
+        TexturedRun run = texturedRuns.computeIfAbsent(textureId, ignored -> new TexturedRun());
+        // Reused buffers must follow this draw's first-seen order, even when entities swap priority.
+        if (run.quadCount == 0 && texturedRuns.size() > 1) texturedRuns.putLast(textureId, run);
+        run.add(x0, y0, x1, y1, u0, v0, u1, v1, tint);
     }
 
     void flushTextured(UiRenderContext r) {
@@ -376,14 +382,37 @@ final class GuiQuadBatch {
     }
 
     void flush(UiRenderContext r) {
-        if (quadCount == 0) return;
-        int count = quadCount;
-        float x0 = minX, y0 = minY, x1 = maxX, y1 = maxY;
+        submitColors(r, false);
+        resetColors();
+    }
+
+    /** Drop any unfinished draw. Submitted states own their copies, so staging arrays can be reused. */
+    void reset() {
+        resetColors();
+        if (deferred != null) deferred.clear();
+        if (texturedRuns != null) {
+            if (texturedRuns.size() > 64) texturedRuns.clear();
+            else for (TexturedRun run : texturedRuns.values()) if (run.quadCount != 0) run.reset();
+        }
+    }
+
+    private void resetColors() {
         quadCount = 0;
         minX = Float.POSITIVE_INFINITY;
         minY = Float.POSITIVE_INFINITY;
         maxX = Float.NEGATIVE_INFINITY;
         maxY = Float.NEGATIVE_INFINITY;
+    }
+
+    /** Only for immutable geometry. The GUI may consume these arrays after extraction. */
+    void drawRetained(UiRenderContext r) {
+        submitColors(r, true);
+    }
+
+    private void submitColors(UiRenderContext r, boolean retained) {
+        if (quadCount == 0) return;
+        int count = quadCount;
+        float x0 = minX, y0 = minY, x1 = maxX, y1 = maxY;
 
         GuiGraphicsExtractor graphics = r.graphics();
         if (graphics == null) return;
@@ -397,7 +426,8 @@ final class GuiQuadBatch {
         ScreenRectangle bounds = clippedBounds(pose, scissor, bx, by, bw, bh);
         if (bounds == null) return;
         graphics.submitGuiElementRenderState(new ColoredQuadsState(
-                pose, scissor, bounds, Arrays.copyOf(coords, count * 8), Arrays.copyOf(colors, count), count));
+                pose, scissor, bounds, retained ? coords : Arrays.copyOf(coords, count * 8),
+                retained ? colors : Arrays.copyOf(colors, count), count));
     }
 
     private static @Nullable ScreenRectangle clippedBounds(Matrix3x2fc pose, @Nullable ScreenRectangle scissor,
@@ -525,7 +555,7 @@ final class GuiQuadBatch {
         verts[offset + 3] = (float) (uv.baseV + my * uv.uvScale);
     }
 
-    private record ColoredQuadsState(
+    record ColoredQuadsState(
             Matrix3x2fc pose,
             @Nullable ScreenRectangle scissorArea,
             @Nullable ScreenRectangle bounds,
@@ -549,7 +579,7 @@ final class GuiQuadBatch {
         @Override public TextureSetup textureSetup() { return TextureSetup.noTexture(); }
     }
 
-    private record TexturedQuadsState(
+    record TexturedQuadsState(
             TextureSetup textureSetup,
             Matrix3x2fc pose,
             @Nullable ScreenRectangle scissorArea,

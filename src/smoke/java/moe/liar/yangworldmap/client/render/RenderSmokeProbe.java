@@ -2,8 +2,7 @@ package moe.liar.yangworldmap.client.render;
 
 import dev.fallacy.lib.ui.runtime.UiView;
 import moe.liar.yangworldmap.terrain.MapTile;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.DynamicTexture;
+import moe.liar.yangworldmap.client.platform.DynamicMapTexture;
 
 import java.util.List;
 
@@ -53,9 +52,8 @@ public final class RenderSmokeProbe {
         for (Object value : tiles) {
             var tile = (MapTile) value;
             if (x < tile.x() || x >= tile.x() + (double) tile.size() || z < tile.z() || z >= tile.z() + (double) tile.size()) continue;
-            var texture = Minecraft.getInstance().getTextureManager().getTexture(tile.texture());
-            if (!(texture instanceof DynamicTexture dynamic) || dynamic.getPixels() == null) continue;
-            var image = dynamic.getPixels();
+            var image = DynamicMapTexture.pixelsOf(tile.texture());
+            if (image == null) continue;
             int u = (int) ((x - tile.sourceX()) * image.getWidth() / tile.sourceSize());
             int v = (int) ((z - tile.sourceZ()) * image.getHeight() / tile.sourceSize());
             if ((image.getPixel(u, v) >>> 24) != 0) return true;

@@ -39,11 +39,20 @@ public final class EntityRadar {
     private RulesKey cachedRulesKey;
     private Rules cachedRules;
     private int age = SNAPSHOT_TICKS;
+    private float interpolatedPartial;
+    private List<RadarContact> interpolated;
+    private boolean[] interpolatedLive = new boolean[0];
+
+    /** Start a render frame after extraction, discarding interpolations from the previous frame. */
+    public void beginFrame() {
+        interpolated = null;
+    }
 
     /** Optional selected/tracked entity UUID; it survives {@link #clear()}, callers clear it when selection ends. */
     public void setSelectedTarget(String id) { selectedTarget = id; }
 
     public void tick(ClientLevel level, LocalPlayer player, MapSettings settings, String instance, int layer, boolean cave) {
+        beginFrame();
         if (level == null || player == null || player.level() != level || settings == null) { clear(); return; }
         if (snapshotLevel != level || !Objects.equals(snapshotInstance, instance)) {
             clear();
@@ -63,31 +72,12 @@ public final class EntityRadar {
             cachedRules = rules;
         }
 
-        // Validate the actual currently tracked entity every tick, including between scans.
-        // Entity IDs may be reused, so both object identity and UUID must match.
-        List<RadarContact> valid = new ArrayList<>(contacts.size());
-        Map<String, Entity> stillTracked = new HashMap<>();
-        Map<String, RadarContact> validPrevious = new HashMap<>();
-        for (RadarContact contact : contacts) {
-            Entity entity = tracked.get(contact.id());
-            if (entity == null || level.getEntity(entity.getId()) != entity
-                    || !entity.getUUID().toString().equals(contact.id())) continue;
-            RadarContact refreshed = rules.contact(entity, player);
-            if (refreshed == null) continue;
-            // Keep sampled positions, but apply policy, name and category changes immediately.
-            valid.add(new RadarContact(contact.id(), refreshed.name(), refreshed.type(), refreshed.category(),
-                    contact.x(), contact.y(), contact.z(), rules.facing ? contact.yaw() : Float.NaN, refreshed.color()));
-            stillTracked.put(contact.id(), entity);
-            RadarContact prior = previous.get(contact.id());
-            if (prior != null) validPrevious.put(contact.id(), new RadarContact(contact.id(), refreshed.name(),
-                    refreshed.type(), refreshed.category(), prior.x(), prior.y(), prior.z(),
-                    rules.facing ? prior.yaw() : Float.NaN, refreshed.color()));
+        if (++age < SNAPSHOT_TICKS) {
+            refreshTracked(level, player, rules);
+            return;
         }
-        contacts = List.copyOf(valid);
-        tracked = stillTracked;
-        previous = validPrevious;
-        if (++age < SNAPSHOT_TICKS) return;
 
+        // The scan itself revalidates every candidate. Only the old positions and yaw are used for interpolation.
         Map<String, RadarContact> old = new HashMap<>();
         for (RadarContact contact : contacts) old.put(contact.id(), contact);
         // A bounded heap retains the highest priority candidates regardless of iteration order.
@@ -113,12 +103,40 @@ public final class EntityRadar {
             next.add(contact);
             nextTracked.put(contact.id(), candidate.entity());
             RadarContact prior = old.get(contact.id());
-            if (prior != null && stillTracked.get(contact.id()) == candidate.entity()) nextPrevious.put(contact.id(), prior);
+            // Match UUID, object and current level registration before carrying a position across scans.
+            if (prior != null && tracked.get(contact.id()) == candidate.entity()
+                    && level.getEntity(candidate.entity().getId()) == candidate.entity()) nextPrevious.put(contact.id(), prior);
         }
+        publish(next, nextTracked, nextPrevious, 0);
+    }
+
+    /** Keep sampled positions between scans, but apply removals and policy changes immediately. */
+    private void refreshTracked(ClientLevel level, LocalPlayer player, Rules rules) {
+        if (contacts.isEmpty()) return;
+        List<RadarContact> valid = new ArrayList<>(contacts.size());
+        Map<String, Entity> stillTracked = new HashMap<>();
+        Map<String, RadarContact> validPrevious = new HashMap<>();
+        for (RadarContact contact : contacts) {
+            Entity entity = tracked.get(contact.id());
+            if (entity == null || level.getEntity(entity.getId()) != entity) continue;
+            RadarContact refreshed = rules.contact(entity, player);
+            if (refreshed == null || !refreshed.id().equals(contact.id())) continue;
+            valid.add(new RadarContact(contact.id(), refreshed.name(), refreshed.type(), refreshed.category(),
+                    contact.x(), contact.y(), contact.z(), rules.facing ? contact.yaw() : Float.NaN, refreshed.color()));
+            stillTracked.put(contact.id(), entity);
+            RadarContact prior = previous.get(contact.id());
+            if (prior != null) validPrevious.put(contact.id(), prior);
+        }
+        publish(valid, stillTracked, validPrevious, age);
+    }
+
+    /** Transfers ownership of the scan's lookup maps and invalidates any frame interpolation. */
+    void publish(List<RadarContact> next, Map<String, Entity> entities, Map<String, RadarContact> prior, int ticks) {
+        beginFrame();
         contacts = List.copyOf(next);
-        tracked = nextTracked;
-        previous = nextPrevious;
-        age = 0;
+        tracked = entities;
+        previous = prior;
+        age = ticks;
     }
 
     /** Latest complete snapshot, retained for existing callers. */
@@ -128,21 +146,31 @@ public final class EntityRadar {
     public Entity trackedEntity(String id) {
         if (id == null || snapshotLevel == null) return null;
         Entity entity = tracked.get(id);
-        if (entity == null || entity.isRemoved() || !entity.isAlive()
-                || entity.level() != snapshotLevel || snapshotLevel.getEntity(entity.getId()) != entity) {
-            return null;
-        }
-        return entity;
+        return isLive(entity) ? entity : null;
     }
 
     /** Interpolate tracked entities in phase with Minecraft's render tick, falling back to snapshot interpolation. */
     public List<RadarContact> contacts(float partialTick) {
+        if (contacts.isEmpty()) return contacts;
         float partial = Float.isFinite(partialTick) ? Math.max(0, Math.min(1, partialTick)) : 0;
+        if (interpolated != null && Float.compare(partial, interpolatedPartial) == 0) {
+            for (int i = 0; i < contacts.size(); i++) {
+                if (interpolatedLive[i] != isLive(tracked.get(contacts.get(i).id()))) {
+                    beginFrame();
+                    break;
+                }
+            }
+            if (interpolated != null) return interpolated;
+        }
+
+        if (interpolatedLive.length < contacts.size()) interpolatedLive = new boolean[contacts.size()];
         List<RadarContact> result = new ArrayList<>(contacts.size());
+        int index = 0;
         for (RadarContact current : contacts) {
             Entity entity = tracked.get(current.id());
-            if (entity != null && !entity.isRemoved() && entity.isAlive()
-                    && entity.level() == snapshotLevel && snapshotLevel.getEntity(entity.getId()) == entity) {
+            boolean live = isLive(entity);
+            interpolatedLive[index++] = live;
+            if (live) {
                 var pos = entity.getPosition(partial);
                 float yaw = current.hasFacing() ? entity.getViewYRot(partial) : Float.NaN;
                 result.add(new RadarContact(current.id(), current.name(), current.type(), current.category(),
@@ -152,13 +180,20 @@ public final class EntityRadar {
             RadarContact prior = previous.get(current.id());
             result.add(prior == null ? current : current.interpolateFrom(prior, Math.min(1, (age + partial) / SNAPSHOT_TICKS)));
         }
-        return List.copyOf(result);
+        interpolatedPartial = partial;
+        interpolated = List.copyOf(result);
+        return interpolated;
+    }
+
+    private boolean isLive(Entity entity) {
+        return entity != null && !entity.isRemoved() && entity.isAlive()
+                && entity.level() == snapshotLevel && snapshotLevel.getEntity(entity.getId()) == entity;
     }
 
     public void clear() {
-        contacts = List.of(); previous = Map.of(); tracked = Map.of();
+        publish(List.of(), Map.of(), Map.of(), SNAPSHOT_TICKS);
         // The selected target belongs to the caller (MapClient); a level change or a disabled radar keeps it.
-        snapshotLevel = null; snapshotInstance = null; cachedRulesKey = null; cachedRules = null; age = SNAPSHOT_TICKS;
+        snapshotLevel = null; snapshotInstance = null; cachedRulesKey = null; cachedRules = null;
     }
 
     private record Candidate(Entity entity, RadarContact contact, int priority, double distanceSquared) {}
@@ -249,7 +284,6 @@ public final class EntityRadar {
             case "pet" -> 0xff55eeee; case "item" -> 0xffeeeeee; default -> 0xffaaaaaa;
         };
     }
-    /** JSON object: registry ID -> boolean visibility or category name. */
     /** The override JSON rarely changes; parse it only when the setting text does. Client thread only. */
     private static String overridesText;
     private static JsonObject overridesParsed = new JsonObject();
@@ -260,6 +294,9 @@ public final class EntityRadar {
     private static JsonObject parseOverrides(String text) {
         if (text == null || text.isBlank()) return new JsonObject();
         try { JsonElement e = JsonParser.parseString(text); return e.isJsonObject() ? e.getAsJsonObject() : new JsonObject(); }
-        catch (RuntimeException ignored) { return new JsonObject(); }
+        catch (com.google.gson.JsonParseException invalid) {
+            moe.liar.yangworldmap.YangWorldMap.LOGGER.warn("Ignoring malformed radar overrides: {}", invalid.getMessage());
+            return new JsonObject();
+        }
     }
 }

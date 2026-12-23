@@ -26,6 +26,14 @@ final class MinimapWidget implements WidgetType {
     private static final String CACHE_KEY = "map.minimapCache";
     private static MinimapCache sharedMinimapCache;
 
+    private record ArrowGeometry(double playerX, double playerZ, int x, int y, int width, int height,
+                                 double zoom, boolean circle, double cos, double sin,
+                                 boolean showNorth, int northX, int northY) {}
+
+    record ArrowFrame(List<MapOverlayRenderer.DisplayedWaypoint> points, Waypoint target,
+                              ArrowGeometry geometry, boolean showTarget, boolean showAll,
+                              double[][] positions) {}
+
     static void closeSharedCache() {
         if (sharedMinimapCache != null) {
             sharedMinimapCache.close();
@@ -49,6 +57,8 @@ final class MinimapWidget implements WidgetType {
 
     @Override
     public void unmounted(WidgetContext c) {
+        c.putState("map.arrowFrame", null);
+        c.putState("map.pointCache", null);
         releaseCache(c, MapWidgets.state(c).hudPreviewSetting == null);
     }
 
@@ -182,11 +192,11 @@ final class MinimapWidget implements WidgetType {
         int northX = MapWidgets.ir(cxCenter + northAx * northRadius);
         int northY = MapWidgets.ir(cyCenter + northAy * northRadius);
         r.pushClip(b);
-        GuiQuadBatch overlayBatch = new GuiQuadBatch();
+        GuiQuadBatch overlayBatch = cache.beginOverlay();
         double cosA = Math.cos(angle), sinA = Math.sin(angle);
         double mapLimit = Math.min(b.width(), b.height()) / 2.0 - 1;
         drawChunkOverlays(overlayBatch, b, m, d, pos, coverage, zoom, circle, cosA, sinA, cxCenter, cyCenter, mapLimit, alpha);
-        drawMinimapWaypoints(overlayBatch, r, b, m, view, d, pos, zoom, circle, cosA, sinA, cxCenter, cyCenter, showNorth, northX, northY, alpha);
+        drawMinimapWaypoints(c, overlayBatch, r, b, m, view, d, pos, zoom, circle, cosA, sinA, cxCenter, cyCenter, showNorth, northX, northY, alpha);
         drawMinimapRadarAndTeam(overlayBatch, r, b, m, view, d, pos, zoom, circle, angle, cosA, sinA, cxCenter, cyCenter, mapLimit, partialTick, alpha);
         overlayBatch.flushAll(r);
         double playerYaw = rotating ? 180 : Minecraft.getInstance().player == null ? 0 : Minecraft.getInstance().player.getViewYRot(partialTick);
@@ -286,14 +296,26 @@ final class MinimapWidget implements WidgetType {
         }
     }
 
-    private static void drawMinimapWaypoints(GuiQuadBatch overlayBatch, UiRenderContext r, PixelRect b, MapClient m,
+    private static void drawMinimapWaypoints(WidgetContext c, GuiQuadBatch overlayBatch, UiRenderContext r, PixelRect b, MapClient m,
                                              MapViewState view, String d, Coordinates.Position pos, double zoom,
                                              boolean circle, double cosA, double sinA, double cxCenter, double cyCenter,
                                              boolean showNorth, int northX, int northY, int alpha) {
         Waypoint target = MapWidgets.target(m, d);
-        List<double[]> arrowPositions = new ArrayList<>();
+        List<MapOverlayRenderer.DisplayedWaypoint> points = MapOverlayRenderer.displayedPoints(MapOverlayRenderer.pointCache(c), m, view, d, true);
+        MinimapArrowPlacement arrowPositions = null;
+        ArrowGeometry geometry = null;
+        double[][] positions = null;
+        boolean cacheHit = false;
+        boolean showTargetArrow = target != null && MapWidgets.bool(m, "minimap.showTargetArrow", d);
+        boolean showAllWaypointArrows = !points.isEmpty() && MapWidgets.bool(m, "minimap.showAllWaypointArrows", d);
+        ArrowFrame arrowFrame = (ArrowFrame) c.state("map.arrowFrame");
+        if (arrowFrame != null && arrowFrame.points() != points) {
+            c.putState("map.arrowFrame", null);
+            arrowFrame = null;
+        }
         double limit = Math.min(b.width(), b.height()) / 2.0 - 5;
-        for (MapOverlayRenderer.DisplayedWaypoint dw : MapOverlayRenderer.displayedPoints(m, view, d, true)) {
+        for (int index = 0; index < points.size(); index++) {
+            MapOverlayRenderer.DisplayedWaypoint dw = points.get(index);
             Waypoint w = dw.waypoint();
             double dx = (dw.x() - pos.x()) * zoom;
             double dz = (dw.z() - pos.z()) * zoom;
@@ -301,28 +323,24 @@ final class MinimapWidget implements WidgetType {
             double py = dx * sinA + dz * cosA;
             double dist = circle ? Math.hypot(px, py) : Math.max(Math.abs(px), Math.abs(py));
             if (dist > limit) {
-                if (w == target ? !MapWidgets.bool(m, "minimap.showTargetArrow", d) : !MapWidgets.bool(m, "minimap.showAllWaypointArrows", d)) {
-                    continue;
+                if (w == target ? !showTargetArrow : !showAllWaypointArrows) continue;
+                if (geometry == null) {
+                    geometry = new ArrowGeometry(pos.x(), pos.z(), b.x(), b.y(), b.width(), b.height(),
+                            zoom, circle, cosA, sinA, showNorth, northX, northY);
+                    cacheHit = arrowFrame != null && arrowFrame.target() == target
+                            && arrowFrame.geometry().equals(geometry) && arrowFrame.showTarget() == showTargetArrow
+                            && arrowFrame.showAll() == showAllWaypointArrows;
+                    positions = cacheHit ? arrowFrame.positions() : new double[points.size()][];
+                    if (!cacheHit) arrowPositions = new MinimapArrowPlacement(limit, circle, cxCenter, cyCenter,
+                            showNorth, northX, northY);
                 }
+                if (cacheHit && positions[index] == null) continue;
                 double direction = Math.atan2(py, px);
-                double ax = 0, ay = 0;
-                boolean placed = false;
+                if (!cacheHit) positions[index] = arrowPositions.place(direction);
+                double[] placed = positions[index];
+                if (placed == null) continue;
                 double dirX = Math.cos(direction), dirY = Math.sin(direction);
-                for (int attempt = 0; attempt <= 50; attempt++) {
-                    double a = direction + (attempt == 0 ? 0 : ((attempt + 1) / 2) * (attempt % 2 == 0 ? -1 : 1) * Math.PI / 180);
-                    double vx = Math.cos(a), vy = Math.sin(a);
-                    double radius = circle ? limit : limit / Math.max(Math.abs(vx), Math.abs(vy));
-                    double candidateX = cxCenter + vx * radius;
-                    double candidateY = cyCenter + vy * radius;
-                    if (showNorth && Math.hypot(candidateX - northX, candidateY - northY) < 11) continue;
-                    boolean collision = false;
-                    for (double[] used : arrowPositions) {
-                        if (Math.hypot(candidateX - used[0], candidateY - used[1]) < 10) { collision = true; break; }
-                    }
-                    if (!collision) { ax = candidateX; ay = candidateY; placed = true; break; }
-                }
-                if (!placed) continue;
-                arrowPositions.add(new double[]{ax, ay});
+                double ax = placed[0], ay = placed[1];
                 int ac = MapWidgets.withAlpha(w.color, dw.crossDimension() ? Math.min(alpha, 200) : alpha);
                 if (w == target) {
                     int shadow = MapWidgets.withAlpha(0x0b0d10, alpha);
@@ -339,6 +357,9 @@ final class MinimapWidget implements WidgetType {
                 int direction = w.y > pos.y() ? -1 : 1;
                 overlayBatch.line(b, cxCenter + px + 7, cyCenter + py, cxCenter + px + 7, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, wpAlpha));
             }
+        }
+        if (!cacheHit && positions != null) {
+            c.putState("map.arrowFrame", new ArrowFrame(points, target, geometry, showTargetArrow, showAllWaypointArrows, positions));
         }
     }
 

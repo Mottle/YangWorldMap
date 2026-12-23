@@ -29,11 +29,50 @@ public final class WorldMarkers {
     private static final Identifier BEAM_TEXTURE = Identifier.withDefaultNamespace("textures/entity/beacon_beam.png");
     public static volatile int lastRenderedCount;
     public static volatile List<String> lastLabels = List.of();
-    private record MarkerEntry(Waypoint waypoint, double x, double z, boolean crossDimension) {}
-    private record FilterKey(long waypointRev, String dim, String instance, Waypoint target, boolean crossEnabled, long crossFactorBits) {}
+    record MarkerEntry(Waypoint waypoint, double x, double z, boolean crossDimension, int order) {
+        double distanceSquared(double cx, double cz) {
+            double dx = x - cx, dz = z - cz;
+            return dx * dx + dz * dz;
+        }
+    }
+    private record FilterKey(long waypointRev, String dim, String instance, Waypoint target, boolean crossEnabled,
+                             double crossFactor, String targetDim, double targetX, double targetZ) {}
+    private record CameraKey(double x, double z, int distance, int limit) {}
     private static FilterKey cachedFilterKey;
     private static List<MarkerEntry> cachedEntries = List.of();
-    public static void clearCache() { cachedFilterKey = null; cachedEntries = List.of(); }
+    private static CameraKey cachedCamera;
+    private static List<MarkerEntry> cachedNearest = List.of();
+    public static void clearCache() {
+        cachedFilterKey = null; cachedEntries = List.of();
+        cachedCamera = null; cachedNearest = List.of();
+    }
+
+    /** The target sorts first so distance culling can never hide it. Other entries are sorted by X. */
+    static void index(List<MarkerEntry> entries, Waypoint target) {
+        entries.sort(Comparator.<MarkerEntry>comparingInt(e -> e.waypoint == target ? 0 : 1)
+                .thenComparingDouble(MarkerEntry::x));
+    }
+
+    static List<MarkerEntry> nearest(List<MarkerEntry> entries, Waypoint target, double x, double z, int distance, int limit) {
+        List<MarkerEntry> points = new ArrayList<>(Math.min(entries.size(), limit));
+        int lo = 0, hi = entries.size();
+        while (lo < hi && entries.get(lo).waypoint == target) points.add(entries.get(lo++));
+        int first = points.size();
+        double range = distance == 0 ? Double.POSITIVE_INFINITY : distance;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (entries.get(mid).x - x < -range) lo = mid + 1;
+            else hi = mid;
+        }
+        for (int i = lo; i < entries.size(); i++) {
+            MarkerEntry e = entries.get(i);
+            if (e.x - x > range) break;
+            if (e.distanceSquared(x, z) <= range * range) points.add(e);
+        }
+        points.subList(first, points.size()).sort(Comparator.<MarkerEntry>comparingDouble(e -> e.distanceSquared(x, z))
+                .thenComparingInt(MarkerEntry::order));
+        return List.copyOf(points.subList(0, Math.min(limit, points.size())));
+    }
     private WorldMarkers() {}
     public static void register(IEventBus bus) { bus.addListener(WorldMarkers::render); }
     private static void render(SubmitCustomGeometryEvent event) {
@@ -48,9 +87,10 @@ public final class WorldMarkers {
         int maxDistance=map.settings().integer("waypoint.maxDisplayDistance",instance,dim);
         boolean crossEnabled=map.settings().get(SettingKeys.WAYPOINT_CROSS_DIMENSION,instance,dim);
         String otherDim=MapProjection.counterpartDimension(dim);
-        double crossFactor=otherDim!=null?MapOverlayRenderer.scaleForDimension(map,otherDim)/MapOverlayRenderer.scaleForDimension(map,dim):1.0;
+        double crossFactor=crossEnabled && otherDim!=null?MapOverlayRenderer.scaleForDimension(map,otherDim)/MapOverlayRenderer.scaleForDimension(map,dim):1.0;
         Waypoint target=map.settings().bool("navigation.enabled",instance,dim)?map.navigation().target():null;
-        FilterKey filterKey=new FilterKey(map.waypointRevision(),dim,instance,target,crossEnabled,Double.doubleToLongBits(crossFactor));
+        FilterKey filterKey=new FilterKey(map.waypointRevision(),dim,instance,target,crossEnabled,crossFactor,
+                target==null?null:target.dimension, target==null?0:target.x, target==null?0:target.z);
         List<MarkerEntry> entries;
         if(filterKey.equals(cachedFilterKey)) {
             entries=cachedEntries;
@@ -66,7 +106,7 @@ public final class WorldMarkers {
                 if((w.deletedAt!=0 && w!=target) || (!w.enabled && w!=target) || (!w.worldVisible && w!=target)) continue;
                 if(w!=target && disabledGroups.contains(w.group)) continue;
                 if(Objects.equals(dim,w.dimension)) {
-                    entries.add(new MarkerEntry(w,w.x,w.z,false));
+                    entries.add(new MarkerEntry(w,w.x,w.z,false,entries.size()));
                     if(w.linkedPortalId!=null && !w.linkedPortalId.isBlank()) linkedTargets.add(w.linkedPortalId);
                 }
             }
@@ -76,27 +116,23 @@ public final class WorldMarkers {
                     if(w!=target && disabledGroups.contains(w.group)) continue;
                     if(!Objects.equals(otherDim,w.dimension)) continue;
                     if(w.id!=null && linkedTargets.contains(w.id)) continue;
-                    entries.add(new MarkerEntry(w,w.x*crossFactor,w.z*crossFactor,true));
+                    entries.add(new MarkerEntry(w,w.x*crossFactor,w.z*crossFactor,true,entries.size()));
                 }
             }
+            index(entries,target);
+            cachedCamera=null;
+            cachedNearest=List.of();
             cachedFilterKey=filterKey;
             cachedEntries=entries;
         }
         if(entries.isEmpty()) return;
-        // Sort highest priority first (target, then nearest) so they keep their true world positions during stacking.
-        double maxDistSq=(double)maxDistance*maxDistance;
-        List<MarkerEntry> points=new ArrayList<>(entries.size());
-        for(MarkerEntry e:entries) {
-            double dx=e.x-camera.pos.x, dz=e.z-camera.pos.z;
-            if(e.waypoint==target || maxDistance==0 || dx*dx+dz*dz<=maxDistSq) points.add(e);
-        }
-        if(points.isEmpty()) return;
-        points.sort(Comparator.<MarkerEntry>comparingInt(e->e.waypoint==target?0:1).thenComparingDouble(e->{
-            double dx=e.x-camera.pos.x, dz=e.z-camera.pos.z;
-            return dx*dx+dz*dz;
-        }));
         int maxMarkers=map.settings().integer("waypoint.maxWorldMarkers",instance,dim);
-        if(points.size()>maxMarkers) points=points.subList(0,Math.max(0,maxMarkers));
+        CameraKey cameraKey=new CameraKey(camera.pos.x,camera.pos.z,maxDistance,maxMarkers);
+        if(!cameraKey.equals(cachedCamera)) {
+            cachedNearest=nearest(entries,target,camera.pos.x,camera.pos.z,maxDistance,maxMarkers);
+            cachedCamera=cameraKey;
+        }
+        List<MarkerEntry> points=cachedNearest;
         if(points.isEmpty()) return;
         boolean showBeams=map.settings().bool("waypoint.beams",instance,dim);
         var forward=new org.joml.Vector3f(0,0,-1).rotate(camera.orientation);

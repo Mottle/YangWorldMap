@@ -33,6 +33,8 @@ public final class ClientContractVerification {
         checkPersistentRenderCache();
         checkFrameBudget();
         moe.liar.yangworldmap.terrain.ChunkSamplerVerification.main(args);
+        moe.liar.yangworldmap.client.radar.EntityRadarCacheVerification.main(args);
+        moe.liar.yangworldmap.client.render.MinimapArrowPlacementVerification.main(args);
         moe.liar.yangworldmap.client.render.MinimapPlanningVerification.run();
         moe.liar.yangworldmap.client.render.MapViewStateVerification.main(args);
         moe.liar.yangworldmap.client.ui.ProfilesUsageVerification.run();

@@ -193,7 +193,7 @@ final class IsometricCache implements AutoCloseable {
 
     private record RenderPlan(List<Selection> plan,List<Selection> oldPlan,boolean sameProjection) {}
 
-    void render(UiRenderContext out,PixelRect bounds,TerrainEngine terrain,String instance,String dimension,MapViewState s,TerrainEngine.ViewRequest request) {
+    void render(UiRenderContext out,PixelRect bounds,TerrainEngine terrain,String instance,String dimension,MapViewState s,TerrainEngine.ViewRequest request, UnexploredMapBackground background) {
         if(closed || terrain==null || dimension==null) return;
         for(Object account:pinned) GpuBudget.unpin(account); pinned.clear();
         syncActiveView(terrain,instance,dimension,s,request);
@@ -213,7 +213,7 @@ final class IsometricCache implements AutoCloseable {
             pinPlans(rp.plan,List.of());
         }
         View displayed=old!=null && !rp.sameProjection ? old : active;
-        UnexploredMapBackground.render(out,bounds,s,displayed.orientation);
+        background.render(out,bounds,s,displayed.orientation);
         if(old!=null && rp.sameProjection) {
             drawView(out,bounds,s,old,rp.oldPlan);
             drawView(out,bounds,s,active,rp.plan);

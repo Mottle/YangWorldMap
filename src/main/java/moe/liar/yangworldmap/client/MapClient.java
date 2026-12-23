@@ -229,6 +229,7 @@ public final class MapClient implements ClientBridge {
     }
     public void followLayer() { fixedLayer = false; updateCave(); }
     void beginFrame() {
+        radar.beginFrame();
         if (active()) terrain.frameBudget().beginFrame(System.nanoTime(),
                 settings.get(SettingKeys.PERFORMANCE_UPDATE_BUDGET, instanceId(), dimension));
     }

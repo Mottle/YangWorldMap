@@ -20,7 +20,9 @@ final class UnexploredMapBackground {
     private static final int INK = 0x765735;
     private static final int MAJOR_ALPHA = 66;
     private static final int MINOR_ALPHA = 38;
-    private UnexploredMapBackground() {}
+    private Geometry geometry;
+
+    Geometry geometry() { return geometry; }
 
     static double effectivePaperPeriod(double zoom) {
         if (!Double.isFinite(zoom) || zoom <= 0) return PAPER_TILE;
@@ -30,14 +32,39 @@ final class UnexploredMapBackground {
         return period;
     }
 
-    static void render(UiRenderContext render, PixelRect bounds, MapViewState view) {
+    void render(UiRenderContext render, PixelRect bounds, MapViewState view) {
         render(render, bounds, view, view.orientation);
     }
 
-    static void render(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
-        drawPaper(render, bounds, view, orientation);
-        drawGrid(render, bounds, view, orientation);
+    void render(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
+        Viewport key = new Viewport(bounds, view.centerX, view.centerZ, view.zoom, view.isometric, orientation, view.heightScale);
+        if (geometry == null || !geometry.key.equals(key)) {
+            geometry = new Geometry(key, buildPaper(bounds, view, orientation));
+            buildGrid(bounds, view, orientation, geometry);
+        }
+        geometry.paper.submit(render, PAPER, bounds, 0xffffffff);
+        if (geometry.flat != null) geometry.flat.drawRetained(render);
+        for (var entry : geometry.strokes.entrySet()) {
+            entry.getValue().submit(render, GRID_STROKES, bounds, entry.getKey());
+        }
         render.graphics().nextStratum();
+    }
+
+    private record Viewport(PixelRect bounds, double x, double z, double zoom, boolean iso, int orientation, double heightScale) {}
+
+    // Retain only the latest view's geometry. Submitted arrays are never mutated or recycled.
+    static final class Geometry {
+        private final Viewport key;
+        private final StrokeBuffer paper;
+        private final Map<Integer, StrokeBuffer> strokes;
+        private final GuiQuadBatch flat;
+
+        private Geometry(Viewport key, StrokeBuffer paper) {
+            this.key = key;
+            this.paper = paper;
+            strokes = key.iso ? new LinkedHashMap<>(4) : Map.of();
+            flat = key.iso ? null : new GuiQuadBatch();
+        }
     }
 
     private static final class StrokeBuffer {
@@ -68,7 +95,7 @@ final class UnexploredMapBackground {
         }
     }
 
-    private static void drawGrid(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
+    private static void buildGrid(PixelRect bounds, MapViewState view, int orientation, Geometry geometry) {
         // Keep the grid legible at each zoom and align every level to the world origin.
         double spacing = 128;
         while (spacing * view.zoom < 64) spacing *= 2;
@@ -80,21 +107,17 @@ final class UnexploredMapBackground {
         if (view.isometric) {
             // Inverting the isometric projection on Y=64 bounds both X and Z.
             double extent = (halfWidth / 2 + halfHeight) / 2;
-            Map<Integer, StrokeBuffer> strokes = new LinkedHashMap<>(4);
+            Map<Integer, StrokeBuffer> strokes = geometry.strokes;
             drawAxis(bounds, view, orientation, true, spacing, extent, detail, null, strokes);
             drawAxis(bounds, view, orientation, false, spacing, extent, detail, null, strokes);
-            for (var entry : strokes.entrySet()) {
-                entry.getValue().submit(render, GRID_STROKES, bounds, entry.getKey());
-            }
         } else {
-            GuiQuadBatch batch = new GuiQuadBatch();
+            GuiQuadBatch batch = geometry.flat;
             drawAxis(bounds, view, orientation, true, spacing, halfWidth, detail, batch, null);
             drawAxis(bounds, view, orientation, false, spacing, halfHeight, detail, batch, null);
-            batch.flush(render);
         }
     }
 
-    private static void drawPaper(UiRenderContext render, PixelRect bounds, MapViewState view, int orientation) {
+    private static StrokeBuffer buildPaper(PixelRect bounds, MapViewState view, int orientation) {
         double period = effectivePaperPeriod(view.zoom);
         // The projected world origin gives the paper the same motion as the terrain.
         double[] origin = view.isometric ? MapWidgets.project(bounds, view, 0, 0, MapProjection.REFERENCE_Y, orientation)
@@ -122,7 +145,7 @@ final class UnexploredMapBackground {
             }
             top = bottom;
         }
-        quads.submit(render, PAPER, bounds, 0xffffffff);
+        return quads;
     }
 
     private static int paperCorner(long x, long y) {

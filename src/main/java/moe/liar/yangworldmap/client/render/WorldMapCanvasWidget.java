@@ -49,6 +49,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                          long lastDragNanos, double velX, double velZ) {}
 
     static final class CanvasNodeState {
+        final UnexploredMapBackground background = new UnexploredMapBackground();
         Press press;
         Long hoverRegion;
         Long hoverSince;
@@ -149,6 +150,7 @@ final class WorldMapCanvasWidget implements WidgetType {
             MapWidgets.state(c).closeContextMenu();
         }
         c.putState("map.canvasState", null);
+        c.putState("map.pointCache", null);
         suspendOrCloseIso(c);
         closeFlatPins(c);
         clearCursor(MapWidgets.state(c), null, "outside");
@@ -280,7 +282,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                     c.putState("map.isoCache", cache);
                 }
             }
-            cache.render(r, b, m.terrain(), MapWidgets.instance(m), d, s, MapWidgets.viewRequest(m, s, d, false));
+            cache.render(r, b, m.terrain(), MapWidgets.instance(m), d, s, MapWidgets.viewRequest(m, s, d, false), ns.background);
         } else {
             suspendOrCloseIso(c);
             MapOverlayRenderer.FlatPins pins = (MapOverlayRenderer.FlatPins) c.state("map.flatPins");
@@ -288,7 +290,7 @@ final class WorldMapCanvasWidget implements WidgetType {
                 pins = new MapOverlayRenderer.FlatPins();
                 c.putState("map.flatPins", pins);
             }
-            MapOverlayRenderer.tiles(r, b, m, s, d, s.centerX, s.centerZ, s.zoom, s.displayedLayer(), pins);
+            MapOverlayRenderer.tiles(r, b, m, s, d, s.centerX, s.centerZ, s.zoom, s.displayedLayer(), pins, ns.background);
         }
         MapOverlayRenderer.overlays(c, m, s, d);
         renderCompassAndScaleBar(r, b, s);
