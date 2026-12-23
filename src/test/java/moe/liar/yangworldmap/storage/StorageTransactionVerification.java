@@ -21,6 +21,7 @@ final class StorageTransactionVerification {
     }
 
     static void run(Path root) throws Exception {
+        recovery(root.resolve("recovery"));
         Path sourceRoot = root.resolve("source");
         WorldDataStore source = new WorldDataStore(sourceRoot);
         WorldProfile exported = source.createProfile("exported", null);
@@ -162,4 +163,83 @@ final class StorageTransactionVerification {
         check(!Files.exists(moe.liar.yangworldmap.terrain.TerrainLayout.terrainOwnerDir(rebuildBackupRoot, rebuildInstance.id)),
                 "deleteProfile succeeds and deletes terrain directory containing rebuild backups");
     }
+    @FunctionalInterface private interface IoAction { void run() throws IOException; }
+    private static <T extends Throwable> void expect(Class<T> type, IoAction action) throws Exception {
+        try { action.run(); throw new AssertionError("Expected " + type.getSimpleName()); }
+        catch (Throwable failure) {
+            if (!type.isInstance(failure)) throw failure;
+        }
+    }
+
+    private static void expectOrdinaryIo(IoAction action) throws Exception {
+        try { action.run(); throw new AssertionError("Expected ordinary IOException"); }
+        catch (WorldDataStore.CorruptDataException | WorldDataStore.UnsupportedVersionException wrong) { throw new AssertionError("Wrong error classification", wrong); }
+        catch (IOException expected) { }
+    }
+
+    private static void recovery(Path root) throws Exception {
+        String instance = "example";
+        WorldDataStore store = new WorldDataStore(root);
+        store.saveWaypoints(instance, List.of(new moe.liar.yangworldmap.core.Waypoint()));
+        store.saveWaypoints(instance, List.of());
+        Path file = root.resolve("instances/example/waypoints.json");
+        Path backup = file.resolveSibling("waypoints.json.bak");
+        byte[] backupBytes = Files.readAllBytes(backup);
+        byte[] valid = Files.readAllBytes(file);
+        for (String invalid : List.of("{", "{}", "{\"version\":1,\"data\":{}}", "{\"version\":1,\"data\":[null]}")) {
+            Files.writeString(file, invalid);
+            expect(WorldDataStore.CorruptDataException.class, () -> store.loadWaypoints(instance));
+            store.recoverCorruptData(instance, "waypoints");
+            check(Arrays.equals(backupBytes, Files.readAllBytes(file)), "recovery installs valid backup");
+            check(Arrays.equals(backupBytes, Files.readAllBytes(backup)), "recovery preserves backup");
+            try (var paths = Files.list(file.getParent())) {
+                check(paths.filter(p -> p.getFileName().toString().startsWith("waypoints.json.corrupt-"))
+                        .anyMatch(p -> { try { return Files.readString(p).equals(invalid); } catch (IOException e) { throw new UncheckedIOException(e); } }), "original corrupt bytes preserved");
+            }
+        }
+        Files.write(file, valid);
+        store.recoverCorruptData(instance, "waypoints");
+        check(Arrays.equals(valid, Files.readAllBytes(file)), "valid replacement is never restored over");
+        byte[] future = "{\"version\":999,\"data\":[]}".getBytes(StandardCharsets.UTF_8);
+        Files.write(file, future);
+        expect(WorldDataStore.UnsupportedVersionException.class, () -> store.loadWaypoints(instance));
+        expect(WorldDataStore.UnsupportedVersionException.class, () -> store.recoverCorruptData(instance, "waypoints"));
+        check(Arrays.equals(future, Files.readAllBytes(file)), "future version preserved");
+        try (var channel = java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE)) {
+            channel.position(64L * 1024 * 1024); channel.write(java.nio.ByteBuffer.wrap(new byte[]{0}));
+        }
+        expectOrdinaryIo(() -> store.loadWaypoints(instance));
+        expectOrdinaryIo(() -> store.recoverCorruptData(instance, "waypoints"));
+        check(Files.size(file) == 64L * 1024 * 1024 + 1, "oversized file preserved");
+        Files.writeString(file, "broken");
+        Files.writeString(backup, "broken backup");
+        expect(WorldDataStore.CorruptDataException.class, () -> store.recoverCorruptData(instance, "waypoints"));
+        check(Files.readString(file).equals("broken"), "invalid backup cannot replace primary");
+        Files.write(backup, backupBytes);
+        WorldDataStore racing = new WorldDataStore(root, (operation, path) -> {
+            if (operation.equals("recover-before-commit")) Files.write(path, valid);
+        });
+        expect(IOException.class, () -> racing.recoverCorruptData(instance, "waypoints"));
+        check(Arrays.equals(valid, Files.readAllBytes(file)), "new valid content survives recovery race");
+        Files.write(file, new byte[]{(byte) 0xc3, 0x28});
+        expect(WorldDataStore.CorruptDataException.class, () -> store.loadWaypoints(instance));
+        Files.writeString(file, "broken");
+        WorldDataStore buggy = new WorldDataStore(root, (operation, path) -> {
+            if (operation.equals("recover-before-commit")) throw new IllegalStateException("programming failure");
+        });
+        expect(IllegalStateException.class, () -> buggy.recoverCorruptData(instance, "waypoints"));
+        check(Files.readString(file).equals("broken"), "programming error does not replace primary");
+        Files.delete(file);
+        expectOrdinaryIo(() -> store.recoverCorruptData(instance, "waypoints"));
+        expect(IllegalArgumentException.class, () -> store.recoverCorruptData(instance, "unknown"));
+        Files.createDirectory(file);
+        expectOrdinaryIo(() -> store.loadWaypoints(instance));
+        expectOrdinaryIo(() -> store.restoreBackup(instance, "waypoints"));
+        check(Files.isDirectory(file), "I/O failure never overwrites primary");
+        Files.delete(file);
+        Files.write(file, valid);
+        store.restoreBackup(instance, "waypoints");
+        check(Arrays.equals(backupBytes, Files.readAllBytes(file)), "manual restore still replaces a valid primary");
+    }
+
 }

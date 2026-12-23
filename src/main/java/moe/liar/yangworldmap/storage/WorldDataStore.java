@@ -24,6 +24,11 @@ public class WorldDataStore {
     public static class UnsupportedVersionException extends IOException {
         public UnsupportedVersionException(String message) { super(message); }
     }
+    /** The file was read successfully but its contents do not match the supported format. */
+    public static class CorruptDataException extends IOException {
+        public CorruptDataException(String message) { super(message); }
+        public CorruptDataException(String message, Throwable cause) { super(message, cause); }
+    }
     private final Path root;
     @FunctionalInterface interface FailureHook { void check(String operation, Path path) throws IOException; }
     private final FailureHook failureHook;
@@ -49,7 +54,7 @@ public class WorldDataStore {
     public synchronized void verifyInstance(String instance) throws IOException {
         for (String kind : List.of("waypoints", "groups", "routes", "track")) {
             Path p = data(instance, kind);
-            if (Files.exists(p)) validateCached(p, kind); else verified.remove(p);
+            if (exists(p)) validateCached(p, kind); else verified.remove(p);
         }
     }
     public WorldDataStore(Path root) { this(root, (operation, path) -> {}); }
@@ -65,18 +70,33 @@ public class WorldDataStore {
         Path path = data(instance, kind); if (Files.size(path) > MAX_FILE) throw new IOException("File too large"); return Files.readAllBytes(path);
     }
     private static JsonObject envelope(Object value, Gson gson) { JsonObject o = new JsonObject(); o.addProperty("version", VERSION); o.add("data", gson.toJsonTree(value)); return o; }
-    private static JsonElement read(Path path) throws IOException {
+    private static boolean exists(Path path) throws IOException {
+        try { Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class); return true; }
+        catch (NoSuchFileException missing) { return false; }
+    }
+    private static byte[] readBytes(Path path) throws IOException {
         if (Files.size(path) > MAX_FILE) throw new IOException("File too large: " + path);
-        try (Reader r = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-            JsonObject o = JsonParser.parseReader(r).getAsJsonObject();
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] content = in.readNBytes((int) MAX_FILE + 1);
+            if (content.length > MAX_FILE) throw new IOException("File too large: " + path);
+            return content;
+        }
+    }
+    private static JsonElement read(Path path) throws IOException {
+        byte[] content = readBytes(path); // Complete all I/O before interpreting the content.
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
+            JsonObject o = JsonParser.parseString(text).getAsJsonObject();
             JsonElement v = o.get("version");
-            if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber()) throw new IOException("Missing data version: " + path);
+            if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber()) throw new CorruptDataException("Missing data version: " + path);
             double version = v.getAsDouble();
-            if (!Double.isFinite(version) || version != Math.rint(version) || version < 1) throw new IOException("Invalid data version: " + path);
+            if (!Double.isFinite(version) || version != Math.rint(version) || version < 1) throw new CorruptDataException("Invalid data version: " + path);
             if (version > VERSION) throw new UnsupportedVersionException("Unsupported data version: " + path);
-            if (!o.has("data") || o.get("data").isJsonNull()) throw new IOException("Missing data: " + path);
+            if (!o.has("data") || o.get("data").isJsonNull()) throw new CorruptDataException("Missing data: " + path);
             return o.get("data");
-        } catch (JsonParseException | IllegalStateException | NumberFormatException e) { throw new IOException("Invalid data: " + path, e); }
+        } catch (java.nio.charset.CharacterCodingException | JsonParseException | IllegalStateException | NumberFormatException e) {
+            throw new CorruptDataException("Invalid data: " + path, e);
+        }
     }
     private static byte[] bytes(Object o) { return GSON.toJson(envelope(o, GSON)).getBytes(StandardCharsets.UTF_8); }
     private static byte[] bytes(Object o, String kind) {
@@ -93,12 +113,12 @@ public class WorldDataStore {
             throw new IOException("Invalid " + kind + " data: " + path, e);
         }
         if (bytes.length > MAX_FILE) throw new IOException("File too large");
-        if (Files.exists(path)) validateCached(path, kind); // never replace an unknown or corrupt version
+        if (exists(path)) validateCached(path, kind); // never replace an unknown or corrupt version
         Files.createDirectories(path.getParent());
         Path tmp = Files.createTempFile(path.getParent(), ".ywm-", ".tmp");
         try {
             try (FileChannel c = FileChannel.open(tmp, WRITE, TRUNCATE_EXISTING)) { ByteBuffer b = ByteBuffer.wrap(bytes); while (b.hasRemaining()) c.write(b); c.force(true); }
-            if (Files.exists(path)) AtomicFiles.copyAtomic(path, path.resolveSibling(path.getFileName() + ".bak"), true);
+            if (exists(path)) AtomicFiles.copyAtomic(path, path.resolveSibling(path.getFileName() + ".bak"), true);
             failureHook.check("write", path);
             AtomicFiles.atomicMove(tmp, path, true);
             // The bytes were validated before writing, so the new file needs no re-parse.
@@ -121,12 +141,21 @@ public class WorldDataStore {
         JsonElement data = read(path);
         try {
             validateStructure(data, kind);
-            T result = GSON.fromJson(data, type);
-            validateObjects(result, kind);
-            return result;
-        } catch (JsonParseException | IllegalStateException | IllegalArgumentException | NullPointerException | ClassCastException e) {
-            throw new IOException("Invalid " + kind + " data: " + path, e);
+        } catch (IOException invalid) {
+            throw new CorruptDataException("Invalid " + kind + " data: " + path, invalid);
         }
+        T result;
+        try {
+            result = GSON.fromJson(data, type);
+        } catch (JsonParseException | IllegalStateException | NumberFormatException e) {
+            throw new CorruptDataException("Invalid " + kind + " data: " + path, e);
+        }
+        try {
+            validateObjects(result, kind);
+        } catch (IOException invalid) {
+            throw new CorruptDataException("Invalid " + kind + " data: " + path, invalid);
+        }
+        return result;
     }
     private static void validate(Path path, String kind) throws IOException {
         loadValidated(path, kind, typeFor(kind));
@@ -173,14 +202,17 @@ public class WorldDataStore {
     static void validateWaypoint(Waypoint p) throws IOException {
         WaypointValidator.validateStored(p);
     }
+    private static String storedId(String value) throws IOException {
+        try { return id(value); } catch (IllegalArgumentException | NullPointerException invalid) { throw new IOException("Invalid stored ID", invalid); }
+    }
     private static void validateProfiles(List<?> profiles) throws IOException {
         Set<String> profileIds = new HashSet<>(), instanceIds = new HashSet<>(), bindings = new HashSet<>();
         for (Object item : profiles) {
             WorldProfile profile = (WorldProfile) item;
-            if (profile == null || !profileIds.add(id(profile.id)) || profile.name == null || profile.bindings == null || profile.instances == null) throw new IOException("Invalid profile");
+            if (profile == null || !profileIds.add(storedId(profile.id)) || profile.name == null || profile.bindings == null || profile.instances == null) throw new IOException("Invalid profile");
             for (String binding : profile.bindings) if (binding == null || binding.isBlank() || !bindings.add(binding)) throw new IOException("Invalid binding");
             for (MapInstance instance : profile.instances) {
-                if (instance == null || !instanceIds.add(id(instance.id)) || instance.name == null || instance.fingerprints == null) throw new IOException("Invalid instance");
+                if (instance == null || !instanceIds.add(storedId(instance.id)) || instance.name == null || instance.fingerprints == null) throw new IOException("Invalid instance");
                 for (var entry : instance.fingerprints.entrySet())
                     if (entry.getKey() == null || entry.getKey().isBlank() || entry.getValue() == null || entry.getValue().stream().anyMatch(v -> v == null || v.isBlank())) throw new IOException("Invalid fingerprints");
             }
@@ -217,30 +249,59 @@ public class WorldDataStore {
         }
     }
     public synchronized List<WorldProfile> profiles() throws IOException {
-        if (profiles == null) profiles = Files.exists(profilesPath()) ? loadValidated(profilesPath(), "profiles", new TypeToken<List<WorldProfile>>() {}.getType()) : new ArrayList<>();
+        if (profiles == null) profiles = exists(profilesPath()) ? loadValidated(profilesPath(), "profiles", new TypeToken<List<WorldProfile>>() {}.getType()) : new ArrayList<>();
         return profiles;
     }
     public synchronized WorldProfile createProfile(String name, String binding) throws IOException { WorldProfile p = new WorldProfile(); p.name = Objects.requireNonNull(name); if (binding != null && !binding.isBlank()) bind(p, binding); profiles().add(p); return p; }
     public synchronized MapInstance createInstance(WorldProfile profile, String name) throws IOException { if (!profiles().contains(profile)) throw new IllegalArgumentException("Unknown profile"); MapInstance i = new MapInstance(); i.name = Objects.requireNonNull(name); profile.instances.add(i); return i; }
     public synchronized void saveProfiles() throws IOException { write(profilesPath(), "profiles", profiles()); }
-    public synchronized List<Waypoint> loadWaypoints(String instance) throws IOException { Path p = data(instance, "waypoints"); return Files.exists(p) ? loadValidated(p, "waypoints", new TypeToken<List<Waypoint>>() {}.getType()) : new ArrayList<>(); }
+    public synchronized List<Waypoint> loadWaypoints(String instance) throws IOException { Path p = data(instance, "waypoints"); return exists(p) ? loadValidated(p, "waypoints", new TypeToken<List<Waypoint>>() {}.getType()) : new ArrayList<>(); }
     public synchronized void saveWaypoints(String instance, List<Waypoint> points) throws IOException { write(data(instance, "waypoints"), "waypoints", points); }
-    public synchronized List<WaypointManager.Group> loadGroups(String instance) throws IOException { Path p = data(instance, "groups"); return Files.exists(p) ? loadValidated(p, "groups", new TypeToken<List<WaypointManager.Group>>() {}.getType()) : new ArrayList<>(List.of(new WaypointManager.Group(WaypointManager.GROUP_COMMON), new WaypointManager.Group(WaypointManager.GROUP_DEATHS), new WaypointManager.Group(WaypointManager.GROUP_TEMPORARY), new WaypointManager.Group(WaypointManager.GROUP_ARCHIVED_DEATHS))); }
+    public synchronized List<WaypointManager.Group> loadGroups(String instance) throws IOException { Path p = data(instance, "groups"); return exists(p) ? loadValidated(p, "groups", new TypeToken<List<WaypointManager.Group>>() {}.getType()) : new ArrayList<>(List.of(new WaypointManager.Group(WaypointManager.GROUP_COMMON), new WaypointManager.Group(WaypointManager.GROUP_DEATHS), new WaypointManager.Group(WaypointManager.GROUP_TEMPORARY), new WaypointManager.Group(WaypointManager.GROUP_ARCHIVED_DEATHS))); }
     public synchronized void saveGroups(String instance, List<WaypointManager.Group> groups) throws IOException { write(data(instance, "groups"), "groups", groups); }
-    public synchronized List<Route> loadRoutes(String instance) throws IOException { Path p = data(instance, "routes"); return Files.exists(p) ? loadValidated(p, "routes", new TypeToken<List<Route>>() {}.getType()) : new ArrayList<>(); }
+    public synchronized List<Route> loadRoutes(String instance) throws IOException { Path p = data(instance, "routes"); return exists(p) ? loadValidated(p, "routes", new TypeToken<List<Route>>() {}.getType()) : new ArrayList<>(); }
     public synchronized void saveRoutes(String instance, List<Route> routes) throws IOException { write(data(instance, "routes"), "routes", routes); }
-    public synchronized Track loadTrack(String instance) throws IOException { Path p = data(instance, "track"); return Files.exists(p) ? loadValidated(p, "track", Track.class) : new Track(); }
+    public synchronized Track loadTrack(String instance) throws IOException { Path p = data(instance, "track"); return exists(p) ? loadValidated(p, "track", Track.class) : new Track(); }
     public synchronized void saveTrack(String instance, Track track) throws IOException { write(data(instance, "track"), "track", track); }
+    /**
+     * Restore a confirmed corrupt instance file from its validated backup. A valid current
+     * file is left untouched. The corrupt bytes are retained in a unique .corrupt-UUID file.
+     * Like all store operations, callers must serialize access across instances/processes;
+     * a filesystem rename cannot provide compare-and-swap against uncooperative writers.
+     */
+    public synchronized void recoverCorruptData(String instance, String kind) throws IOException {
+        if (!Set.of("waypoints", "groups", "routes", "track").contains(kind)) throw new IllegalArgumentException("Unknown data kind");
+        Path path = data(instance, kind), backup = path.resolveSibling(path.getFileName() + ".bak");
+        Stamp before = stamp(path);
+        byte[] original = readBytes(path);
+        try { validate(path, kind); return; }
+        catch (CorruptDataException corrupt) { /* Only confirmed invalid content can be recovered. */ }
+        if (!before.equals(stamp(path)) || !Arrays.equals(original, readBytes(path))) throw new IOException("Data changed during recovery: " + path);
+        Path staged = Files.createTempFile(path.getParent(), ".ywm-recovery-", ".tmp");
+        try {
+            Files.copy(backup, staged, StandardCopyOption.REPLACE_EXISTING);
+            validate(staged, kind);
+            try (FileChannel c = FileChannel.open(staged, WRITE)) { c.force(true); }
+            failureHook.check("recover-before-commit", path);
+            if (!before.equals(stamp(path)) || !Arrays.equals(original, readBytes(path))) throw new IOException("Data changed during recovery: " + path);
+            Path preserved = path.resolveSibling(path.getFileName() + ".corrupt-" + UUID.randomUUID());
+            AtomicFiles.writeAtomic(preserved, original, true, false);
+            if (!before.equals(stamp(path)) || !Arrays.equals(original, readBytes(path))) throw new IOException("Data changed during recovery: " + path);
+            AtomicFiles.atomicMove(staged, path, true);
+            verified.remove(path);
+        } finally { Files.deleteIfExists(staged); }
+    }
     public synchronized void restoreBackup(String instance, String kind) throws IOException {
         if (!Set.of("waypoints", "groups", "routes", "track").contains(kind)) throw new IllegalArgumentException("Unknown data kind");
         Path path = data(instance, kind), backup = path.resolveSibling(path.getFileName() + ".bak"); validate(backup, kind);
-        if (Files.exists(path)) try { read(path); } catch (UnsupportedVersionException e) { throw e; } catch (IOException corrupt) { /* explicit recovery of corrupt data */ }
+        if (exists(path)) try { read(path); } catch (CorruptDataException corrupt) { /* explicit recovery of corrupt data */ }
         // Preserve the backup and install a validated copy even when the primary is corrupt.
         AtomicFiles.copyAtomic(backup, path, true);
+        verified.remove(path);
     }
     public synchronized void restoreProfilesBackup() throws IOException {
         Path p = profilesPath(), b = p.resolveSibling("profiles.json.bak"); validate(b, "profiles");
-        if (Files.exists(p)) try { read(p); } catch (UnsupportedVersionException e) { throw e; } catch (IOException corrupt) { /* explicit recovery */ }
+        if (exists(p)) try { read(p); } catch (CorruptDataException corrupt) { /* explicit recovery */ }
         AtomicFiles.copyAtomic(b, p, true);
         profiles = null;
     }
