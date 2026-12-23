@@ -50,7 +50,7 @@ public final class TerrainEngine implements AutoCloseable {
     record LoadFault(long generation, FileVersion version) { }
     final Map<Key, LoadFault> loadFaults = new HashMap<>();
     private long nextLoadFaultCheck;
-    private boolean loadFaultCheckArmed;
+    private boolean loadFaultCheckArmed, faultCheckPending;
     static <K> boolean coolingDown(Map<K, Long> map, K key, long now) { Long at = map.get(key); return at != null && now - at < 0; }
     private static void atomicMove(Path from, Path to, boolean replace) throws IOException { AtomicFiles.atomicMove(from, to, replace); }
     static FileVersion fileVersion(Path file) {
@@ -198,26 +198,50 @@ public final class TerrainEngine implements AutoCloseable {
         GpuBudget.setLimit(requestedGpu);
     }
 
-    /** Clears region bookkeeping; activation keeps unsaved non-session data, other resets discard it. */
-    private void resetRegionState(boolean preserveUnsaved, boolean clearAllMetadata) {
-        if (preserveUnsaved) regions.entrySet().removeIf(e -> !e.getValue().dirty || e.getValue().sessionOnly);
-        else regions.clear();
+    private SaveResult prepareTransition() {
+        cancelBackfill();
+        cancelExport();
+        return flushResult();
+    }
+
+    /** Unsaved persistent regions stay under their original instance keys for retry. */
+    private void resetRegionState(boolean clearAllMetadata) {
+        regions.values().removeIf(region -> !region.needsSave());
         availability.clear();
         regionRevisions.clear();
         if (clearAllMetadata) metadata.clearAll(); else metadata.clearSummariesOnly();
         loading.clear(); failed.clear(); readOnly.clear();
         flatTiles.clearOnReset();
+        flatTiles.clearFlatTileState();
     }
     public void activate(String instance, String dimension) { activateResult(instance, dimension); }
     public SaveResult activateResult(String instance, String dimension) {
         instance = instance == null ? "" : instance; Objects.requireNonNull(dimension);
-        if (instance.equals(this.instance) && dimension.equals(this.dimension)) return new SaveResult(true, 0, "");
-        cancelBackfill(); cancelExport(); SaveResult saved = flushResult();
-        clearFlatPixelCache(); clearPendingTileWrites();
+        if (closed) return pendingSaveResult(translate("engine_closed"));
+        if (instance.equals(this.instance) && dimension.equals(this.dimension)) {
+            return saveFailed ? flushResult() : SaveResult.OK;
+        }
+        SaveResult saved = prepareTransition();
+        clearPendingTileWrites();
         lastTickBoundsDim = null; lastTickBounds = null;
-        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); memoryPaused = !saved.success(); saveFailed = !saved.success(); metadataDimension = ""; resetRegionState(true, true); scheduler.reset(false); clearBackfillPresence(); this.instance = instance; this.dimension = dimension; revision++; publishTerrain(); }
-        releaseTextures(); flatTiles.clearReadyTiles();
-        sampler.clearSnapshotBuilder(); synchronized (lock) { flatTiles.clearTileRetryAt(); } sampler.resetDiscovery(!instance.isEmpty());
+        synchronized (lock) {
+            nextGeneration();
+            regionLeases.clear();
+            loadRetryAt.clear();
+            loadFailures.clear();
+            memoryPaused = saveFailed = !saved.success();
+            metadataDimension = "";
+            resetRegionState(true);
+            scheduler.reset(false);
+            clearBackfillPresence();
+            this.instance = instance;
+            this.dimension = dimension;
+            revision++;
+            publishTerrain();
+        }
+        releaseTextures();
+        sampler.clearSnapshotBuilder();
+        sampler.resetDiscovery(!instance.isEmpty());
         if (!instance.isEmpty() && diskWrites) {
             renderTileCache.pruneRenderCacheAsync(instance, RenderTileDiskCache.DEFAULT_MAX_CACHE_BYTES);
         }
@@ -245,13 +269,43 @@ public final class TerrainEngine implements AutoCloseable {
             if (k.instance.equals(instance) && k.dimension.equals(dimension) && k.height == layerHeight && layers.contains(k.layer) && k.rx == Math.floorDiv((int)(pos >> 32), 32) && k.rz == Math.floorDiv((int)pos, 32)) return true;
         return false;
     }
+    /** Called under lock. Never stat a file on the client thread or while holding the lock. */
     void refreshLoadFaults() {
         long now = System.nanoTime();
-        if (loadFaults.isEmpty() || (loadFaultCheckArmed && now - nextLoadFaultCheck < 0)) return;
-        nextLoadFaultCheck = now + 1_000_000_000L; loadFaultCheckArmed = true;
-        boolean changed = loadFaults.entrySet().removeIf(e -> e.getValue().generation() != generation.get() || !e.getValue().version().equals(fileVersion(path(e.getKey()))));
-        if (changed) flatTiles.clearTileFaults();
+        if (closed || loadFaults.isEmpty() || faultCheckPending || loadFaultCheckArmed && now - nextLoadFaultCheck < 0) return;
+        var snapshot = Map.copyOf(loadFaults);
+        nextLoadFaultCheck = now + 1_000_000_000L;
+        loadFaultCheckArmed = faultCheckPending = true;
+        worker.execute(() -> {
+            try {
+                for (var entry : snapshot.entrySet()) {
+                    Key key = entry.getKey();
+                    LoadFault fault = entry.getValue();
+                    if (!active(key, fault.generation())) break;
+                    if (fault.version().equals(fileVersion(path(key)))) continue;
+                    synchronized (lock) {
+                        if (loadFaults.get(key) == fault) {
+                            resetLoadFailure(key);
+                            flatTiles.clearTileFaults();
+                            touchTiles(key);
+                        }
+                    }
+                }
+            } finally {
+                synchronized (lock) { faultCheckPending = false; }
+            }
+        });
     }
+
+    private void resetLoadFailure(Key key) {
+        loadFaults.remove(key);
+        failed.remove(key);
+        readOnly.remove(key);
+        loadRetryAt.remove(key);
+        loadFailures.remove(key);
+        availability.remove(key);
+    }
+
     private void promoteDeferred(int pcx, int pcz, int radius) {
         synchronized (lock) {
             if (!scheduler.hasDeferred()) return;
@@ -285,12 +339,23 @@ public final class TerrainEngine implements AutoCloseable {
     public void setLayerHeight(int height) { setLayerHeightResult(height); }
     public SaveResult setLayerHeightResult(int height) {
         if (height < 1 || height > 256) throw new IllegalArgumentException("layer height");
-        if (height == layerHeight) return new SaveResult(true, 0, "");
-        cancelBackfill(); cancelExport(); SaveResult saved = flushResult(); if (!saved.success()) return saved;
-        clearFlatPixelCache(); clearPendingTileWrites();
+        if (height == layerHeight) return SaveResult.OK;
+        SaveResult saved = prepareTransition();
+        if (!saved.success()) return saved;
+        clearPendingTileWrites();
         lastTickBoundsDim = null; lastTickBounds = null;
-        synchronized (lock) { nextGeneration(); regionLeases.clear(); loadRetryAt.clear(); loadFailures.clear(); layerHeight = height; resetRegionState(false, false); enqueueLoaded(); revision++; publishTerrain(); }
-        releaseTextures(); flatTiles.clearReadyTiles(); cancelSnapshot();
+        synchronized (lock) {
+            nextGeneration();
+            regionLeases.clear();
+            loadRetryAt.clear();
+            loadFailures.clear();
+            layerHeight = height;
+            resetRegionState(false);
+            enqueueLoaded();
+            revision++;
+            publishTerrain();
+        }
+        releaseTextures(); cancelSnapshot();
         return saved;
     }
     public boolean canRecord() { return !closed && recording && !instance.isEmpty(); }
@@ -306,13 +371,24 @@ public final class TerrainEngine implements AutoCloseable {
             recording = enabled;
         }
     }
-    public void setDiskWrites(boolean enabled) {
-        if (enabled == diskWrites) return;
-        if (!enabled) { flushResult(); clearPendingTileWrites(); }
-        clearFlatPixelCache();
+    public boolean diskWritesEnabled() { return diskWrites; }
+    public void setDiskWrites(boolean enabled) { setDiskWritesResult(enabled); }
+    public SaveResult setDiskWritesResult(boolean enabled) {
+        if (closed) return pendingSaveResult(translate("engine_closed"));
+        if (enabled == diskWrites) return SaveResult.OK;
+        if (!enabled) {
+            SaveResult saved = prepareTransition();
+            if (!saved.success()) return saved;
+        }
         synchronized (diskIoLock) {
             synchronized (lock) {
-                cancelSnapshot(); nextGeneration(); flatTiles.clearPendingAndRetry(); loading.clear(); metadata.clearLoading(); flatTiles.clearReadyTiles(); enqueueLoaded();
+                // A sample could have finished after the save barrier.
+                if (!enabled && regions.values().stream().anyMatch(RegionData::needsSave)) return pendingSaveResult("");
+                cancelSnapshot();
+                nextGeneration();
+                flatTiles.clearFlatTileState();
+                loading.clear();
+                metadata.clearLoading();
                 diskWrites = enabled;
                 if (enabled) {
                     regions.entrySet().removeIf(e -> e.getValue().sessionOnly);
@@ -320,11 +396,15 @@ public final class TerrainEngine implements AutoCloseable {
                     availability.clear(); metadata.clearSummariesNoLoading(); regionRevisions.clear();
                     clearBackfillPresence();
                     flatTiles.invalidateEmptyAndColors();
-                    if (!saveFailed) memoryPaused = false; enqueueLoaded(); revision++;
+                    if (!saveFailed) memoryPaused = false;
+                    revision++;
                     message = translate("session_discarded");
                 }
+                enqueueLoaded();
             }
         }
+        clearPendingTileWrites();
+        return SaveResult.OK;
     }
     public void setStyle(String style) { if (!Objects.equals(this.style, style)) { this.style = Objects.requireNonNull(style); invalidateColors(); } }
     public void setHeightShading(boolean enabled) { if (shading != enabled) { shading = enabled; invalidateColors(); } }
@@ -529,9 +609,19 @@ public final class TerrainEngine implements AutoCloseable {
     /** Retry a failed read or write without replacing the original file. */
     public void retryRegion(String dim, int layer, int rx, int rz) {
         Key key = new Key(instance, dim, layer, layerHeight, rx, rz);
-        synchronized (lock) { loadFaults.remove(key); flatTiles.clearTileFaults(); retryChunkFaults(); touchTiles(key);
-            failed.remove(key); readOnly.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); availability.remove(key); saveFailed = false; memoryPaused = false;
-            RegionData current = regions.get(key); if (loading.contains(key)) pendingLoadRetries.add(key); else if (current == null) requestLoad(key); else setAvailability(key, current.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
+        synchronized (lock) {
+            resetLoadFailure(key);
+            flatTiles.clearTileFaults();
+            retryChunkFaults();
+            touchTiles(key);
+            RegionData current = regions.get(key);
+            if (current != null && current.needsSave()) {
+                saveFailed = false;
+                memoryPaused = false;
+            }
+            if (loading.contains(key)) pendingLoadRetries.add(key);
+            else if (current == null) requestLoad(key);
+            else setAvailability(key, current.columns.isEmpty() ? Availability.EMPTY : Availability.DATA);
         }
         scheduleSave();
     }
@@ -556,7 +646,14 @@ public final class TerrainEngine implements AutoCloseable {
                         renderTileCache.invalidateRegion(key);
                         renderEpoch++;
                         clearBackfillPresence();
-                        regions.remove(key); publishTerrain(); failed.remove(key); loadFaults.remove(key); loadRetryAt.remove(key); loadFailures.remove(key); pendingLoadRetries.remove(key); availability.remove(key); metadata.removeSummary(key); regionRevisions.merge(key, 1L, Long::sum); revision++; touchTiles(key);
+                        regions.remove(key);
+                        publishTerrain();
+                        resetLoadFailure(key);
+                        pendingLoadRetries.remove(key);
+                        metadata.removeSummary(key);
+                        regionRevisions.merge(key, 1L, Long::sum);
+                        revision++;
+                        touchTiles(key);
                         if (key.dimension.equals(dimension)) {
                             scheduler.retryRegion(key.rx, key.rz);
                         }
@@ -933,22 +1030,44 @@ public final class TerrainEngine implements AutoCloseable {
         return other == null ? null : other.columns.get(index(x, z));
     }
 
-    void requestLoad(Key k) {
-        AvailabilityStamp known = availability.get(k);
+    /** Called under lock. Coalesce an explicit retry arriving during a load into one follow-up. */
+    void requestLoad(Key key) {
+        AvailabilityStamp known = availability.get(key);
         if (known != null && (known.state() == Availability.EMPTY || known.state() == Availability.READONLY)) return;
-        LoadFault fault = loadFaults.get(k);
-        if (fault != null) { refreshLoadFaults(); fault = loadFaults.get(k); }
-        if (fault != null && fault.generation() == generation.get()) return;
-        if (coolingDown(loadRetryAt, k, System.nanoTime())) return;
-        if (loading.size() < MAX_REGION_REQUESTS && loading.add(k)) { if(known != null && (known.state()==Availability.FAILED || known.state()==Availability.BUDGET)) { failed.remove(k); setAvailability(k,Availability.LOADING); } long gen = generation.get(); worker.execute(() -> { try { if (gen == generation.get()) loadNow(k, gen); } catch (RuntimeException ex) { /* loadNow records the failure */ } finally { synchronized (lock) {
-            if (gen == generation.get()) {
-                loading.remove(k);
-                if (pendingLoadRetries.remove(k) && active(k, gen) && !regions.containsKey(k)) {
-                    loadFaults.remove(k); failed.remove(k); readOnly.remove(k); loadRetryAt.remove(k); loadFailures.remove(k); availability.remove(k); requestLoad(k);
+        if (loadFaults.containsKey(key)) {
+            refreshLoadFaults();
+            return;
+        }
+        if (closed || coolingDown(loadRetryAt, key, System.nanoTime())
+                || loading.size() >= MAX_REGION_REQUESTS || !loading.add(key)) return;
+        if (known != null && (known.state() == Availability.FAILED || known.state() == Availability.BUDGET)) {
+            failed.remove(key);
+            setAvailability(key, Availability.LOADING);
+        }
+        long gen = generation.get();
+        worker.execute(() -> runRegionLoad(key, gen));
+    }
+
+    private void runRegionLoad(Key key, long gen) {
+        try {
+            if (active(key, gen)) loadNow(key, gen);
+        } catch (RuntimeException failure) {
+            // loadNow logs and records decoder failures for retry. Surface errors outside that boundary.
+            synchronized (lock) {
+                if (active(key, gen) && !loadFaults.containsKey(key)) throw failure;
+            }
+        } finally {
+            synchronized (lock) {
+                if (gen == generation.get()) {
+                    loading.remove(key);
+                    if (pendingLoadRetries.remove(key) && active(key, gen) && !regions.containsKey(key)) {
+                        resetLoadFailure(key);
+                        requestLoad(key);
+                    }
+                    evictRegions();
                 }
             }
-            evictRegions();
-        } } }); }
+        }
     }
     boolean active(Key k, long gen) { return gen == generation.get() && k.instance.equals(instance) && k.height == layerHeight && !closed; }
     RegionData loadNow(Key k, long gen) {
@@ -1110,14 +1229,14 @@ public final class TerrainEngine implements AutoCloseable {
         catch (RejectedExecutionException ex) { saveQueued.set(false); }
     }
     private SaveResult saveAll() {
-        if (!diskWrites) return new SaveResult(true, 0, "");
+        if (!diskWrites) return pendingSaveResult("");
         String error = "";
         List<Map.Entry<Key, RegionData>> entries;
         synchronized (lock) { entries = new ArrayList<>(regions.entrySet()); }
         for (Map.Entry<Key, RegionData> e : entries) {
             RegionData r = e.getValue(); RegionColumns.ChunkSnapshot[] chunkSnapshot; long savedRevision; Summary summary;
             synchronized (lock) {
-                if (!r.dirty || r.sessionOnly || failed.contains(e.getKey()) || readOnly.contains(e.getKey())) continue;
+                if (!r.needsSave() || failed.contains(e.getKey()) || readOnly.contains(e.getKey())) continue;
                 chunkSnapshot = r.columns.copyChunkSnapshots();
                 savedRevision = r.revision;
                 summary = summarize(r, savedRevision);
@@ -1128,7 +1247,7 @@ public final class TerrainEngine implements AutoCloseable {
                 TerrainFiles.replace(file, "region-", out -> TerrainFiles.writeRegionSnapshots(out, chunkSnapshot, summary.count()), move -> {
                     synchronized (diskIoLock) {
                         synchronized (lock) {
-                            if (!diskWrites) { r.sessionOnly = true; throw new IOException(translate("disk_writes_disabled")); }
+                            if (!diskWrites) throw new IOException(translate("disk_writes_disabled"));
                         }
                         move.run();
                         renderTileCache.invalidateRegion(e.getKey());
@@ -1153,24 +1272,26 @@ public final class TerrainEngine implements AutoCloseable {
         synchronized (lock) { if (error.isEmpty() && !saveFailed) memoryPaused = false; evictRegions(); if (CpuBudget.usage().shrinkPending()) memoryPaused = true; }
         return pendingSaveResult(error);
     }
-    public record SaveResult(boolean success, int pendingRegions, String error) { }
+    public record SaveResult(boolean success, int pendingRegions, String error) {
+        static final SaveResult OK = new SaveResult(true, 0, "");
+    }
     private SaveResult pendingSaveResult(String error) {
         synchronized (lock) {
-            int pending = 0; for (RegionData region : regions.values()) if (region.dirty && !region.sessionOnly) pending++;
+            int pending = 0;
+            for (RegionData region : regions.values()) if (region.needsSave()) pending++;
             if (pending > 0 && error.isEmpty()) error = translate("partial_save");
             saveError = pending > 0 || !error.isEmpty() ? error : "";
             return new SaveResult(pending == 0 && error.isEmpty(), pending, saveError);
         }
     }
     /** Waits for queued work and reports whether all dirty regions were saved. */
-    public SaveResult flushResult() { return flushResult(true); }
-    private SaveResult flushResult(boolean drainRenderTiles) {
+    public SaveResult flushResult() {
         if (closed) return pendingSaveResult(translate("engine_closed"));
         synchronized (lock) { for (var e : regions.entrySet()) if (e.getValue().dirty) failed.remove(e.getKey()); saveFailed = false; }
         try {
             sampleWorker.submit(() -> {}).get();
             worker.submit(() -> {}).get();
-            return ioWorker.submit(() -> { if (drainRenderTiles) drainTileWrites(); return saveAll(); }).get();
+            return ioWorker.submit(() -> { drainTileWrites(); return saveAll(); }).get();
         }
         catch (InterruptedException ex) { Thread.currentThread().interrupt(); return pendingSaveResult(translate("save_interrupted")); }
         catch (ExecutionException | RejectedExecutionException ex) { return pendingSaveResult(translate("save_failed", ex.getMessage())); }
@@ -1332,13 +1453,12 @@ public final class TerrainEngine implements AutoCloseable {
     private void cancelExport() { exporter.cancel(); }
     public void clearCache(String instanceId) {
         if (instanceId == null || instanceId.isEmpty()) { message = translate("clear_identity_pending"); return; }
-        cancelBackfill(); cancelExport();
-        if (!flushResult().success()) return;
+        if (!prepareTransition().success()) return;
         boolean current = instanceId.equals(instance);
         if (current) {
-            clearFlatPixelCache(); clearPendingTileWrites();
-            synchronized (lock) { nextGeneration(); resetRegionState(false, false); scheduler.reset(true); flatTiles.clearTileRetryAt(); clearBackfillPresence(); revision++; publishTerrain(); }
-            releaseTextures(); flatTiles.clearReadyTiles(); sampler.clearSnapshotBuilder();
+            clearPendingTileWrites();
+            synchronized (lock) { nextGeneration(); resetRegionState(false); scheduler.reset(true); clearBackfillPresence(); revision++; publishTerrain(); }
+            releaseTextures(); sampler.clearSnapshotBuilder();
         }
         Path terrain = TerrainLayout.terrainOwnerDir(root, instanceId);
         try {
@@ -1404,8 +1524,14 @@ public final class TerrainEngine implements AutoCloseable {
     /** Attempts to save before shutdown. On failure the engine stays open so saving can be retried. */
     public SaveResult closeResult() {
         if (closed) return new SaveResult(true, 0, "");
-        cancelBackfill(); cancelExport(); clearPendingTileWrites(); SaveResult saved = flushResult(false); if (!saved.success()) return saved;
-        synchronized (lock) { closed = true; regionLeases.clear(); nextGeneration(); }
+        SaveResult saved = prepareTransition();
+        if (!saved.success()) return saved;
+        synchronized (lock) {
+            if (regions.values().stream().anyMatch(RegionData::needsSave)) return pendingSaveResult("");
+            closed = true;
+            regionLeases.clear();
+            nextGeneration();
+        }
         clearPendingTileWrites();
         backfill.shutdown(); sampleWorker.shutdownNow(); worker.shutdownNow(); ioWorker.shutdownNow(); flatTiles.close(); CpuBudget.release(terrainAccount);
         return saved;
@@ -1413,6 +1539,12 @@ public final class TerrainEngine implements AutoCloseable {
     @Override public void close() { closeResult(); }
 
     record Key(String instance,String dimension,int layer,int height,int rx,int rz) { }
-    static final class RegionData { final RegionColumns columns = new RegionColumns(); final long[] chunkRevisions=new long[1024]; boolean dirty, sessionOnly; long revision; }
+    static final class RegionData {
+        final RegionColumns columns = new RegionColumns();
+        final long[] chunkRevisions = new long[1024];
+        boolean dirty, sessionOnly;
+        long revision;
+        boolean needsSave() { return dirty && !sessionOnly; }
+    }
     record TileKey(String dimension,int layer,int lod,int x,int z,ViewRequest request) { }
 }

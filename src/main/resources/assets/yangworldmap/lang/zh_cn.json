@@ -507,6 +507,7 @@
   "yangworldmap.terrain.backfill_failed": "区块补全失败：%s",
   "yangworldmap.terrain.memory_full": "CPU 缓存预算已满，等待淘汰或落盘",
   "yangworldmap.terrain.pending_region_no_writes": "磁盘写入已禁用且区域存在未保存更改",
+  "yangworldmap.terrain.write_mode_failed": "无法切换磁盘写入设置，已暂停记录，稍后自动重试。%s",
   "yangworldmap.terrain.disk_writes_disabled": "磁盘写入已禁用",
   "yangworldmap.terrain.region_save_failed": "保存区域 %s 失败：%s",
   "yangworldmap.terrain.region_read_failed": "读取区域 %s 失败：%s",

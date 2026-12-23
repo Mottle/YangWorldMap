@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.zip.ZipFile;
 
-/** Disk usage scanning, backup path allocation, terrain flush guards, and profile summaries outside UI bindings. */
+/** Disk usage scanning, backup path allocation, and profile summaries outside UI bindings. */
 final class ProfileStorageService {
     private static final ExecutorService USAGE_EXECUTOR = new ThreadPoolExecutor(
             0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
@@ -59,13 +59,6 @@ final class ProfileStorageService {
         Path dir = root.resolve("backups");
         Files.createDirectories(dir);
         return dir.resolve(operation + "-" + id + "-" + UUID.randomUUID() + ".zip");
-    }
-
-    static void flushTerrain(MapClient c, String failurePrefix) throws IOException {
-        var result = c.terrain().flushResult();
-        if (!result.success()) {
-            throw new IOException(failurePrefix + ": " + result.error());
-        }
     }
 
     static String formatBytes(long b) {

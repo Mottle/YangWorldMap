@@ -82,9 +82,6 @@ final class ProfilesUi {
         return ProfileStorageService.backupPath(c.root(), operation, id);
     }
 
-    private static void flush(MapClient c) throws IOException {
-        ProfileStorageService.flushTerrain(c, text("flush_failed", "Terrain could not be saved; data remains in memory"));
-    }
 
     @FunctionalInterface
     private interface ProfileAction { void run() throws IOException; }
@@ -463,7 +460,6 @@ final class ProfilesUi {
                                 + "\n" + i.name;
                         return;
                     }
-                    flush(MapClient.get());
                     MapClient.get().terrain().clearCache(i.id);
                     s.reset();
                     s.refresh();

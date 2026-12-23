@@ -507,6 +507,7 @@
   "yangworldmap.terrain.backfill_failed": "Chunk backfill failed: %s",
   "yangworldmap.terrain.memory_full": "CPU cache budget is full; waiting for eviction or disk flush",
   "yangworldmap.terrain.pending_region_no_writes": "Region has unsaved changes while disk writes are disabled",
+  "yangworldmap.terrain.write_mode_failed": "Could not change disk writes. Recording is paused until the next retry. %s",
   "yangworldmap.terrain.disk_writes_disabled": "Disk writes are disabled",
   "yangworldmap.terrain.region_save_failed": "Failed to save region %s: %s",
   "yangworldmap.terrain.region_read_failed": "Failed to read region %s: %s",

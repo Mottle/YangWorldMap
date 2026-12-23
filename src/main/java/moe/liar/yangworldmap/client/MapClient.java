@@ -65,6 +65,8 @@ public final class MapClient implements ClientBridge {
     private Object lastLevel;
     private int layer, ticks, operatorLevel;
     private boolean fixedLayer, skip, admin, terrainReady;
+    private int nextDiskWritesRetry;
+    private String diskWritesError;
     private Boolean configuredFollowLayer;
     private final CaveDetector cave = new CaveDetector();
     private final DeathTracker deathTracker = new DeathTracker();
@@ -116,7 +118,12 @@ public final class MapClient implements ClientBridge {
         if (minecraft.getConnection() != null) minecraft.getConnection().levels().forEach(k -> known.add(k.identifier().toString()));
         return List.copyOf(known);
     }
-    public String recordingStatus() { return dataError != null ? dataError : instance == null ? Component.translatable("yangworldmap.ui.identity_pending").getString() : skip ? Component.translatable("yangworldmap.client.recording_paused").getString() : terrain.status(); }
+    public String recordingStatus() {
+        if (dataError != null) return dataError;
+        if (instance == null) return Component.translatable("yangworldmap.ui.identity_pending").getString();
+        if (diskWritesError != null) return diskWritesError;
+        return skip ? Component.translatable("yangworldmap.client.recording_paused").getString() : terrain.status();
+    }
     /** A failed load leaves its files untouched; the UI can show this reason and disable editing. */
     public boolean dataReadOnly() { return dataError != null || instance == null; }
     public String dataReadOnlyReason() { return dataError; }
@@ -243,6 +250,25 @@ public final class MapClient implements ClientBridge {
                 settings.get(SettingKeys.PERFORMANCE_UPDATE_BUDGET, instanceId(), dimension));
     }
 
+    private boolean applyDiskWrites() {
+        boolean wanted = enabled(SettingKeys.TERRAIN_WRITE_CACHE);
+        if (wanted == terrain.diskWritesEnabled()) {
+            diskWritesError = null;
+            return true;
+        }
+        if (diskWritesError != null && ticks - nextDiskWritesRetry < 0) return false;
+        var result = terrain.setDiskWritesResult(wanted);
+        if (result.success()) {
+            diskWritesError = null;
+            return true;
+        }
+        nextDiskWritesRetry = ticks + 100;
+        String detail = Component.translatable("yangworldmap.terrain.write_mode_failed", result.error()).getString();
+        if (diskWritesError == null) notify("yangworldmap.ui.save_failed", detail, "warning");
+        diskWritesError = detail;
+        return false;
+    }
+
     public void tick() {
         journeys.drainCallbacks();
         ticks++;
@@ -282,12 +308,15 @@ public final class MapClient implements ClientBridge {
         if (!terrain.setLayerHeightResult(layerHeightSetting).success()) {
             terrainReady=false; terrain.setRecording(false); return;
         }
+        if (!applyDiskWrites()) {
+            terrain.setRecording(false);
+            return;
+        }
         terrain.setRecording(enabled(SettingKeys.TERRAIN_RECORDING) && dimensionAllowed);
         terrain.setCacheBudgets(
                 settings.get(SettingKeys.PERFORMANCE_CACHE_SIZE_MB, instance.id, dimension),
                 settings.get(SettingKeys.PERFORMANCE_GPU_CACHE_SIZE_MB, instance.id, dimension));
         terrain.setPersistentRenderCache(enabled(SettingKeys.PERFORMANCE_PERSISTENT_CACHE));
-        terrain.setDiskWrites(enabled(SettingKeys.TERRAIN_WRITE_CACHE));
         terrain.setLayer(caveMode() || minimapCaveMode() ? layer : -1);
         int radius = settings.get(SettingKeys.TERRAIN_RECORDING_RADIUS, instance.id, dimension);
         if (radius != recordingRadius) { terrain.setRecordingRadius(radius); recordingRadius = radius; }
@@ -430,7 +459,9 @@ public final class MapClient implements ClientBridge {
         pendingDeath = null; deathTracker.reset(); nav.reset(); radar.clear();
         waypointRevision++;
         cave.reset(); fixedLayer = false; layer = 0;
-        terrain.activate(null, dimension);
+        var result = terrain.activateResult(null, dimension);
+        if (!result.success()) YangWorldMap.LOGGER.warn("Failed to save terrain while deactivating: {}", result.error());
+        diskWritesError = null;
     }
     private void activate(WorldProfile p, MapInstance i) throws IOException {
         if (instance != null && instance.id.equals(i.id) && dataError == null) { terrainReady = terrain.activateResult(i.id, dimension).success(); return; }
@@ -627,7 +658,8 @@ public final class MapClient implements ClientBridge {
     }
     public void shutdown() {
         journeys.shutdown(dataError != null);
-        terrain.close();
+        var result = terrain.closeResult();
+        if (!result.success()) YangWorldMap.LOGGER.error("Failed to save terrain on shutdown; {} regions remain pending: {}", result.pendingRegions(), result.error());
         if (!settings.isReadOnly()) {
             try { settings.save(); }
             catch (RuntimeException ex) { YangWorldMap.LOGGER.warn("Failed to save settings on shutdown", ex); }
@@ -639,7 +671,7 @@ public final class MapClient implements ClientBridge {
         if (mutableWaypoints().removeIf(w -> "temporary".equals(w.type))) markWaypointsChanged();
         dimensionModes.clear();
         MapChat.clearPreviews();
-        persistJourney(); terrain.flush(); track().disconnect();
+        persistJourney(); track().disconnect();
         collaboration.clearAll(settings); identity.reset(); MapUi.disconnect(); resetInstance(); profile = null; dataError = null;
         lastLevel = null;
         admin = false; operatorLevel = 0; claimActionsSupported = false; skip = false; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();
