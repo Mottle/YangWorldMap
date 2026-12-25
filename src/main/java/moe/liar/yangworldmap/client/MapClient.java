@@ -475,8 +475,10 @@ public final class MapClient implements ClientBridge {
         pendingDeath = null; deathTracker.reset(); nav.reset(); radar.clear();
         waypointRevision++;
         cave.reset(); fixedLayer = false; layer = 0;
-        var result = terrain.activateResult(null, dimension);
-        if (!result.success()) YangWorldMap.LOGGER.warn("Failed to save terrain while deactivating: {}", result.error());
+        if (!terrain.isClosed()) {
+            var result = terrain.activateResult(null, dimension);
+            if (!result.success()) YangWorldMap.LOGGER.warn("Failed to save terrain while deactivating: {}", result.error());
+        }
         overviewEpoch = Long.MIN_VALUE;
         diskWritesError = null;
     }

@@ -228,6 +228,7 @@ public final class TerrainEngine implements AutoCloseable {
         versions.reset();
         flatTiles.clearFlatTileState();
     }
+    public boolean isClosed() { return closed; }
     public void activate(String instance, String dimension) { activateResult(instance, dimension); }
     public SaveResult activateResult(String instance, String dimension) {
         instance = instance == null ? "" : instance; Objects.requireNonNull(dimension);
