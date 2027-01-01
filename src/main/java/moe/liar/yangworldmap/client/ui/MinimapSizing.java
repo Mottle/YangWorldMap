@@ -126,4 +126,12 @@ public final class MinimapSizing {
         var font = Minecraft.getInstance().font;
         return informationHeight(text, width, (t, maxW) -> font.split(Component.literal(t), maxW).size(), font.lineHeight);
     }
+
+    public static int clampX(int x, int contentWidth, int screenWidth) {
+        return Math.max(0, Math.min(Math.max(0, screenWidth - Math.max(0, contentWidth)), x));
+    }
+
+    public static int clampY(int y, int contentHeight, int screenHeight) {
+        return Math.max(0, Math.min(Math.max(0, screenHeight - Math.max(0, contentHeight)), y));
+    }
 }

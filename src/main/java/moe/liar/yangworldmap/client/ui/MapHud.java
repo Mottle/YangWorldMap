@@ -99,22 +99,28 @@ final class MapHud {
         String prefix = "none".equals(preset) ? "minimap." : "minimap.preset." + preset + ".";
         boolean enlarged = MapKeys.isHeldInGame("enlarge");
         boolean center = enlarged && "center".equals(c.settings().text("minimap.enlargeMode", c.instanceId(), c.dimension()));
-        Placement placement = placement(c, prefix, center, showMap);
-        Layout next;
+        var window = Minecraft.getInstance().getWindow();
+        int screenWidth = window.getGuiScaledWidth();
+        int screenHeight = window.getGuiScaledHeight();
+        int size;
+        int height;
         if (showMap) {
-            var window = Minecraft.getInstance().getWindow();
             information = information(c);
-            var key = new SizeKey(information, enlarged, window.getGuiScaledWidth(), window.getGuiScaledHeight(),
+            var key = new SizeKey(information, enlarged, screenWidth, screenHeight,
                     c.settings().revision(), c.instanceId(), c.dimension());
             if (!key.equals(sizeKey)) {
                 fit = measure(c, key, prefix, center);
                 sizeKey = key;
             }
-            int height = reserveBand(fit.informationHeight(), Math.max(0, key.height - 8 - fit.size()));
-            next = new Layout(MINIMAP, placement, theme(MINIMAP), fit.size(), height);
+            size = fit.size();
+            height = reserveBand(fit.informationHeight(), Math.max(0, screenHeight - 8 - size));
         } else {
-            next = new Layout(NAV, placement, theme(NAV), 200, 28);
+            size = 200;
+            height = 28;
         }
+        int totalHeight = showMap ? size + height : height;
+        Placement placement = placement(c, prefix, center, showMap, size, totalHeight, screenWidth, screenHeight);
+        Layout next = new Layout(showMap ? MINIMAP : NAV, placement, theme(showMap ? MINIMAP : NAV), size, height);
         if (next.equals(mounted)) return;
         unmount();
         handle = UiClientIntegration.hud().show(HudHost.ABOVE_HOTBAR, document(next), bindings(next.document, c));
@@ -124,7 +130,8 @@ final class MapHud {
         }
     }
 
-    private Placement placement(MapClient c, String prefix, boolean center, boolean showMap) {
+    private Placement placement(MapClient c, String prefix, boolean center, boolean showMap,
+                                int contentWidth, int contentHeight, int screenWidth, int screenHeight) {
         var settings = c.settings();
         String instance = c.instanceId(), dimension = c.dimension();
         String anchor = center ? "center" : settings.text(prefix + "position", instance, dimension);
@@ -138,8 +145,8 @@ final class MapHud {
                 offsets = key;
             }
             anchor = "top_left";
-            x = view.hudX;
-            y = view.hudY;
+            x = MinimapSizing.clampX(view.hudX, contentWidth, screenWidth);
+            y = MinimapSizing.clampY(view.hudY, contentHeight, screenHeight);
         }
         return new Placement(anchor, x, y, c.enabled("minimap.hideWithDebug"),
                 settings.text("minimap.chatVisibility", instance, dimension));

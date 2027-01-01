@@ -86,6 +86,13 @@ public final class MapViewStateVerification {
         check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,true,120,null,null,none,800,600)==120,"enlargement must respect locked size");
         check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,false,100,null,null,java.util.List.of(100,150),800,600)==100,"enlargement must respect allowed sizes");
         check(moe.liar.yangworldmap.client.ui.MinimapSizing.size(100,true,false,100,null,150,none,100,100)==68,"screen fit applies after policy");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampX(700, 160, 800) == 640, "clampX keeps normal minimap on screen");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampX(640, 320, 800) == 480, "clampX shifts enlarged right-side minimap onto screen");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampX(-12, 160, 800) == 0, "clampX rejects negative offsets");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampX(50, 900, 800) == 0, "clampX returns 0 when content exceeds screen width");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampY(440, 320 + 24, 600) == 256, "clampY shifts enlarged bottom minimap with info band onto screen");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampY(-5, 160, 600) == 0, "clampY rejects negative offsets");
+        check(moe.liar.yangworldmap.client.ui.MinimapSizing.clampY(50, 700, 600) == 0, "clampY returns 0 when content exceeds screen height");
         Object first=new Object(), second=new Object();
         int[] closes={0};
         s.openContextMenu(first,()->{closes[0]++; s.contextMenuClosed(first);});
