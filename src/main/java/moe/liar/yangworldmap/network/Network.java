@@ -19,6 +19,8 @@ public final class Network {
     // readUtf permits up to three UTF-8 bytes per character; including the kind and
     // length prefixes this stays below the vanilla 32767-byte serverbound limit.
     public static final int MAX_JSON = 8192;
+    /** Reserve headroom for server version bumps while staying strictly inside {@link #MAX_JSON}. */
+    public static final int MAX_POLICY_JSON = MAX_JSON - 64;
     private static ClientBridge bridge;
     private static boolean negotiated;
     private static boolean identityReceived;

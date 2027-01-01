@@ -26,6 +26,7 @@ public final class CollaborationServerVerification {
         testRateLimitCas();
         testConnectionScopedTracker();
         testConcurrentRegionAndGlobalSnapshots();
+        ServerPolicyDistributionVerification.run();
     }
 
     private static void check(boolean condition, String message) {

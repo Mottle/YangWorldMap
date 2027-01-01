@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import moe.liar.yangworldmap.YangWorldMap;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.ServerPolicy;
@@ -31,9 +32,22 @@ final class ServerPolicyStore {
     private static final Gson GSON = new Gson();
     private static final Map<String, SettingDefinition> SETTINGS = MapSettings.definitions();
 
+    private final Supplier<Path> configPathSupplier;
+    private final Supplier<Map<String, PermissionNode<Boolean>>> permissionNodesSupplier;
     private volatile ServerPolicy policy = emptyPolicy();
     private volatile String lastError;
     private volatile Map<String, PermissionNode<Boolean>> permissionNodes;
+
+    ServerPolicyStore() {
+        this(() -> ServerPlatform.configDir().resolve("yangworldmap-server.toml"),
+                ServerPlatform::booleanPermissionNodes);
+    }
+
+    ServerPolicyStore(Supplier<Path> configPathSupplier,
+                      Supplier<Map<String, PermissionNode<Boolean>>> permissionNodesSupplier) {
+        this.configPathSupplier = Objects.requireNonNull(configPathSupplier);
+        this.permissionNodesSupplier = Objects.requireNonNull(permissionNodesSupplier);
+    }
 
     private static ServerPolicy emptyPolicy() {
         ServerPolicy empty = new ServerPolicy();
@@ -53,8 +67,8 @@ final class ServerPolicyStore {
         return immutable;
     }
 
-    private static Path configPath() {
-        return ServerPlatform.configDir().resolve("yangworldmap-server.toml");
+    private Path configPath() {
+        return configPathSupplier.get();
     }
 
     private static String truncate(String s, int max) {
@@ -137,6 +151,7 @@ final class ServerPolicyStore {
         ServerPolicy.Rule rule = GSON.fromJson(ruleJson, ServerPolicy.Rule.class);
         if (rule == null) throw new IllegalArgumentException("rule_json must be a JSON object");
         rule.key = key;
+        MapSettings.migrateLegacyBudget(rule);
         // Normalize before matching, so another spelling of the same UUID replaces the rule.
         if (rule.player != null) rule.player = UUID.fromString(rule.player).toString();
         ServerPolicy next = new ServerPolicy();
@@ -148,6 +163,50 @@ final class ServerPolicyStore {
                 && Objects.equals(r.player, rule.player)
                 && Objects.equals(r.permission, rule.permission));
         next.rules.add(rule);
+        validate(next);
+        saveLocked(next);
+        policy = immutablePolicy(next);
+        lastError = null;
+    }
+
+    synchronized int removeRulesByKey(String key) {
+        List<ServerPolicy.Rule> kept = new ArrayList<>(policy.rules.size());
+        int removed = 0;
+        for (ServerPolicy.Rule r : policy.rules) {
+            if (r != null && Objects.equals(r.key, key)) removed++;
+            else kept.add(r);
+        }
+        if (removed == 0) return 0;
+        ServerPolicy next = new ServerPolicy();
+        next.version = policy.version + 1;
+        next.exemptOperators = policy.exemptOperators;
+        next.rules = kept;
+        validate(next);
+        saveLocked(next);
+        policy = immutablePolicy(next);
+        lastError = null;
+        return removed;
+    }
+
+    synchronized int clearRules() {
+        int removed = policy.rules.size();
+        if (removed == 0) return 0;
+        ServerPolicy next = new ServerPolicy();
+        next.version = policy.version + 1;
+        next.exemptOperators = policy.exemptOperators;
+        next.rules = List.of();
+        validate(next);
+        saveLocked(next);
+        policy = immutablePolicy(next);
+        lastError = null;
+        return removed;
+    }
+
+    synchronized void setExemptOperators(boolean exempt) {
+        ServerPolicy next = new ServerPolicy();
+        next.version = policy.version + 1;
+        next.exemptOperators = exempt;
+        next.rules = new ArrayList<>(policy.rules);
         validate(next);
         saveLocked(next);
         policy = immutablePolicy(next);
@@ -177,7 +236,7 @@ final class ServerPolicyStore {
 
     private void validate(ServerPolicy candidate) {
         if (candidate == null || candidate.rules == null || candidate.rules.size() > 128
-                || GSON.toJson(candidate).length() > Network.MAX_JSON / 2) {
+                || GSON.toJson(candidate).length() > Network.MAX_POLICY_JSON) {
             throw new IllegalArgumentException("invalid policy size");
         }
         List<ServerPolicy.Rule> limits = new ArrayList<>();
@@ -212,7 +271,7 @@ final class ServerPolicyStore {
             synchronized (this) {
                 nodes = permissionNodes;
                 if (nodes == null) {
-                    nodes = Map.copyOf(ServerPlatform.booleanPermissionNodes());
+                    nodes = Map.copyOf(permissionNodesSupplier.get());
                     permissionNodes = nodes;
                 }
             }
@@ -224,12 +283,13 @@ final class ServerPolicyStore {
         return ServerPolicyValidator.isApplicable(r, SETTINGS);
     }
 
-    static boolean teamDisabled(ServerPolicy effective) {
+    static boolean teamDisabled(ServerPolicy effective, String dimension) {
         ServerPolicy.Rule force = null;
         int forceRank = -1, limitRank = -1;
         List<ServerPolicy.Rule> limits = new ArrayList<>();
         for (ServerPolicy.Rule rule : effective.rules) {
             if (!rule.key.equals("player.teamPositions")) continue;
+            if (rule.dimension != null && !rule.dimension.equals(dimension)) continue;
             int rank = (rule.player != null ? 4 : rule.permission != null ? 2 : 0) + (rule.dimension != null ? 1 : 0);
             if (rule.mode.equals("force") && rank > forceRank) { force = rule; forceRank = rank; }
             if (rule.mode.equals("limit")) {

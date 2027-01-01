@@ -2,6 +2,7 @@ package moe.liar.yangworldmap.server;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -306,6 +307,26 @@ public final class CollaborationServer {
         ServerPlatform.sendToPlayer(p, new Network.Clientbound(kind, json));
     }
 
+    /**
+     * Filters server policy for one player while retaining dimension-scoped rules for all dimensions,
+     * so clients enforce restrictions when browsing or teleporting across dimensions.
+     */
+    static ServerPolicy filterPolicyForPlayer(ServerPolicy currentPolicy, UUID playerId,
+                                              Set<String> permissions, boolean exempt) {
+        ServerPolicy result = new ServerPolicy();
+        result.version = currentPolicy.version;
+        result.exemptOperators = false;
+        String idString = playerId.toString();
+        for (ServerPolicy.Rule rule : currentPolicy.rules) {
+            if (!ServerPolicyStore.applicable(rule)) continue;
+            if (rule.player != null && !rule.player.equalsIgnoreCase(idString)) continue;
+            if (rule.permission != null && !permissions.contains(rule.permission)) continue;
+            if (exempt && (rule.mode.equals("force") || rule.mode.equals("limit"))) continue;
+            result.rules.add(rule);
+        }
+        return result;
+    }
+
     private static PlayerContext context(ServerPlayer p, PlayerTracker tracker) {
         long currentTick = TICKS.get();
         ServerPolicy currentPolicy = POLICY_STORE.current();
@@ -331,23 +352,12 @@ public final class CollaborationServer {
                 permissions.add(rule.permission);
             }
         }
-        ServerPolicy result = new ServerPolicy();
-        result.version = currentPolicy.version;
-        result.exemptOperators = false;
         boolean exempt = (currentPolicy.exemptOperators && level(p, PermissionLevel.GAMEMASTERS)) || bypass;
-        UUID id = p.getUUID();
-        for (ServerPolicy.Rule rule : currentPolicy.rules) {
-            if (!ServerPolicyStore.applicable(rule)) continue;
-            if (rule.dimension != null && !rule.dimension.equals(dimension)) continue;
-            if (rule.player != null && !rule.player.equalsIgnoreCase(id.toString())) continue;
-            if (rule.permission != null && !permissions.contains(rule.permission)) continue;
-            if (exempt && (rule.mode.equals("force") || rule.mode.equals("limit"))) continue;
-            result.rules.add(rule);
-        }
+        ServerPolicy result = filterPolicyForPlayer(currentPolicy, p.getUUID(), permissions, exempt);
         PlayerContext next = new PlayerContext(
                 currentPolicy.version, dimension, permSnap.refreshed(), Set.copyOf(permissions),
                 isAdmin, team, ServerPlatform.operatorLevel(p), result,
-                ServerPolicyStore.teamDisabled(result), currentPolicy);
+                ServerPolicyStore.teamDisabled(result, dimension), currentPolicy);
         tracker.context = next;
         return next;
     }
@@ -670,19 +680,33 @@ public final class CollaborationServer {
                 src.sendSuccess(() -> Component.literal("Policy reloaded"), true);
                 return 1;
             })))
-            .then(Commands.literal("get").then(Commands.argument("key", StringArgumentType.word()).executes(ctx -> {
-                String key = StringArgumentType.getString(ctx, "key");
-                return ServerPlatform.dispatchGlobalCommand(ctx.getSource(), src -> {
+            .then(Commands.literal("get")
+                .executes(ctx -> ServerPlatform.dispatchGlobalCommand(ctx.getSource(), src -> {
                     ensureServer(src.getServer());
-                    String json = GSON.toJson(POLICY_STORE.current().rules.stream().filter(r -> key.equals(r.key)).toList());
+                    ServerPolicy current = POLICY_STORE.current();
                     String idErr = LAYER_STORE.worldIdError();
                     String polErr = POLICY_STORE.lastError();
-                    src.sendSuccess(() -> Component.literal(json
+                    String summary = "version=" + current.version
+                            + " op_exempt=" + current.exemptOperators
+                            + " rules=" + GSON.toJson(current.rules)
                             + (idErr == null ? "" : "\nIdentity error: " + idErr)
-                            + (polErr == null ? "" : "\nPolicy error: " + polErr)), false);
+                            + (polErr == null ? "" : "\nPolicy error: " + polErr);
+                    src.sendSuccess(() -> Component.literal(summary), false);
                     return 1;
-                });
-            })))
+                }))
+                .then(Commands.argument("key", StringArgumentType.word()).executes(ctx -> {
+                    String key = StringArgumentType.getString(ctx, "key");
+                    return ServerPlatform.dispatchGlobalCommand(ctx.getSource(), src -> {
+                        ensureServer(src.getServer());
+                        String json = GSON.toJson(POLICY_STORE.current().rules.stream().filter(r -> key.equals(r.key)).toList());
+                        String idErr = LAYER_STORE.worldIdError();
+                        String polErr = POLICY_STORE.lastError();
+                        src.sendSuccess(() -> Component.literal(json
+                                + (idErr == null ? "" : "\nIdentity error: " + idErr)
+                                + (polErr == null ? "" : "\nPolicy error: " + polErr)), false);
+                        return 1;
+                    });
+                })))
             .then(Commands.literal("set").then(Commands.argument("key", StringArgumentType.word()).then(Commands.argument("rule_json", StringArgumentType.greedyString()).executes(ctx -> {
                 String key = StringArgumentType.getString(ctx, "key");
                 String ruleJson = StringArgumentType.getString(ctx, "rule_json");
@@ -699,6 +723,55 @@ public final class CollaborationServer {
                         return 0;
                     }
                 });
-            }))))));
+            }))))
+            .then(Commands.literal("remove").then(Commands.argument("key", StringArgumentType.word()).executes(ctx -> {
+                String key = StringArgumentType.getString(ctx, "key");
+                return ServerPlatform.dispatchGlobalCommand(ctx.getSource(), src -> {
+                    MinecraftServer active = src.getServer();
+                    ensureServer(active);
+                    try {
+                        int removed = POLICY_STORE.removeRulesByKey(key);
+                        if (removed == 0) {
+                            src.sendFailure(Component.literal("No policy rules found for key: " + key));
+                            return 0;
+                        }
+                        broadcastPolicy(active);
+                        src.sendSuccess(() -> Component.literal("Removed " + removed + " rule(s) for " + key), true);
+                        return removed;
+                    } catch (RuntimeException ex) {
+                        src.sendFailure(Component.literal("Failed to remove policy rule: " + ex.getMessage()));
+                        return 0;
+                    }
+                });
+            })))
+            .then(Commands.literal("clear").executes(ctx -> ServerPlatform.dispatchGlobalCommand(ctx.getSource(), src -> {
+                MinecraftServer active = src.getServer();
+                ensureServer(active);
+                try {
+                    int removed = POLICY_STORE.clearRules();
+                    if (removed > 0) broadcastPolicy(active);
+                    src.sendSuccess(() -> Component.literal("Cleared " + removed + " policy rule(s)"), true);
+                    return 1;
+                } catch (RuntimeException ex) {
+                    src.sendFailure(Component.literal("Failed to clear policy: " + ex.getMessage()));
+                    return 0;
+                }
+            })))
+            .then(Commands.literal("op_exempt").then(Commands.argument("enabled", BoolArgumentType.bool()).executes(ctx -> {
+                boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
+                return ServerPlatform.dispatchGlobalCommand(ctx.getSource(), src -> {
+                    MinecraftServer active = src.getServer();
+                    ensureServer(active);
+                    try {
+                        POLICY_STORE.setExemptOperators(enabled);
+                        broadcastPolicy(active);
+                        src.sendSuccess(() -> Component.literal("Policy op_exempt set to " + enabled), true);
+                        return 1;
+                    } catch (RuntimeException ex) {
+                        src.sendFailure(Component.literal("Failed to update op_exempt: " + ex.getMessage()));
+                        return 0;
+                    }
+                });
+            })))));
     }
 }
