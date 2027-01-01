@@ -175,7 +175,7 @@ public final class WorldMarkers {
         var labels=new ArrayList<String>(points.size());
         double clampDist=Math.min(128.0,Math.max(32.0,mc.options.getEffectiveRenderDistance()*12.0));
         double aimCos=Math.cos(Math.toRadians(map.settings().decimal("waypoint.nameAngleDegrees",instance,dim)));
-        boolean showAllNames = MapKeys.isHeld("names");
+        boolean showAllNames = MapKeys.isHeldInGame("names");
         float scroll=(float)((System.currentTimeMillis()%10000L)/10000.0);
         // Draw farthest markers first and target/closest last so higher-priority markers render on top.
         for(int i=points.size()-1;i>=0;i--) {

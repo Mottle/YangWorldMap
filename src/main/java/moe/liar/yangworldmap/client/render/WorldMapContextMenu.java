@@ -83,6 +83,22 @@ final class WorldMapContextMenu {
         return true;
     }
 
+    private static Double teleportY(MenuContext target) {
+        Waypoint wp = target.waypoint();
+        if (wp != null) {
+            if (wp.y != null) return wp.y;
+            if (Objects.equals(wp.dimension, target.dimension())) {
+                Double y = target.liveY();
+                return y == null ? null : y + 1.0;
+            }
+            MapColumn col = target.terrain() == null ? null
+                    : target.terrain().cachedColumn(wp.dimension, -1, MapWidgets.floor(wp.x), MapWidgets.floor(wp.z));
+            return col == null ? null : Double.valueOf(col.height() + 1.0);
+        }
+        Double y = target.liveY();
+        return y == null ? null : y + 1.0;
+    }
+
     private static int menuHeaderHeight(MenuContext target) {
         return target.waypoint() == null ? 24 : 14;
     }
@@ -91,14 +107,15 @@ final class WorldMapContextMenu {
         MapClient m = target.client();
         List<String> list = new ArrayList<>();
         if (target.waypoint() != null) {
+            boolean canTp = m.canTeleport(target.waypoint().dimension, target.waypoint().x, 0.0, target.waypoint().z);
             if (target.personal()) {
                 list.add("edit");
-                if (m.canTeleport(target.waypoint())) list.add("teleport");
+                if (canTp) list.add("teleport");
                 list.add("hide");
                 list.add("delete");
                 list.add("share");
             } else {
-                if (m.canTeleport(target.waypoint())) list.add("teleport");
+                if (canTp) list.add("teleport");
                 list.add("share");
             }
         } else {
@@ -238,7 +255,7 @@ final class WorldMapContextMenu {
                         continue;
                     }
                     PixelRect row = new PixelRect(menu.x() + 1, yPos, menu.width() - (maxScroll > 0 ? 6 : 2), MENU_ROW);
-                    boolean disabled = "teleport".equals(action) && target.waypoint() == null && target.liveY() == null;
+                    boolean disabled = "teleport".equals(action) && teleportY(target) == null;
                     if (!disabled && insideBody && row.contains(mouseX, mouseY)) r.fill(row, 0x40f2b33d);
                     boolean danger = "delete".equals(action);
                     int textColor = disabled ? 0xff707885 : danger ? 0xffff7070 : 0xffe9edf5;
@@ -322,17 +339,16 @@ final class WorldMapContextMenu {
         switch (action) {
             case "edit" -> { if (personal) m.editWaypoint(selected); }
             case "teleport" -> {
-                Double targetY = target.liveY();
+                Double destY = teleportY(target);
+                if (destY == null) return true;
                 if (selected != null) {
-                    if (m.teleportTo(selected)) {
+                    if (m.teleportTo(selected.dimension, selected.x, destY, selected.z)) {
                         m.notify("yangworldmap.ui.exploration.teleported", selected.name, "success");
                         UiWindows.closeActive();
                     }
-                } else if (targetY == null) {
-                    return true;
-                } else if (m.teleportTo(target.dimension(), MapWidgets.floor(target.x()) + 0.5, targetY, MapWidgets.floor(target.z()) + 0.5)) {
+                } else if (m.teleportTo(target.dimension(), MapWidgets.floor(target.x()) + 0.5, destY, MapWidgets.floor(target.z()) + 0.5)) {
                     String label = String.format(Locale.ROOT, "%d, %d, %d",
-                            MapWidgets.floor(target.x()), MapWidgets.floor(targetY), MapWidgets.floor(target.z()));
+                            MapWidgets.floor(target.x()), MapWidgets.floor(destY), MapWidgets.floor(target.z()));
                     m.notify("yangworldmap.ui.exploration.teleported", label, "success");
                     UiWindows.closeActive();
                 }

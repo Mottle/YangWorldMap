@@ -257,5 +257,8 @@ public final class ClientContractVerification {
         check(moe.liar.yangworldmap.client.MapClient.isSlimeChunk(123456789L, 3, -5)
                         == moe.liar.yangworldmap.client.MapClient.isSlimeChunk(123456789L, 3, -5),
                 "Slime chunk calculation must be deterministic");
+        check(Boolean.TRUE.equals(MapSettings.definitions().get("navigation.teleport").defaultValue()),
+                "navigation.teleport must default to true so map teleport appears when permitted by server commands");
+        moe.liar.yangworldmap.client.TeleportCommandVerification.run();
     }
 }

@@ -588,18 +588,46 @@ public final class MapClient implements ClientBridge {
     /** Start or resume a route at its current point. */
     public boolean navigateRoute(Route route) { return nav.navigateRoute(route); }
     void handleRouteArrival(Waypoint target) { nav.handleRouteArrival(target); }
-    public boolean canTeleport(String targetDimension, double x, Double y, double z) {
-        if (!active() || !enabled(SettingKeys.NAVIGATION_TELEPORT) || y == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z) || !Objects.equals(targetDimension, dimension)) return false;
+    static String buildTeleportCommand(String currentDimension, String targetDimension,
+                                       double x, double y, double z,
+                                       boolean hasTeleport, boolean hasTp, boolean hasExecute) {
+        if (targetDimension == null || !targetDimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")
+                || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return null;
+        }
+        String command = hasTeleport ? "teleport" : hasTp ? "tp" : null;
+        if (command == null) return null;
+        if (Objects.equals(targetDimension, currentDimension)) {
+            return String.format(Locale.ROOT, "%s @s %.3f %.3f %.3f", command, x, y, z);
+        }
+        if (!hasExecute) return null;
+        return String.format(Locale.ROOT, "execute in %s run %s @s %.3f %.3f %.3f", targetDimension, command, x, y, z);
+    }
+    private boolean teleportAllowed(String targetDimension) {
+        return enabled(SettingKeys.NAVIGATION_TELEPORT)
+                && (Objects.equals(targetDimension, dimension)
+                        || (targetDimension != null && settings.get(SettingKeys.NAVIGATION_TELEPORT, instanceId(), targetDimension)));
+    }
+    private String resolveTeleportCommand(String targetDimension, double x, Double y, double z) {
+        if (!active() || !teleportAllowed(targetDimension) || y == null) return null;
         var connection = minecraft.getConnection();
-        return connection != null && (connection.getCommands().getRoot().getChild("teleport") != null || connection.getCommands().getRoot().getChild("tp") != null);
+        if (connection == null) return null;
+        var root = connection.getCommands().getRoot();
+        return buildTeleportCommand(dimension, targetDimension, x, y, z,
+                root.getChild("teleport") != null,
+                root.getChild("tp") != null,
+                root.getChild("execute") != null);
+    }
+    public boolean canTeleport(String targetDimension, double x, Double y, double z) {
+        return resolveTeleportCommand(targetDimension, x, y, z) != null;
     }
     public boolean canTeleport(Waypoint point) {
         return point != null && canTeleport(point.dimension, point.x, point.y, point.z);
     }
     public boolean teleportTo(String targetDimension, double x, double y, double z) {
-        if (!canTeleport(targetDimension, x, y, z)) return false;
-        String command = minecraft.getConnection().getCommands().getRoot().getChild("teleport") != null ? "teleport" : "tp";
-        minecraft.getConnection().sendCommand(String.format(Locale.ROOT, "%s @s %.3f %.3f %.3f", command, x, y, z));
+        String command = resolveTeleportCommand(targetDimension, x, y, z);
+        if (command == null) return false;
+        minecraft.getConnection().sendCommand(command);
         return true;
     }
     public boolean teleportTo(Waypoint point) {
