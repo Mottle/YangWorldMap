@@ -28,5 +28,22 @@ final class WaypointRenderVerification {
                 && "H".equals(MapMarkerPrimitives.waypointBadgeSymbol(baseWp))
                 && "★".equals(MapMarkerPrimitives.waypointBadgeSymbol(customWp)),
                 "waypointBadgeSymbol returns typed glyph, uppercased initial or custom icon");
+        for (int gs = 1; gs <= 4; gs++) {
+            for (int drawSize : new int[]{11, 13}) {
+                for (int sw : new int[]{5, 6, 7}) {
+                    float[] base = MapMarkerPrimitives.waypointLayout(100.0, 200.0, drawSize, sw, gs);
+                    float expectedDx = base[2] - base[0];
+                    float expectedDy = base[3] - base[1];
+                    for (int step = 1; step <= 40; step++) {
+                        double x = 100.0 + step * 0.073;
+                        double y = 200.0 - step * 0.061;
+                        float[] layout = MapMarkerPrimitives.waypointLayout(x, y, drawSize, sw, gs);
+                        check(Math.abs((layout[2] - layout[0]) - expectedDx) < 1e-5f
+                                && Math.abs((layout[3] - layout[1]) - expectedDy) < 1e-5f,
+                                "waypoint glyph offset relative to badge frame must stay constant for guiScale=" + gs);
+                    }
+                }
+            }
+        }
     }
 }

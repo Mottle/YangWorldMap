@@ -299,12 +299,13 @@ final class MapOverlayRenderer {
     static void drawMapLabel(UiRenderContext r, PixelRect bounds, double px, double py, String text, int color) {
         int width = r.textWidth(text);
         int height = r.fontHeight();
-        int lx = MapWidgets.ir(px) + 5;
-        int ly = MapWidgets.ir(py) - 4;
-        if (lx + width + 4 > bounds.right() - 2) lx = Math.max(bounds.x() + 2, MapWidgets.ir(px) - 5 - width);
-        ly = Math.max(bounds.y() + 2, Math.min(bounds.bottom() - height - 2, ly));
-        r.fill(lx - 2, ly - 1, width + 4, height + 2, 0x90101318);
-        r.text(text, lx, ly, color, true);
+        float sx = (float) MapWidgets.snapPixel(px);
+        float sy = (float) MapWidgets.snapPixel(py);
+        float lx = sx + 5f;
+        float ly = sy - 4f;
+        if (lx + width + 4f > bounds.right() - 2f) lx = Math.max(bounds.x() + 2f, sx - 5f - width);
+        ly = Math.max(bounds.y() + 2f, Math.min(bounds.bottom() - height - 2f, ly));
+        MapMarkerPrimitives.drawSubpixelLabel(r, lx, ly, width, height, text, 0x90101318, color);
     }
 
     static void overlays(WidgetContext c, MapClient m, MapViewState s, String d) {
@@ -333,6 +334,7 @@ final class MapOverlayRenderer {
         String focusedId = c.view() == null ? null : c.view().focusedNodeId();
         boolean textFocus = "search".equals(focusedId) || "manager_path".equals(focusedId);
         boolean showHeldNames = !textFocus && MapKeys.isHeld("names");
+        int gs = MapWidgets.guiScale();
         double[] vb = s.isometric ? null : MapTrackOverlay.flatViewBounds(b, s, 16.0 / Math.max(0.01, s.zoom));
         // Track cluster representatives (sx, sy, hiddenCount) when zoomed out.
         List<double[]> clusters = declutter ? new ArrayList<>() : null;
@@ -356,10 +358,15 @@ final class MapOverlayRenderer {
                 if (crowded) continue;
             }
             if (clusters != null) clusters.add(new double[]{p[0], p[1], 0});
-            if (selected || hovered) {
-                batch.rectOutline(MapWidgets.ir(p[0]) - 9, MapWidgets.ir(p[1]) - 9, 19, 19, 1, selected ? 0xffffd45a : 0xff70dfff);
+            int markerSize = w == target ? 9 : 7;
+            boolean emphasized = selected || hovered;
+            int drawSize = MapMarkerPrimitives.waypointDrawSize(markerSize, emphasized);
+            float rx = MapMarkerPrimitives.waypointOrigin(p[0], drawSize, gs);
+            float ry = MapMarkerPrimitives.waypointOrigin(p[1], drawSize, gs);
+            if (emphasized) {
+                batch.rectOutline(rx - 3f, ry - 3f, drawSize + 6f, drawSize + 6f, 1f, selected ? 0xffffd45a : 0xff70dfff);
             }
-            MapMarkerPrimitives.waypointMarker(batch, r, w, p[0], p[1], w == target ? 9 : 7, dw.crossDimension() ? 225 : 255, selected || hovered, dw.crossDimension());
+            MapMarkerPrimitives.waypointMarker(batch, r, w, rx, ry, drawSize, dw.crossDimension() ? 225 : 255, emphasized, dw.crossDimension(), gs);
             if (selected || hovered || w == target || showHeldNames
                     || MapWidgets.bool(m, "waypoint.showAllNames", d)) {
                 String label = dw.crossDimension() ? w.name + " [" + UiLabels.dimension(w.dimension) + "]" : w.name;
@@ -371,11 +378,12 @@ final class MapOverlayRenderer {
                     label += "…";
                     width = Minecraft.getInstance().font.width(label);
                 }
-                int lx = MapWidgets.ir(p[0]) + 7;
-                int ly = MapWidgets.ir(p[1]) - 4;
-                if (lx + width + 4 > b.right() - 2) lx = Math.max(b.x() + 2, MapWidgets.ir(p[0]) - 7 - width);
-                ly = Math.max(b.y() + 2, Math.min(b.bottom() - r.fontHeight() - 2, ly));
-                PixelRect box = new PixelRect(lx - 2, ly - 1, width + 4, r.fontHeight() + 2);
+                int fontH = r.fontHeight();
+                float lx = rx + drawSize + 2f;
+                float ly = ry + (float) MapWidgets.snapPixel(drawSize * 0.5 - fontH * 0.5, gs);
+                if (lx + width + 4f > b.right() - 2f) lx = Math.max(b.x() + 2f, rx - 2f - width);
+                ly = Math.max(b.y() + 2f, Math.min(b.bottom() - fontH - 2f, ly));
+                PixelRect box = new PixelRect((int) Math.floor(lx) - 2, (int) Math.floor(ly) - 1, width + 4, fontH + 2);
                 boolean collision = false;
                 for (PixelRect other : labels) {
                     if (box.x() < other.right() && box.right() > other.x() && box.y() < other.bottom() && box.bottom() > other.y()) {
@@ -386,30 +394,28 @@ final class MapOverlayRenderer {
                 if (!collision || w == target || selected || hovered) {
                     labels.add(box);
                     String finalLabel = label;
-                    int finalLx = lx, finalLy = ly;
+                    float finalLx = lx, finalLy = ly;
+                    int finalWidth = width;
                     int labelColor = dw.crossDimension() ? 0xffe0b8ff : 0xffffffff;
-                    batch.defer(() -> {
-                        r.fill(box, 0x90101318);
-                        r.text(finalLabel, finalLx, finalLy, labelColor, true);
-                    });
+                    batch.defer(() -> MapMarkerPrimitives.drawSubpixelLabel(r, finalLx, finalLy, finalWidth, fontH, finalLabel, 0x90101318, labelColor));
                 }
             }
         }
         if (clusters != null) {
+            int fontH = r.fontHeight();
             for (double[] cl : clusters) {
                 int extra = (int) cl[2];
                 if (extra <= 0) continue;
                 String badge = "+" + extra;
-                int bx = MapWidgets.ir(cl[0]) + 4;
-                int by = MapWidgets.ir(cl[1]) - 8;
-                int bw = Minecraft.getInstance().font.width(badge) + 2;
-                if (bx + bw > b.right() - 1) bx = MapWidgets.ir(cl[0]) - bw - 3;
-                if (by < b.y() + 1) by = MapWidgets.ir(cl[1]) + 4;
-                int finalBx = bx, finalBy = by;
-                batch.defer(() -> {
-                    r.fill(finalBx - 1, finalBy - 1, bw, r.fontHeight() + 1, 0xc0101318);
-                    r.text(badge, finalBx, finalBy, 0xffffe082, true);
-                });
+                int textW = Minecraft.getInstance().font.width(badge);
+                float sx = (float) MapWidgets.snapPixel(cl[0], gs);
+                float sy = (float) MapWidgets.snapPixel(cl[1], gs);
+                float bx = sx + 4f;
+                float by = sy - 8f;
+                if (bx + textW + 2f > b.right() - 1f) bx = sx - textW - 5f;
+                if (by < b.y() + 1f) by = sy + 4f;
+                float finalBx = bx, finalBy = by;
+                batch.defer(() -> MapMarkerPrimitives.drawSubpixelLabel(r, finalBx, finalBy, textW, fontH, 1, 1, badge, 0xc0101318, 0xffffe082));
             }
         }
     }

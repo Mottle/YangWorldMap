@@ -354,10 +354,18 @@ final class MinimapWidget implements WidgetType {
                 continue;
             }
             int wpAlpha = dw.crossDimension() ? Math.min(alpha, 200) : alpha;
-            MapMarkerPrimitives.waypointMarker(overlayBatch, r, w, cxCenter + px, cyCenter + py, w == target ? 9 : 8, wpAlpha, w == target, dw.crossDimension());
+            int markerSize = w == target ? 9 : 8;
+            boolean emphasized = w == target;
+            int drawSize = MapMarkerPrimitives.waypointDrawSize(markerSize, emphasized);
+            int gs = MapWidgets.guiScale();
+            float rx = MapMarkerPrimitives.waypointOrigin(cxCenter + px, drawSize, gs);
+            float ry = MapMarkerPrimitives.waypointOrigin(cyCenter + py, drawSize, gs);
+            MapMarkerPrimitives.waypointMarker(overlayBatch, r, w, rx, ry, drawSize, wpAlpha, emphasized, dw.crossDimension(), gs);
             if (!dw.crossDimension() && w.y != null && pos.y() != null && Math.abs(w.y - pos.y()) > 4) {
+                float hx = rx + drawSize + 2f;
+                float hy = ry + drawSize * 0.5f;
                 int direction = w.y > pos.y() ? -1 : 1;
-                overlayBatch.line(b, cxCenter + px + 7, cyCenter + py, cxCenter + px + 7, cyCenter + py + direction * 4, MapWidgets.withAlpha(w.color, wpAlpha));
+                overlayBatch.line(b, hx, hy, hx, hy + direction * 4f, MapWidgets.withAlpha(w.color, wpAlpha));
             }
         }
         if (!cacheHit && positions != null) {
@@ -388,10 +396,12 @@ final class MinimapWidget implements WidgetType {
                 if (!MapWidgets.radarNames(showRadarNames, showPlayerNames, contact.category()) || contact.name() == null || contact.name().isBlank()) continue;
                 String name = contact.name();
                 int nw = r.textWidth(name);
-                int tx = MapWidgets.ir(cxCenter + px) - nw / 2;
-                int ty = MapWidgets.ir(cyCenter + py) + 6;
-                PixelRect box = new PixelRect(tx - 1, ty - 1, nw + 2, r.fontHeight() + 1);
-                if (tx < b.x() + 2 || tx + nw > b.right() - 2 || ty < b.y() + 2 || ty + r.fontHeight() > b.bottom() - 2) continue;
+                int fontH = r.fontHeight();
+                int gs = MapWidgets.guiScale();
+                float tx = (float) MapWidgets.snapPixel(cxCenter + px - nw * 0.5, gs);
+                float ty = (float) MapWidgets.snapPixel(cyCenter + py + 6.0, gs);
+                PixelRect box = new PixelRect((int) Math.floor(tx) - 1, (int) Math.floor(ty) - 1, nw + 2, fontH + 2);
+                if (tx < b.x() + 2 || tx + nw > b.right() - 2 || ty < b.y() + 2 || ty + fontH > b.bottom() - 2) continue;
                 if (circle && !rectInsideCircle(box, cxCenter, cyCenter, labelR2)) continue;
                 boolean hit = false;
                 for (PixelRect prev : entityLabels) {
@@ -401,7 +411,7 @@ final class MinimapWidget implements WidgetType {
                     entityLabels.add(box);
                     int tc = MapWidgets.withAlpha(0xffffff, alpha);
                     int bgc = MapWidgets.withAlpha(0x101318, Math.min(140, alpha));
-                    overlayBatch.defer(() -> { r.fill(box, bgc); r.text(name, tx, ty, tc, true); });
+                    overlayBatch.defer(() -> MapMarkerPrimitives.drawSubpixelLabel(r, tx, ty, nw, fontH, 1, 1, name, bgc, tc));
                 }
             }
         }

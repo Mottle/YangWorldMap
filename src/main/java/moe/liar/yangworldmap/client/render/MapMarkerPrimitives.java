@@ -31,6 +31,67 @@ final class MapMarkerPrimitives {
         return "◆";
     }
 
+    @FunctionalInterface
+    private interface SubpixelDraw {
+        void draw(int ix, int iy);
+    }
+
+    static int waypointDrawSize(int size, boolean emphasized) {
+        return Math.max(emphasized ? 13 : 11, size + (emphasized ? 4 : 3));
+    }
+
+    static float waypointOrigin(double coord, int drawSize, int guiScale) {
+        return (float) MapWidgets.snapPixel(coord - drawSize * 0.5, guiScale);
+    }
+
+    /** Returns {rx, ry, textX, textY} snapped so the glyph offset relative to the badge frame is invariant. */
+    static float[] waypointLayout(double x, double y, int drawSize, int symbolWidth, int guiScale) {
+        double half = drawSize * 0.5;
+        float rx = waypointOrigin(x, drawSize, guiScale);
+        float ry = waypointOrigin(y, drawSize, guiScale);
+        float offsetX = (float) MapWidgets.snapPixel(half - symbolWidth * 0.5, guiScale);
+        float offsetY = (float) MapWidgets.snapPixel(half - 4.0, guiScale);
+        return new float[]{rx, ry, rx + offsetX, ry + offsetY};
+    }
+
+    private static void withSubpixelPose(UiRenderContext r, float x, float y, SubpixelDraw draw) {
+        int ix = (int) Math.floor(x);
+        int iy = (int) Math.floor(y);
+        float fx = x - ix;
+        float fy = y - iy;
+        var graphics = r.graphics();
+        if (graphics == null || (fx == 0f && fy == 0f)) {
+            draw.draw(ix, iy);
+            return;
+        }
+        var pose = graphics.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(fx, fy);
+            draw.draw(ix, iy);
+        } finally {
+            pose.popMatrix();
+        }
+    }
+
+    static void drawSubpixelText(UiRenderContext r, String text, float x, float y, int color, boolean shadow) {
+        if (text == null || text.isEmpty() || (color >>> 24) == 0) return;
+        withSubpixelPose(r, x, y, (ix, iy) -> r.text(text, ix, iy, color, shadow));
+    }
+
+    static void drawSubpixelLabel(UiRenderContext r, float x, float y, int width, int height,
+                                  String text, int bgColor, int textColor) {
+        drawSubpixelLabel(r, x, y, width, height, 2, 1, text, bgColor, textColor);
+    }
+
+    static void drawSubpixelLabel(UiRenderContext r, float x, float y, int width, int height,
+                                  int padX, int padY, String text, int bgColor, int textColor) {
+        withSubpixelPose(r, x, y, (ix, iy) -> {
+            r.fill(ix - padX, iy - padY, width + padX * 2, height + padY * 2, bgColor);
+            r.text(text, ix, iy, textColor, true);
+        });
+    }
+
     static void waypointMarker(GuiQuadBatch batch, UiRenderContext r,
                                Waypoint w, double x, double y, int size, int alpha) {
         waypointMarker(batch, r, w, x, y, size, alpha, false, false);
@@ -40,10 +101,21 @@ final class MapMarkerPrimitives {
                                Waypoint w, double x, double y, int size, int alpha,
                                boolean emphasized, boolean crossDimension) {
         if (alpha <= 0) return;
-        int drawSize = Math.max(emphasized ? 13 : 11, size + (emphasized ? 4 : 3));
+        int drawSize = waypointDrawSize(size, emphasized);
+        int gs = MapWidgets.guiScale();
+        waypointMarker(batch, r, w, waypointOrigin(x, drawSize, gs), waypointOrigin(y, drawSize, gs),
+                drawSize, alpha, emphasized, crossDimension, gs);
+    }
+
+    static void waypointMarker(GuiQuadBatch batch, UiRenderContext r,
+                               Waypoint w, float rx, float ry, int drawSize, int alpha,
+                               boolean emphasized, boolean crossDimension, int guiScale) {
+        if (alpha <= 0) return;
+        String symbol = waypointBadgeSymbol(w);
+        int sw = Minecraft.getInstance().font.width(symbol);
         double half = drawSize * 0.5;
-        float rx = (float) MapWidgets.snapPixel(x - half);
-        float ry = (float) MapWidgets.snapPixel(y - half);
+        float textX = rx + (float) MapWidgets.snapPixel(half - sw * 0.5, guiScale);
+        float textY = ry + (float) MapWidgets.snapPixel(half - 4.0, guiScale);
         int bg = MapWidgets.withAlpha(w.color, alpha);
         int dark = MapWidgets.withAlpha(0x0b0d10, Math.min(220, alpha));
         int rim = crossDimension
@@ -54,12 +126,8 @@ final class MapMarkerPrimitives {
         batch.rect(rx - 1, ry - 1, drawSize + 2, drawSize + 2, dark);
         batch.rect(rx, ry, drawSize, drawSize, rim);
         batch.rect(rx + 1, ry + 1, drawSize - 2, drawSize - 2, bg);
-        String symbol = waypointBadgeSymbol(w);
-        int sw = Minecraft.getInstance().font.width(symbol);
-        int tx = MapWidgets.ir(x) - sw / 2;
-        int ty = MapWidgets.ir(y) - 4;
         int textColor = MapWidgets.withAlpha(0xffffff, alpha);
-        batch.defer(() -> r.text(symbol, tx, ty, textColor, true));
+        batch.defer(() -> drawSubpixelText(r, symbol, textX, textY, textColor, true));
     }
 
     static int mobAccentColor(RadarContact contact) {
@@ -210,10 +278,12 @@ final class MapMarkerPrimitives {
         batch.rect(rx, ry, 7, 7, MapWidgets.withAlpha(0x55ccff, alpha));
         if (name != null && !name.isBlank()) {
             String ch = name.substring(0, 1).toUpperCase(Locale.ROOT);
-            int tx = MapWidgets.ir(x) - Minecraft.getInstance().font.width(ch) / 2;
-            int ty = MapWidgets.ir(y) - 4;
+            int sw = Minecraft.getInstance().font.width(ch);
+            int gs = MapWidgets.guiScale();
+            float tx = rx + (float) MapWidgets.snapPixel(3.5 - sw * 0.5, gs);
+            float ty = ry + (float) MapWidgets.snapPixel(3.5 - 4.0, gs);
             int tc = MapWidgets.withAlpha(0xffffff, alpha);
-            batch.defer(() -> r.text(ch, tx, ty, tc, true));
+            batch.defer(() -> drawSubpixelText(r, ch, tx, ty, tc, true));
         }
     }
 

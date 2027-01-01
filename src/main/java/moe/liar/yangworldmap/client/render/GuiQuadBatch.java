@@ -174,7 +174,11 @@ final class GuiQuadBatch {
     }
 
     void rectOutline(int x, int y, int w, int h, int thickness, int argb) {
-        int t = Math.min(thickness, Math.min(w, h));
+        rectOutline((float) x, (float) y, (float) w, (float) h, (float) thickness, argb);
+    }
+
+    void rectOutline(float x, float y, float w, float h, float thickness, int argb) {
+        float t = Math.min(thickness, Math.min(w, h));
         if (t <= 0 || w <= 0 || h <= 0 || (argb >>> 24) == 0) return;
         rect(x, y, w, t, argb);
         if (h > t) rect(x, y + h - t, w, t, argb);
