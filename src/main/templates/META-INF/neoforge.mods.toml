@@ -18,6 +18,9 @@ description='''
 A world map mod powered by FallacyLib.
 '''
 
+[modproperties.${mod_id}]
+aleph0Concurrency="owned"
+
 [[dependencies.${mod_id}]]
 modId="neoforge"
 type="required"
@@ -31,6 +34,12 @@ type="required"
 versionRange="${minecraft_version_range}"
 ordering="NONE"
 side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="aleph0"
+type="optional"
+ordering="NONE"
+side="SERVER"
 
 [[dependencies.${mod_id}]]
 modId="fallacylib"

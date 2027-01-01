@@ -16,6 +16,6 @@ public final class YangWorldMap {
     public YangWorldMap(IEventBus modBus) {
         modBus.addListener(Network::registerPayloads);
         CollaborationServer.register(NeoForge.EVENT_BUS);
-        LOGGER.info("YangWorldMap initialized");
+        LOGGER.info("YangWorldMap initialized (server mode: {})", CollaborationServer.runtimeMode());
     }
 }

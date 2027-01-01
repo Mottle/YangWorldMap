@@ -15,6 +15,7 @@ val neo_version: String by project
 val neo_version_range: String by project
 val fallacylib_version: String by project
 val fallacylib_version_range: String by project
+val aleph0_api_version: String by project
 
 version = mod_version
 group = mod_group_id
@@ -34,6 +35,7 @@ repositories {
     mavenLocal {
         content {
             includeModule("dev.fallacy.lib", "fallacylib-$minecraft_version")
+            includeModule("moe.liar.aleph0", "aleph0-api")
         }
     }
     mavenCentral()
@@ -41,6 +43,7 @@ repositories {
 
 dependencies {
     implementation("dev.fallacy.lib:fallacylib-$minecraft_version:$fallacylib_version")
+    compileOnly("moe.liar.aleph0:aleph0-api:$aleph0_api_version")
     testRuntimeOnly("com.google.code.gson:gson:2.14.0")
 }
 
