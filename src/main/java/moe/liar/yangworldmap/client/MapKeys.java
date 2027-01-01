@@ -66,7 +66,7 @@ public final class MapKeys {
     public static boolean isHeld(String action) {
         KeyMapping key = KEYS.get(action);
         var mc = Minecraft.getInstance();
-        if (key == null || key.isUnbound() || mc == null || !key.getKeyModifier().isActive(key.getKeyConflictContext())) return false;
+        if (key == null || key.isUnbound() || mc == null || !mc.isWindowActive() || !key.getKeyModifier().isActive(key.getKeyConflictContext())) return false;
         if (mc.getWindow() != null) {
             if (key.getKey().getType() == InputConstants.Type.KEYBOARD) return InputConstants.isKeyDown(key.getKey().getValue());
             if (key.getKey().getType() == InputConstants.Type.MOUSE) {
@@ -76,6 +76,11 @@ public final class MapKeys {
             }
         }
         return key.isDown();
+    }
+    /** Checks physical key state only while in-game with no GUI screen (such as chat or menus) open. */
+    public static boolean isHeldInGame(String action) {
+        var mc = Minecraft.getInstance();
+        return mc != null && mc.gui != null && mc.gui.screen() == null && isHeld(action);
     }
     private MapKeys() {}
 }

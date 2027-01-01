@@ -147,10 +147,11 @@ final class MinimapWidget implements WidgetType {
         String enlargeMode = view.hudPreviewSetting == null
                 ? MapWidgets.text(m, "minimap.enlargeMode", d)
                 : (String) view.hudPreviewSetting.apply("minimap.enlargeMode");
-        if (MapKeys.isHeld("enlarge") && ("area".equals(enlargeMode) || "center".equals(enlargeMode))) {
+        boolean enlarged = liveHud ? MapKeys.isHeldInGame("enlarge") : MapKeys.isHeld("enlarge");
+        if (enlarged && ("area".equals(enlargeMode) || "center".equals(enlargeMode))) {
             coverage = clampCoverage(m, d, Math.min(8192, coverage * 2));
         }
-        if (MapKeys.isHeld("enlarge") && "center".equals(enlargeMode)) {
+        if (enlarged && "center".equals(enlargeMode)) {
             tint = ((int) Math.round(rawOpacity * chatOpacity * 0.78 * 255) << 24) | 0xffffff;
             alpha = (tint >>> 24) & 0xff;
         }

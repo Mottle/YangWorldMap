@@ -330,6 +330,9 @@ final class MapOverlayRenderer {
                                         MapClient m, MapViewState s, String d, List<PixelRect> labels) {
         Waypoint target = MapWidgets.target(m, d);
         boolean declutter = s.zoom < 0.25;
+        String focusedId = c.view() == null ? null : c.view().focusedNodeId();
+        boolean textFocus = "search".equals(focusedId) || "manager_path".equals(focusedId);
+        boolean showHeldNames = !textFocus && MapKeys.isHeld("names");
         double[] vb = s.isometric ? null : MapTrackOverlay.flatViewBounds(b, s, 16.0 / Math.max(0.01, s.zoom));
         // Track cluster representatives (sx, sy, hiddenCount) when zoomed out.
         List<double[]> clusters = declutter ? new ArrayList<>() : null;
@@ -357,7 +360,7 @@ final class MapOverlayRenderer {
                 batch.rectOutline(MapWidgets.ir(p[0]) - 9, MapWidgets.ir(p[1]) - 9, 19, 19, 1, selected ? 0xffffd45a : 0xff70dfff);
             }
             MapMarkerPrimitives.waypointMarker(batch, r, w, p[0], p[1], w == target ? 9 : 7, dw.crossDimension() ? 225 : 255, selected || hovered, dw.crossDimension());
-            if (selected || hovered || w == target || MapKeys.isHeld("names")
+            if (selected || hovered || w == target || showHeldNames
                     || MapWidgets.bool(m, "waypoint.showAllNames", d)) {
                 String label = dw.crossDimension() ? w.name + " [" + UiLabels.dimension(w.dimension) + "]" : w.name;
                 int width = Minecraft.getInstance().font.width(label);

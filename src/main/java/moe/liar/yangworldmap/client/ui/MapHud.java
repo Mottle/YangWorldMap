@@ -97,7 +97,7 @@ final class MapHud {
         }
         String preset = c.settings().text("minimap.preset.active", c.instanceId(), c.dimension());
         String prefix = "none".equals(preset) ? "minimap." : "minimap.preset." + preset + ".";
-        boolean enlarged = MapKeys.isHeld("enlarge");
+        boolean enlarged = MapKeys.isHeldInGame("enlarge");
         boolean center = enlarged && "center".equals(c.settings().text("minimap.enlargeMode", c.instanceId(), c.dimension()));
         Placement placement = placement(c, prefix, center, showMap);
         Layout next;
