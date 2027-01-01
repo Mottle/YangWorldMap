@@ -115,6 +115,10 @@ tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
 }
 
+tasks.jar {
+    from("LICENSE")
+}
+
 val verifyCore by tasks.registering(JavaExec::class) {
     group = "verification"
     description = "Checks profile isolation, atomic recovery, import safety and policy precedence."
