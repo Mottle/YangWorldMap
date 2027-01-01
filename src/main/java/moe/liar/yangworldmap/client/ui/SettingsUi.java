@@ -92,6 +92,11 @@ final class SettingsUi {
         return BindingContext.builder(PREVIEW_SCHEMA).source(PREVIEW_ROWS,MapSettings.PresetChange.class,new Rows()).value("status",String.class,()->status[0])
             .action("confirm",a->{String error=confirm.get();if(error!=null&&!error.isEmpty()){status[0]=error;return;}moe.liar.yangworldmap.client.platform.UiWindows.closeActive();}).action("cancel",a->moe.liar.yangworldmap.client.platform.UiWindows.closeActive()).build();
     }
+    static Object displayedValue(MapSettings settings, String key, boolean worldScope, String instanceId, String dimension) {
+        var active = settings.effective(key, instanceId, dimension);
+        if (active.locked()) return active.value();
+        return settings.effective(key, worldScope ? instanceId : null, dimension).value();
+    }
     private static String labelText(String key){String fallback=key.substring(key.indexOf('.')+1).replace('.', ' ').replaceAll("([a-z])([A-Z])","$1 $2");return Component.translatableWithFallback("yangworldmap.setting."+key,fallback).getString();}
     private static BindingContext bindings(boolean live){
         class State implements InspectorProperties {
@@ -105,7 +110,7 @@ final class SettingsUi {
             String label(String key){return labelText(key);}
             Map<String,Object> values(){syncWorld();Map<String,Object> values=new LinkedHashMap<>();names.clear();for(var d:registry().values())if(matches(d)){
                 String name=label(d.key());if(names.containsKey(name))name=name+" ("+d.key()+")";names.put(name,d.key());
-                Object value=staged.containsKey(d.key())?staged.get(d.key()):live?client().settings().effective(d.key(),world?client().instanceId():null,client().dimension()).requested():d.defaultValue();
+                Object value=staged.containsKey(d.key())?staged.get(d.key()):live?displayedValue(client().settings(),d.key(),world,client().instanceId(),client().dimension()):d.defaultValue();
                 if(!d.choices().isEmpty()&&value!=null)value=UiLabels.choice(String.valueOf(value));
                 values.put(name,value);
             }return values;}
@@ -127,8 +132,19 @@ final class SettingsUi {
             @Override public List<PropertySpec> properties(String target){if(!TARGET.equals(target))return null;values();List<PropertySpec> specs=new ArrayList<>();for(var entry:names.entrySet()){
                 var d=registry().get(entry.getValue());var e=live?client().settings().effective(d.key(),client().instanceId(),client().dimension()):null;
                 // Players see why a value is locked or which range it accepts; sources and raw limits stay internal.
-                String description=e!=null&&e.locked()?t("setting_locked_reason").getString()+(e.reason()==null||e.reason().isBlank()?"":" · "+e.reason())
-                        :d.min()!=null&&d.max()!=null?Component.translatable("yangworldmap.ui.setting_range",WaypointDraft.format(e!=null&&e.min() instanceof Number n?n.doubleValue():d.min()),WaypointDraft.format(e!=null&&e.max() instanceof Number n?n.doubleValue():d.max())).getString():"";
+                String reasonSuffix = e != null && e.reason() != null && !e.reason().isBlank() ? " · " + e.reason() : "";
+                String description;
+                if (e != null && e.locked()) {
+                    description = t("setting_locked_reason").getString() + reasonSuffix;
+                } else if (d.min() != null && d.max() != null) {
+                    description = Component.translatable("yangworldmap.ui.setting_range",
+                            WaypointDraft.format(e != null && e.min() instanceof Number n ? n.doubleValue() : d.min()),
+                            WaypointDraft.format(e != null && e.max() instanceof Number n ? n.doubleValue() : d.max())).getString() + reasonSuffix;
+                } else if (e != null && !e.allowed().isEmpty() && !reasonSuffix.isEmpty()) {
+                    description = e.reason();
+                } else {
+                    description = "";
+                }
                 PropertyKind kind=d.defaultValue() instanceof Boolean?PropertyKind.BOOLEAN:d.defaultValue() instanceof Integer?PropertyKind.INTEGER:d.defaultValue() instanceof Number?PropertyKind.DECIMAL:d.choices().isEmpty()?PropertyKind.STRING:PropertyKind.CHOICE;
                 Object defaultVal=!d.choices().isEmpty()&&d.defaultValue()!=null?UiLabels.choice(String.valueOf(d.defaultValue())):d.defaultValue();
                 var spec=PropertySpec.builder(entry.getKey(),kind).defaultValue(defaultVal).description(description);
@@ -145,7 +161,7 @@ final class SettingsUi {
             @Override public boolean writable(String target,String property){String key=names.get(property);return !live||key!=null&&!client().settings().effective(key,client().instanceId(),client().dimension()).locked();}
             /** Edits take effect immediately, like vanilla options; there is no separate apply step. */
             void write(Map value){if(syncWorld())return;Map<String,Object> pending=new LinkedHashMap<>();for(Object object:value.entrySet()){var e=(Map.Entry)object;String key=names.get(String.valueOf(e.getKey()));if(key!=null&&writable(TARGET,String.valueOf(e.getKey()))){Object resolved=resolveChoice(registry().get(key),e.getValue());if(!Objects.equals(current(key),resolved))pending.put(key,resolved);}}if(!pending.isEmpty()&&live)save(pending);}
-            Object current(String key){syncWorld();return staged.containsKey(key)?staged.get(key):live?client().settings().effective(key,world?client().instanceId():null,client().dimension()).requested():registry().get(key).defaultValue();}
+            Object current(String key){syncWorld();return staged.containsKey(key)?staged.get(key):live?displayedValue(client().settings(),key,world,client().instanceId(),client().dimension()):registry().get(key).defaultValue();}
             void apply(){ save(staged); }
             boolean save(Map<String,Object> edits){
                 var c=client();

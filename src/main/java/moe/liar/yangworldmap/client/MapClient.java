@@ -67,6 +67,8 @@ public final class MapClient implements ClientBridge {
     private boolean fixedLayer, skip, admin, terrainReady;
     private int nextDiskWritesRetry;
     private String diskWritesError;
+    private String lastPolicyError = "";
+    private long policyErrorSequence;
     private long overviewEpoch = Long.MIN_VALUE;
     private long overviewSettings;
     private Boolean configuredFollowLayer;
@@ -171,6 +173,9 @@ public final class MapClient implements ClientBridge {
     public String mode() { return mode; }
     public boolean active() { return instance != null && terrainReady && minecraft.level != null && minecraft.player != null; }
     public boolean administrator() { return admin; }
+    public boolean canManagePolicy() { return admin && negotiatedCapabilities.contains("policy"); }
+    public String lastPolicyError() { return lastPolicyError; }
+    public long policyErrorSequence() { return policyErrorSequence; }
     public ServerPolicy adminPolicy() { return collaboration.adminPolicy(); }
     public long adminPolicyVersion() { return collaboration.adminPolicyVersion(); }
     public void onPlayerRespawn() { identity.onPlayerRespawn(); }
@@ -726,13 +731,18 @@ public final class MapClient implements ClientBridge {
         collaboration.clearAll(settings); identity.reset(); MapUi.disconnect(); resetInstance(); profile = null; dataError = null;
         lastLevel = null;
         admin = false; operatorLevel = 0; claimActionsSupported = false; skip = false; connectionFingerprint = ""; serverIdentity = null; protocolCompatible = false; negotiatedCapabilities = Set.of();
+        lastPolicyError = ""; policyErrorSequence = 0;
     }
     @Override public void capabilitiesChanged(boolean compatible, Set<String> capabilities) {
         protocolCompatible = compatible;
         negotiatedCapabilities = compatible ? Set.copyOf(capabilities) : Set.of();
         collaboration.capabilitiesChanged(negotiatedCapabilities);
         if (!compatible || !negotiatedCapabilities.contains("identity")) identity.cancelServerIdentityWait();
-        if (!compatible || !negotiatedCapabilities.contains("policy")) collaboration.clearPolicy(settings);
+        if (!compatible || !negotiatedCapabilities.contains("policy")) {
+            collaboration.clearPolicy(settings);
+            lastPolicyError = "";
+            policyErrorSequence++;
+        }
         if (!compatible || !negotiatedCapabilities.contains("chunk_actions")) claimActionsSupported = false;
         if (!compatible) notify("yangworldmap.protocol.incompatible.title", Component.translatable("yangworldmap.protocol.incompatible.message").getString(), "warning");
     }
@@ -759,8 +769,16 @@ public final class MapClient implements ClientBridge {
                     if (res != null) notify(res.ok() ? "yangworldmap.ui.chunk_action_done" : "yangworldmap.ui.chunk_action_failed",
                             Objects.toString(res.message(), ""), res.ok() ? "success" : "warning");
                 }
-                case "policy_error" -> notify("yangworldmap.client.policy_error",GSON.fromJson(json,String.class),"error");
-                default -> { if (!collaboration.receive(kind, json, settings)) YangWorldMap.LOGGER.debug("Unknown collaboration message {}",kind); }
+                case "policy_error" -> {
+                    String message = Objects.toString(GSON.fromJson(json, String.class), "");
+                    lastPolicyError = message;
+                    policyErrorSequence++;
+                    notify("yangworldmap.client.policy_error", message, "error");
+                }
+                default -> {
+                    if (!collaboration.receive(kind, json, settings)) YangWorldMap.LOGGER.debug("Unknown collaboration message {}", kind);
+                    else if ("admin_policy".equals(kind)) lastPolicyError = "";
+                }
             }
         } catch (RuntimeException ex) {
             report("yangworldmap.client.server_data_failed",ex);

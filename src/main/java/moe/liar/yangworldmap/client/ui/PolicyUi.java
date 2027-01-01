@@ -9,7 +9,9 @@ import moe.liar.yangworldmap.client.MapClient;
 import moe.liar.yangworldmap.client.platform.UiWindows;
 import moe.liar.yangworldmap.config.*;
 import moe.liar.yangworldmap.network.ClientBridge;
+import moe.liar.yangworldmap.network.Network;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import java.util.*;
 
 final class PolicyUi {
@@ -31,7 +33,7 @@ final class PolicyUi {
     private static BindingContext confirmation(String preview,String wirePayload,long version,Runnable onSubmitted,java.util.function.Consumer<String> onError){
         return BindingContext.builder(CONFIRM_SCHEMA).value("preview",String.class,()->t("policy_confirm").getString()+"\n"+(preview==null?"":preview))
                 .action("confirm",a->{
-                    if(wirePayload!=null && MapClient.get().administrator()) {
+                    if(wirePayload!=null && MapClient.get().canManagePolicy()) {
                         if(MapClient.get().adminPolicyVersion()!=version) {
                             onError.accept(t("policy_version_changed").getString());
                         } else {
@@ -43,11 +45,11 @@ final class PolicyUi {
                 })
                 .action("cancel",a->UiWindows.closeActive()).build();
     }
-    static void open(){if(!MapClient.get().administrator())return;ClientBridge.requestPolicy();MapUi.openDocument(ID,bindings(true));}
+    static void open(){if(!MapClient.get().canManagePolicy())return;ClientBridge.requestPolicy();MapUi.openDocument(ID,bindings(true));}
     private static String label(String key){String fallback=key.replace('.',' ').replaceAll("([a-z])([A-Z])","$1 $2");return Component.translatableWithFallback("yangworldmap.setting."+key,fallback).getString();}
     private static BindingContext bindings(boolean live){
         class State implements InspectorProperties {
-            ServerPolicy policy=live?MapClient.get().adminPolicy():new ServerPolicy(); String category="minimap", key="", selected="", status=""; boolean dirty;
+            ServerPolicy policy=live?MapClient.get().adminPolicy():new ServerPolicy(); String category="minimap", key="", selected="", status=""; boolean dirty, submitting; long submittedErrorSeq;
             Map<String,SettingDefinition> registry(){return live?MapClient.get().settings().registry():Map.of("minimap.enabled",new SettingDefinition("minimap.enabled",true,"minimap",null,null,List.of()));}
             ServerPolicy.Rule current() {
                 try {
@@ -59,10 +61,28 @@ final class PolicyUi {
             }
             String field(String name){return Component.translatableWithFallback("yangworldmap.ui.policy_field_"+name,name).getString();}
             String text(String s){return s==null?"":s;}
+            Object displayValue(SettingDefinition d, Object raw) {
+                if (raw == null) return d.defaultValue();
+                try {
+                    return d.normalize(raw);
+                } catch (RuntimeException ex) {
+                    return raw;
+                }
+            }
+            String formatAllowedNumber(SettingDefinition d, Object value) {
+                if (value instanceof Number n) {
+                    double num = n.doubleValue();
+                    if (d.defaultValue() instanceof Integer && Double.isFinite(num) && num == Math.rint(num)) {
+                        return Integer.toString((int) num);
+                    }
+                    return WaypointDraft.format(num);
+                }
+                return String.valueOf(value);
+            }
             Map<String,Object> values(){Map<String,Object> m=new LinkedHashMap<>();var r=current();if(r==null)return m;var d=registry().get(r.key);if(d==null)return m;
-                m.put(field("key"),label(r.key));m.put(field("mode"),text(r.mode));m.put(field("value"),r.value==null?d.defaultValue():r.value);
+                m.put(field("key"),label(r.key));m.put(field("mode"),text(r.mode));m.put(field("value"),displayValue(d,r.value));
                 if(d.defaultValue() instanceof Number){m.put(field("use_min"),r.min!=null);m.put(field("min"),r.min==null?Objects.requireNonNullElse(d.min(),0.0):r.min);m.put(field("use_max"),r.max!=null);m.put(field("max"),r.max==null?Objects.requireNonNullElse(d.max(),0.0):r.max);}
-                if(d.defaultValue() instanceof Number)m.put(field("allowed"),r.allowed==null?"":r.allowed.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(", ")));
+                if(d.defaultValue() instanceof Number)m.put(field("allowed"),r.allowed==null?"":r.allowed.stream().map(v->formatAllowedNumber(d,v)).collect(java.util.stream.Collectors.joining(", ")));
                 for(Object choice:choices(d))m.put(field("allowed")+" · "+UiLabels.choice(String.valueOf(choice)),r.allowed==null||r.allowed.contains(choice));
                 m.put(field("reason"),text(r.reason));m.put(field("dimension"),text(r.dimension));m.put(field("player"),text(r.player));m.put(field("permission"),text(r.permission));return m;}
             List<?> choices(SettingDefinition d){return d.defaultValue() instanceof Boolean?List.of(false,true):d.choices();}
@@ -99,26 +119,58 @@ final class PolicyUi {
                         }
                     }
                     r.mode = String.valueOf(m.get(field("mode")));
-                    r.value = value;
-                    r.min = min;
-                    r.max = max;
-                    r.allowed = d.defaultValue() instanceof Number
-                            ? (allowed.isEmpty() ? null : allowed)
-                            : (allowed.size() == choices(d).size() ? null : allowed);
+                    if ("limit".equals(r.mode)) {
+                        r.value = null;
+                        r.min = min;
+                        r.max = max;
+                        r.allowed = d.defaultValue() instanceof Number
+                                ? (allowed.isEmpty() ? null : allowed)
+                                : (allowed.size() == choices(d).size() ? null : allowed);
+                    } else {
+                        r.value = value;
+                        r.min = null;
+                        r.max = null;
+                        r.allowed = null;
+                    }
                     r.reason = nullable(m.get(field("reason")));
                     r.dimension = nullable(m.get(field("dimension")));
                     r.player = nullable(m.get(field("player")));
                     r.permission = nullable(m.get(field("permission")));
                     dirty = true;
+                    submitting = false;
                     status = "";
                 } catch (RuntimeException e) {
                     status = Objects.toString(e.getMessage(), "");
                 }
             }
             void validate(){
+                if (policy.rules.size() > 128 || COMPACT_GSON.toJson(policy).length() > Network.MAX_POLICY_JSON) {
+                    throw new IllegalArgumentException(t("policy_too_large").getString());
+                }
+                List<ServerPolicy.Rule> applicableRules = new ArrayList<>();
                 for(var r:policy.rules){
+                    if (r == null || r.key == null || r.mode == null) throw new IllegalArgumentException(t("policy_invalid_mode").getString());
+                    if (r.reason != null && r.reason.length() > 256) throw new IllegalArgumentException(t("policy_reason_too_long").getString());
+                    if (r.dimension != null && (r.dimension.length() > 128 || Identifier.tryParse(r.dimension) == null)) {
+                        throw new IllegalArgumentException(t("policy_invalid_dimension").getString());
+                    }
+                    if (r.player != null) {
+                        try {
+                            r.player = UUID.fromString(r.player).toString();
+                        } catch (IllegalArgumentException ex) {
+                            throw new IllegalArgumentException(t("policy_invalid_player").getString());
+                        }
+                    }
+                    if (r.permission != null && r.permission.length() > 128) {
+                        throw new IllegalArgumentException(t("policy_invalid_permission").getString());
+                    }
+                    // Preserve unknown keys/modes from newer server versions instead of blocking other edits.
+                    if (!ServerPolicyValidator.isApplicable(r, registry())) continue;
                     String error=ServerPolicyValidator.validateRule(r,registry(),true,true);
-                    if(error==null) continue;
+                    if(error==null) {
+                        applicableRules.add(r);
+                        continue;
+                    }
                     throw new IllegalArgumentException(switch(error){
                         case "unknown_key" -> Component.translatable("yangworldmap.ui.policy_unknown_key",r.key).getString();
                         case "invalid_mode", "invalid_rule" -> t("policy_invalid_mode").getString();
@@ -128,7 +180,7 @@ final class PolicyUi {
                         default -> t("policy_invalid_bounds").getString();
                     });
                 }
-                MapSettings.validateIntersections(policy.rules);
+                MapSettings.validateIntersections(applicableRules);
             }
         }
         State s=new State();if(s.policy.rules==null)s.policy.rules=new ArrayList<>();
@@ -140,11 +192,27 @@ final class PolicyUi {
             .value("selected",String.class,MutableValue.of(()->s.selected,v->{String next=Objects.toString(v,"");if(Objects.equals(s.selected,next))return;s.selected=next;var r=s.current();if(r!=null){s.key=r.key;var d=s.registry().get(r.key);if(d!=null)s.category=d.category();}}))
             .value("rules",List.class,()->{List<Map<String,Object>> rows=new ArrayList<>();for(int i=0;i<s.policy.rules.size();i++){var r=s.policy.rules.get(i);rows.add(Map.of("value",String.valueOf(i),"label",Component.literal((i+1)+". "+label(r.key)+" · "+UiLabels.choice(r.mode))));}return rows;})
             .value("properties",Map.class,MutableValue.of(s::values,s::write)).value("status",String.class,()->s.status)
-            .value("exemptOperators",Boolean.class,MutableValue.of(()->s.policy.exemptOperators,v->{s.policy.exemptOperators=v;s.dirty=true;}))
-            .value("version",String.class,()->{if(live&&!s.dirty&&MapClient.get().adminPolicyVersion()!=s.policy.version){s.policy=MapClient.get().adminPolicy();if(s.policy.rules==null)s.policy.rules=new ArrayList<>();if(s.current()==null)s.selected="";}return t("policy_version").getString()+": "+s.policy.version;})
-            .action("add",a->{if(!s.registry().containsKey(s.key))return;var r=new ServerPolicy.Rule();r.key=s.key;r.mode="force";r.value=s.registry().get(s.key).defaultValue();s.policy.rules.add(r);s.selected=String.valueOf(s.policy.rules.size()-1);s.dirty=true;})
-            .action("remove",a->{try{int i=Integer.parseInt(s.selected);if(i>=0&&i<s.policy.rules.size()){s.policy.rules.remove(i);s.selected="";s.dirty=true;}}catch(NumberFormatException ignored){}})
-            .action("refresh",a->{if(live&&MapClient.get().administrator()){s.policy=MapClient.get().adminPolicy();if(s.policy.rules==null)s.policy.rules=new ArrayList<>();s.dirty=false;s.selected="";ClientBridge.requestPolicy();}})
-            .action("submit",a->{if(!live||!MapClient.get().administrator())return;try{s.validate();if(s.policy.version!=MapClient.get().adminPolicyVersion())throw new IllegalStateException(t("policy_version_changed").getString());MapUi.openDocument(CONFIRM,confirmation(GSON.toJson(s.policy),COMPACT_GSON.toJson(s.policy),s.policy.version,()->{s.dirty=false;s.status="";},msg->s.status=msg));}catch(RuntimeException e){s.status=String.valueOf(e.getMessage());}}).build();
+            .value("exemptOperators",Boolean.class,MutableValue.of(()->s.policy.exemptOperators,v->{s.policy.exemptOperators=v;s.dirty=true;s.submitting=false;}))
+            .value("version",String.class,()->{
+                if (live) {
+                    MapClient client = MapClient.get();
+                    if (s.submitting && client.policyErrorSequence() != s.submittedErrorSeq) {
+                        s.submitting = false;
+                        s.status = client.lastPolicyError();
+                    } else if (client.adminPolicyVersion() != s.policy.version && (!s.dirty || s.submitting)) {
+                        s.policy = client.adminPolicy();
+                        if (s.policy.rules == null) s.policy.rules = new ArrayList<>();
+                        if (s.current() == null) s.selected = "";
+                        s.dirty = false;
+                        s.submitting = false;
+                        s.status = "";
+                    }
+                }
+                return t("policy_version").getString() + ": " + s.policy.version;
+            })
+            .action("add",a->{if(!s.registry().containsKey(s.key))return;var r=new ServerPolicy.Rule();r.key=s.key;r.mode="force";r.value=s.registry().get(s.key).defaultValue();s.policy.rules.add(r);s.selected=String.valueOf(s.policy.rules.size()-1);s.dirty=true;s.submitting=false;})
+            .action("remove",a->{try{int i=Integer.parseInt(s.selected);if(i>=0&&i<s.policy.rules.size()){s.policy.rules.remove(i);s.selected="";s.dirty=true;s.submitting=false;}}catch(NumberFormatException ignored){}})
+            .action("refresh",a->{if(live&&MapClient.get().canManagePolicy()){s.policy=MapClient.get().adminPolicy();if(s.policy.rules==null)s.policy.rules=new ArrayList<>();s.dirty=false;s.submitting=false;s.status="";s.selected="";ClientBridge.requestPolicy();}})
+            .action("submit",a->{if(!live||!MapClient.get().canManagePolicy())return;try{s.validate();if(s.policy.version!=MapClient.get().adminPolicyVersion())throw new IllegalStateException(t("policy_version_changed").getString());MapUi.openDocument(CONFIRM,confirmation(GSON.toJson(s.policy),COMPACT_GSON.toJson(s.policy),s.policy.version,()->{s.submitting=true;s.submittedErrorSeq=MapClient.get().policyErrorSequence();s.status=t("policy_sent").getString();},msg->s.status=msg));}catch(RuntimeException e){s.status=String.valueOf(e.getMessage());}}).build();
     }
 }

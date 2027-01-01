@@ -199,7 +199,7 @@ public final class MapUi {
                     if (!cursor.isEmpty()) return cursor;
                     return profile.isEmpty() ? instance : profile + " / " + instance;
                 })
-                .value("admin", Boolean.class, () -> live && MapClient.get().administrator())
+                .value("admin", Boolean.class, () -> live && MapClient.get().canManagePolicy())
                 .value("dimension",String.class,MutableValue.of(() -> live && STATE.dimension != null ? STATE.dimension : uiState.dimension,v -> { uiState.dimension=v; if(live && v!=null) { STATE.setDimension(v); uiState.setMessage(""); } }))
                 .value("search",String.class,MutableValue.of(() -> uiState.search,v -> {
                     uiState.search=java.util.Objects.toString(v,"");manager.write("query",uiState.search);
@@ -358,7 +358,7 @@ public final class MapUi {
         items.add(java.util.Map.of("id","profiles","label",text("profiles").getString()));
         items.add(java.util.Map.of("id","tools","label",text("tools").getString()));
         items.add(java.util.Map.of("id","settings","label",text("settings").getString()));
-        if(client!=null && client.administrator()) items.add(java.util.Map.of("id","policy","label",text("policy").getString()));
+        if(client!=null && client.canManagePolicy()) items.add(java.util.Map.of("id","policy","label",text("policy").getString()));
         items.add(java.util.Map.of("separator",true));
         items.add(java.util.Map.of("id","help","label",text("shortcuts").getString()));
         return items;
