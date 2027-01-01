@@ -85,7 +85,13 @@ public final class WaypointEditor {
             return Boolean.TRUE.equals(save.apply(p));
         });
         session.screen = MapUi.openDocument(ID, context(session, currentPosition, true));
-        if (session.screen != null) session.screen.pauseGame(false);
+        if (session.screen != null) {
+            session.screen.pauseGame(false);
+            if (point.name == null || point.name.isBlank()) {
+                var window = session.screen.window(ID);
+                if (window != null) window.view().requestFocus("name_field");
+            }
+        }
         active = session.screen == null ? null : session;
     }
 

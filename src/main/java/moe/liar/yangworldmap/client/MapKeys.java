@@ -17,7 +17,7 @@ public final class MapKeys {
     private static final KeyMapping.Category CANVAS = new KeyMapping.Category(Identifier.fromNamespaceAndPath("yangworldmap", "canvas"));
     private static final Map<String, KeyMapping> KEYS = new LinkedHashMap<>();
     public static final KeyMapping MAP = game("map", InputConstants.KEY_M);
-    public static final KeyMapping CREATE = game("create", InputConstants.KEY_B);
+    public static final KeyMapping CREATE = game("create", InputConstants.UNKNOWN.getValue());
     public static final KeyMapping MANAGER = game("manager", InputConstants.KEY_U);
     public static final KeyMapping ENLARGE = game("enlarge", InputConstants.KEY_Z);
     public static final KeyMapping RANGE_UP = game("range_up", InputConstants.KEY_RBRACKET);
@@ -25,7 +25,6 @@ public final class MapKeys {
     public static final KeyMapping HIDE = game("hide", InputConstants.KEY_H);
     public static final KeyMapping MODE = game("mode", InputConstants.UNKNOWN.getValue());
     public static final KeyMapping PRESET = game("preset", InputConstants.UNKNOWN.getValue());
-    public static final KeyMapping INSTANT = game("instant", InputConstants.KEY_N);
     public static final KeyMapping LAYOUT = game("layout", InputConstants.UNKNOWN.getValue());
     public static final KeyMapping NAMES = game("names", InputConstants.UNKNOWN.getValue());
     static {

@@ -237,7 +237,7 @@ public final class MapUi {
                                 .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n"))
                         + "\n" + Component.translatable("yangworldmap.ui.help_jump_ctrl",moe.liar.yangworldmap.client.MapKeys.get("jump").getTranslatedKeyMessage()).getString()
                         + "\n\n[" + text("help_hud_keys").getString() + "]\n"
-                        + java.util.stream.Stream.of("manager","enlarge","range_up","range_down","hide","mode","preset","instant","layout")
+                        + java.util.stream.Stream.of("manager","enlarge","range_up","range_down","hide","mode","preset","layout")
                                 .map(k -> Component.translatable("key.yangworldmap."+k).getString()+": "+moe.liar.yangworldmap.client.MapKeys.get(k).getTranslatedKeyMessage().getString()).collect(java.util.stream.Collectors.joining("\n")))
                 .action("selectResult",a -> {if(!live)return;String id=java.util.Objects.toString(a.value(),"");results.items().stream().filter(p->java.util.Objects.equals(p.id,id)).findFirst().ifPresent(p -> select.accept(p,a.view()));})
                 .action("targetResult",a -> {if(live) manager.invoke("navigate",a);})

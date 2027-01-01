@@ -4,7 +4,6 @@ import moe.liar.yangworldmap.client.ui.MapUi;
 import moe.liar.yangworldmap.client.ui.UiLabels;
 import moe.liar.yangworldmap.config.MapSettings;
 import moe.liar.yangworldmap.config.SettingKeys;
-import moe.liar.yangworldmap.core.Waypoint;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
@@ -32,20 +31,6 @@ final class ClientShortcuts {
             if (p != null) {
                 client.createWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), client.dimension(), "player");
                 return;
-            }
-        }
-        while (MapKeys.INSTANT.consumeClick()) {
-            var p = client.currentPosition();
-            if (p != null) {
-                var player = Minecraft.getInstance().player;
-                if (player != null && player.isShiftKeyDown()) {
-                    client.createTemporaryWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), client.dimension(), "player");
-                } else {
-                    Waypoint w = client.newWaypoint(Math.floor(p.x()), p.y() == null ? null : Math.floor(p.y()), Math.floor(p.z()), client.dimension(), "player");
-                    if (client.saveWaypoint(w)) {
-                        client.notify("yangworldmap.client.waypoint_created", w.name, "success");
-                    }
-                }
             }
         }
         while (MapKeys.HIDE.consumeClick()) {

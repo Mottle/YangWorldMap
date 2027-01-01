@@ -523,7 +523,11 @@ public final class MapClient implements ClientBridge {
         if (caveMode()) point.layer = layer;
         return point;
     }
-    public void createWaypoint(double x, Double y, double z, String dim, String source) { MapUi.editWaypoint(newWaypoint(x,y,z,dim,source)); }
+    public void createWaypoint(double x, Double y, double z, String dim, String source) {
+        Waypoint point = newWaypoint(x, y, z, dim, source);
+        point.name = "";
+        MapUi.editWaypoint(point);
+    }
     public Waypoint createTemporaryWaypoint(double x, Double y, double z, String dim, String source) {
         if (dataReadOnly()) {
             notify("yangworldmap.ui.save_failed", readOnlyReason(), "warning");
