@@ -4,11 +4,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import moe.liar.yangworldmap.config.ServerPolicy;
-import moe.liar.yangworldmap.config.ServerPolicyValidator;
-import moe.liar.yangworldmap.config.MapSettings;
-import moe.liar.yangworldmap.config.SettingDefinition;
-import moe.liar.yangworldmap.core.AtomicFiles;
-import moe.liar.yangworldmap.core.WaypointValidator;
 import moe.liar.yangworldmap.network.CollaborationMessages;
 import moe.liar.yangworldmap.network.CollaborationMessages.ChunkActionRequest;
 import moe.liar.yangworldmap.network.CollaborationMessages.ChunkActionResult;
@@ -27,12 +22,7 @@ import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.server.permission.events.PermissionGatherEvent;
 import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 import net.neoforged.neoforge.server.permission.nodes.PermissionTypes;
-import com.electronwill.nightconfig.core.file.FileConfig;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 /** Server-side collaboration. All public operations must run on the server thread. */
@@ -53,20 +43,15 @@ public final class CollaborationServer {
     private static final Map<UUID, Object> SESSIONS = new HashMap<>();
     private static final Map<UUID, Set<String>> CAPABILITIES = new HashMap<>();
     private static final Map<UUID, PlayerContext> CONTEXTS = new HashMap<>();
-    private static final Map<String, PermissionNode<Boolean>> PERMISSION_NODES = new HashMap<>();
     private static final Map<UUID, PermissionSnapshot> PERMISSIONS = new HashMap<>();
-    private static boolean permissionNodesLoaded;
     private record PermissionSnapshot(long refreshed, Map<String, Boolean> values) {}
     private static final org.slf4j.Logger LOG = moe.liar.yangworldmap.YangWorldMap.LOGGER;
-    private static final Map<String, SettingDefinition> SETTINGS = MapSettings.definitions();
-    private static String lastError, policyError, cachedWorldId;
+    private static final ServerPolicyStore POLICY_STORE = new ServerPolicyStore();
+    private static final ServerLayerStore LAYER_STORE = new ServerLayerStore();
     private static long sequence;
     private static final Map<UUID, List<UUID>> TEAM_MEMBERS = new HashMap<>();
     private static final Map<UUID, Long> HELLO_TIMES = new HashMap<>();
     private static final Map<UUID, Long> REQUEST_TIMES = new HashMap<>();
-    private static final List<PublicPoint> POINTS = new ArrayList<>();
-    private static final Map<String, List<Claim>> CLAIMS = new HashMap<>();
-    private static ServerPolicy policy = new ServerPolicy();
     private static long ticks;
     private static volatile MinecraftServer server;
     private CollaborationServer() {}
@@ -113,63 +98,16 @@ public final class CollaborationServer {
     }
     private static void started(ServerStartedEvent e) { ensureServer(e.getServer()); }
     private static void stopped(ServerStoppedEvent e) {
-        if (server == e.getServer()) { forgetAll(); POINTS.clear(); CLAIMS.clear(); server = null; cachedWorldId = null; PERMISSION_NODES.clear(); permissionNodesLoaded = false; }
+        if (server == e.getServer()) { forgetAll(); POLICY_STORE.reset(); LAYER_STORE.reset(); server = null; }
     }
     private static void dimension(PlayerEvent.PlayerChangedDimensionEvent e) {
         if (e.getEntity() instanceof ServerPlayer p) { CONTEXTS.remove(p.getUUID()); PERMISSIONS.remove(p.getUUID()); if (inSession(p)) snapshot(p); }
     }
     private static void ensureServer(MinecraftServer current) {
         if (server == current) return;
-        server = current; forgetAll(); POINTS.clear(); CLAIMS.clear(); ticks = 0;
-        policy = new ServerPolicy(); lastError = null; policyError = null; cachedWorldId = null; PERMISSION_NODES.clear(); permissionNodesLoaded = false;
-        try { cachedWorldId = worldId(current); } catch (RuntimeException ex) { lastError = "Cannot read world identity: " + ex.getMessage(); LOG.warn(lastError, ex); }
-        if (Files.exists(configPath())) load();
-        else try { save(policy); } catch (RuntimeException ex) { policyError = "Cannot save initial policy: " + ex.getMessage(); LOG.warn(policyError, ex); }
-        try { loadPoints(); } catch (RuntimeException ex) { LOG.warn("Cannot load public points", ex); }
-    }
-    private static Path configPath() { return ServerPlatform.configDir().resolve("yangworldmap-server.toml"); }
-    private static boolean load() {
-        try {
-            Files.createDirectories(configPath().getParent());
-            try (FileConfig file = FileConfig.builder(configPath()).sync().build()) {
-                file.load();
-                String json = file.getOrElse("rules_json", "[]");
-                Boolean exempt = file.getOrElse("op_exempt", true);
-                ServerPolicy next = new ServerPolicy();
-                next.rules = Arrays.asList(GSON.fromJson(json, ServerPolicy.Rule[].class));
-                next.rules.forEach(MapSettings::migrateLegacyBudget);
-                validate(next);
-                next.version = Math.max(policy.version + 1, ((Number) file.getOrElse("version", 0)).longValue() + 1);
-                next.exemptOperators = exempt;
-                policy = next; CONTEXTS.clear(); policyError = null;
-            }
-            return true;
-        } catch (Exception ex) { policyError = "Cannot load YangWorldMap server policy: " + ex.getMessage(); LOG.warn(policyError, ex); return false; }
-    }
-    private static void save(ServerPolicy candidate) {
-        Path temporary = null;
-        try {
-            Files.createDirectories(configPath().getParent());
-            temporary = Files.createTempFile(configPath().getParent(), "yangworldmap-policy-", ".toml");
-            if (Files.exists(configPath())) Files.copy(configPath(), temporary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            try (FileConfig file = FileConfig.builder(temporary).sync().build()) {
-                try { file.load(); } catch (RuntimeException ignored) { /* overwrite corrupt file */ }
-                file.set("op_exempt", candidate.exemptOperators); file.set("version", candidate.version);
-                file.set("rules_json", GSON.toJson(candidate.rules)); file.save();
-            }
-            AtomicFiles.atomicMove(temporary, configPath(), true);
-        } catch (IOException ex) { throw new IllegalStateException("Cannot save server policy", ex); }
-        finally { if (temporary != null) try { Files.deleteIfExists(temporary); } catch (IOException ignored) {} }
-    }
-    private static String worldId(MinecraftServer s) {
-        Path path = ServerPlatform.worldRoot(s).resolve("yangworldmap-world-id.txt");
-        try {
-            if (!Files.exists(path)) {
-                try { Files.writeString(path, UUID.randomUUID().toString(), StandardOpenOption.CREATE_NEW); }
-                catch (java.nio.file.FileAlreadyExistsException ignored) { }
-            }
-            return UUID.fromString(Files.readString(path).trim()).toString();
-        } catch (IOException | IllegalArgumentException ex) { throw new IllegalStateException("Cannot read world identity", ex); }
+        server = current; forgetAll(); ticks = 0;
+        POLICY_STORE.init();
+        LAYER_STORE.init(current);
     }
     private static boolean permission(ServerPlayer p, PermissionNode<Boolean> node) {
         PermissionSnapshot snapshot = PERMISSIONS.get(p.getUUID());
@@ -180,7 +118,6 @@ public final class CollaborationServer {
         return snapshot.values().computeIfAbsent(node.getNodeName(), ignored -> ServerPlatform.hasPermission(p, node));
     }
     private static boolean admin(ServerPlayer p) { return level(p, PermissionLevel.ADMINS) || permission(p, ADMIN); }
-    private static String truncate(String s, int max) { return s == null || s.length() <= max ? s : s.substring(0, max); }
     private static boolean canSend(ServerPlayer p, String kind) {
         String capability = Network.capabilityFor(kind);
         return capability != null && CAPABILITIES.getOrDefault(p.getUUID(), Set.of()).contains(capability) && inSession(p) && ServerPlatform.hasClientChannel(p);
@@ -196,21 +133,22 @@ public final class CollaborationServer {
     private static PlayerContext context(ServerPlayer p) {
         UUID id = p.getUUID();
         String dimension = ServerPlatform.dimensionId(p);
+        ServerPolicy currentPolicy = POLICY_STORE.current();
         PlayerContext old = CONTEXTS.get(id);
-        if (old != null && old.version() == policy.version && old.dimension().equals(dimension) && ticks - old.refreshed() < 20) return old;
+        if (old != null && old.version() == currentPolicy.version && old.dimension().equals(dimension) && ticks - old.refreshed() < 20) return old;
         Set<String> permissions = new HashSet<>();
         boolean isAdmin = admin(p), team = permission(p, TEAM), bypass = permission(p, BYPASS);
         if (isAdmin) permissions.add(ADMIN.getNodeName());
         if (team) permissions.add(TEAM.getNodeName());
         if (bypass) permissions.add(BYPASS.getNodeName());
         Set<String> checked = new HashSet<>(List.of(ADMIN.getNodeName(), TEAM.getNodeName(), BYPASS.getNodeName()));
-        for (ServerPolicy.Rule rule : policy.rules) {
+        for (ServerPolicy.Rule rule : currentPolicy.rules) {
             if (rule.permission != null && checked.add(rule.permission) && hasPermission(p, rule.permission)) permissions.add(rule.permission);
         }
-        ServerPolicy result = new ServerPolicy(); result.version = policy.version; result.exemptOperators = false;
-        boolean exempt = (policy.exemptOperators && level(p, PermissionLevel.GAMEMASTERS)) || bypass;
-        for (ServerPolicy.Rule rule : policy.rules) {
-            if (!applicable(rule)) continue;
+        ServerPolicy result = new ServerPolicy(); result.version = currentPolicy.version; result.exemptOperators = false;
+        boolean exempt = (currentPolicy.exemptOperators && level(p, PermissionLevel.GAMEMASTERS)) || bypass;
+        for (ServerPolicy.Rule rule : currentPolicy.rules) {
+            if (!ServerPolicyStore.applicable(rule)) continue;
             if (rule.dimension != null && !rule.dimension.equals(dimension)) continue;
             if (rule.player != null && !rule.player.equalsIgnoreCase(id.toString())) continue;
             if (rule.permission != null && !permissions.contains(rule.permission)) continue;
@@ -218,7 +156,7 @@ public final class CollaborationServer {
             result.rules.add(rule);
         }
         int operatorLevel = ServerPlatform.operatorLevel(p);
-        PlayerContext next = new PlayerContext(policy.version, dimension, PERMISSIONS.get(id).refreshed(), Set.copyOf(permissions), isAdmin, team, operatorLevel, result, teamDisabled(result));
+        PlayerContext next = new PlayerContext(currentPolicy.version, dimension, PERMISSIONS.get(id).refreshed(), Set.copyOf(permissions), isAdmin, team, operatorLevel, result, ServerPolicyStore.teamDisabled(result));
         CONTEXTS.put(id, next);
         return next;
     }
@@ -226,15 +164,15 @@ public final class CollaborationServer {
         PlayerContext c = context(p);
         sendIdentity(p, c);
         send(p, "policy_snapshot", c.effective());
-        if (c.admin()) send(p, "admin_policy", policy);
-        sendItems(p, "public_points_page", POINTS.stream().filter(x -> x.dimension().equals(c.dimension())).toList());
-        sendItems(p, "claims_page", CLAIMS.getOrDefault(c.dimension(), List.of()));
+        if (c.admin()) send(p, "admin_policy", POLICY_STORE.current());
+        sendItems(p, "public_points_page", LAYER_STORE.points().stream().filter(x -> x.dimension().equals(c.dimension())).toList());
+        sendItems(p, "claims_page", LAYER_STORE.claims(c.dimension()));
     }
     private static void sendIdentity(ServerPlayer p, PlayerContext c) {
         List<String> permissions = new ArrayList<>(c.permissions());
         Collections.sort(permissions);
         sendRaw(p, "identity", IDENTITY_GSON.toJson(new CollaborationMessages.IdentityPayload(
-                cachedWorldId, c.dimension(), p.getUUID().toString(), permissions, c.operatorLevel(), c.admin(), chunkActionHandler != null)));
+                LAYER_STORE.worldId(), c.dimension(), p.getUUID().toString(), permissions, c.operatorLevel(), c.admin(), chunkActionHandler != null)));
     }
     /** Install an external chunk claim/forceload integration handler for right-click map actions. */
     public static void setChunkActionHandler(ChunkActionHandler handler) {
@@ -275,53 +213,18 @@ public final class CollaborationServer {
         if (packet.kind().equals("request_policy")) { snapshot(p); return; }
         if (packet.kind().equals("chunk_action")) { handleChunkAction(p, packet.json()); return; }
         if (packet.kind().equals("update_policy") && admin(p)) {
-            try {
-                ServerPolicy incoming = GSON.fromJson(packet.json(), ServerPolicy.class);
-                validate(incoming);
-                if (incoming.version != policy.version) {
-                    send(p, "policy_error", "Policy not saved: it was changed on the server meanwhile; the current version has been reloaded");
-                    snapshot(p); return;
-                }
-                incoming.version = policy.version + 1;
-                save(incoming); policy = incoming; policyError = null; CONTEXTS.clear();
+            ServerPolicyStore.UpdateResult result = POLICY_STORE.applyClientUpdate(packet.json());
+            if (result.updated()) {
+                CONTEXTS.clear();
                 broadcastPolicy();
-            } catch (RuntimeException ex) {
-                send(p, "policy_error", truncate("Invalid policy: " + Objects.toString(ex.getMessage(), "error"), 512));
+            } else {
+                send(p, "policy_error", result.error());
+                if (result.versionMismatch()) snapshot(p);
             }
         }
     }
-    private static boolean applicable(ServerPolicy.Rule r) { return ServerPolicyValidator.isApplicable(r, SETTINGS); }
-    private static void validate(ServerPolicy candidate) {
-        if (candidate == null || candidate.rules == null || candidate.rules.size() > 128 || GSON.toJson(candidate).length() > Network.MAX_JSON / 2)
-            throw new IllegalArgumentException("invalid policy size");
-        List<ServerPolicy.Rule> limits = new ArrayList<>();
-        for (ServerPolicy.Rule r : candidate.rules) {
-            if (r == null || r.key == null || !r.key.matches("[A-Za-z0-9_.-]{1,128}") || r.mode == null)
-                throw new IllegalArgumentException("invalid rule");
-            // Scope fields are checked for every rule, including ones this version cannot apply.
-            if (r.reason != null && r.reason.length() > 256) throw new IllegalArgumentException("reason too long");
-            if (r.dimension != null && (r.dimension.length() > 128 || !ServerPlatform.isValidIdentifier(r.dimension))) throw new IllegalArgumentException("invalid dimension");
-            if (r.player != null) r.player = UUID.fromString(r.player).toString();
-            if (r.permission != null && (r.permission.length() > 128 || permissionNode(r.permission) == null)) throw new IllegalArgumentException("unknown boolean permission");
-            // Unknown keys or modes (e.g. from a newer version) are kept on disk but never applied or sent to players.
-            if (!applicable(r)) { LOG.debug("Keeping inapplicable policy rule: {} / {}", r.key, r.mode); continue; }
-            String error = ServerPolicyValidator.validateRule(r, SETTINGS, true, true);
-            if (error != null) throw new IllegalArgumentException(error);
-            if ("limit".equals(r.mode)) limits.add(r);
-        }
-        MapSettings.validateIntersections(limits);
-    }
-    private static PermissionNode<Boolean> permissionNode(String name) {
-        PermissionNode<Boolean> cached = PERMISSION_NODES.get(name);
-        if (cached != null) return cached;
-        if (!permissionNodesLoaded) {
-            PERMISSION_NODES.putAll(ServerPlatform.booleanPermissionNodes());
-            permissionNodesLoaded = true;
-        }
-        return PERMISSION_NODES.get(name);
-    }
     private static boolean hasPermission(ServerPlayer player, String name) {
-        PermissionNode<Boolean> node = permissionNode(name);
+        PermissionNode<Boolean> node = POLICY_STORE.permissionNode(name);
         return node != null && permission(player, node);
     }
     private static void broadcastPolicy() {
@@ -335,33 +238,8 @@ public final class CollaborationServer {
     }
     public static void setPublicPoints(Collection<PublicPoint> points) {
         requireServerThread();
-        List<PublicPoint> copy = List.copyOf(points);
-        validatePoints(copy);
-        Path path = ServerPlatform.worldRoot(server).resolve("yangworldmap-public-points.json");
-        try {
-            AtomicFiles.writeAtomic(path, GSON.toJson(copy).getBytes(java.nio.charset.StandardCharsets.UTF_8), false, true);
-        } catch (IOException ex) { throw new IllegalStateException("Cannot save public points", ex); }
-        POINTS.clear(); POINTS.addAll(copy);
-        for (ServerPlayer p : sessionPlayers()) sendItems(p, "public_points_page", POINTS.stream().filter(x -> x.dimension().equals(ServerPlatform.dimensionId(p))).toList());
-    }
-    private static void validatePoints(List<PublicPoint> points) {
-        if (points.size() > 4096) throw new IllegalArgumentException("too many points");
-        Set<String> ids = new HashSet<>();
-        for (PublicPoint p : points) {
-            if (p == null || !ids.add(p.id()) || !ServerPlatform.isValidIdentifier(p.dimension())
-                    || !WaypointValidator.isValidPublicPoint(p.id(), p.name(), p.dimension(), p.x(), p.y(), p.z(), true)) {
-                throw new IllegalArgumentException("invalid public point");
-            }
-        }
-    }
-    private static void loadPoints() {
-        Path path = ServerPlatform.worldRoot(server).resolve("yangworldmap-public-points.json");
-        if (!Files.exists(path)) return;
-        try {
-            if (Files.size(path) > 8 * 1024 * 1024L) throw new IllegalArgumentException("public points file too large");
-            PublicPoint[] loaded = GSON.fromJson(Files.readString(path), PublicPoint[].class);
-            List<PublicPoint> copy = List.of(loaded); validatePoints(copy); POINTS.addAll(copy);
-        } catch (IOException | RuntimeException ex) { throw new IllegalStateException("Cannot load public points", ex); }
+        List<PublicPoint> copy = LAYER_STORE.setPublicPoints(server, points);
+        for (ServerPlayer p : sessionPlayers()) sendItems(p, "public_points_page", copy.stream().filter(x -> x.dimension().equals(ServerPlatform.dimensionId(p))).toList());
     }
     private static void handleChunkAction(ServerPlayer p, String json) {
         try {
@@ -414,10 +292,7 @@ public final class CollaborationServer {
     /** Publish a dimension's visible claim layer, supplied by a server-side integration. */
     public static void setClaims(String dimension, Collection<Claim> claims) {
         requireServerThread();
-        List<Claim> copy = List.copyOf(claims);
-        if (!ServerPlatform.isValidIdentifier(dimension) || copy.size() > 4096 || dimension.length() > 128 || copy.stream().anyMatch(c -> !dimension.equals(c.dimension()) || c.id() == null || c.id().length() > 128 || c.label() == null || c.label().length() > 128 || c.minX() > c.maxX() || c.minZ() > c.maxZ())) throw new IllegalArgumentException("invalid claims");
-        if (!CLAIMS.containsKey(dimension) && !copy.isEmpty() && CLAIMS.size() >= 128) throw new IllegalArgumentException("too many claim dimensions");
-        if (copy.isEmpty()) CLAIMS.remove(dimension); else CLAIMS.put(dimension, copy);
+        List<Claim> copy = LAYER_STORE.setClaims(dimension, claims);
         for (ServerPlayer p : sessionPlayers()) if (dimension.equals(ServerPlatform.dimensionId(p))) sendItems(p, "claims_page", copy);
     }
     private static void tick(ServerTickEvent.Post event) {
@@ -465,42 +340,21 @@ public final class CollaborationServer {
         List<String> serialized = positions.stream().map(position -> serializedPositions.computeIfAbsent(position.id(), ignored -> GSON.toJson(position))).toList();
         for (String page : JsonPages.pages(serialized, ticks, "positions", Network.MAX_JSON)) sendRaw(recipient, "team_page", page);
     }
-    private static boolean teamDisabled(ServerPolicy effective) {
-        ServerPolicy.Rule force = null;
-        int forceRank = -1, limitRank = -1;
-        List<ServerPolicy.Rule> limits = new ArrayList<>();
-        for (ServerPolicy.Rule rule : effective.rules) {
-            if (!rule.key.equals("player.teamPositions")) continue;
-            int rank = (rule.player != null ? 4 : rule.permission != null ? 2 : 0) + (rule.dimension != null ? 1 : 0);
-            if (rule.mode.equals("force") && rank > forceRank) { force = rule; forceRank = rank; }
-            if (rule.mode.equals("limit")) {
-                if (rank > limitRank) { limits.clear(); limitRank = rank; }
-                if (rank == limitRank) limits.add(rule);
-            }
-        }
-        if (force != null) return Boolean.FALSE.equals(force.value);
-        return limits.stream().anyMatch(r -> r.allowed != null && !r.allowed.contains(Boolean.TRUE));
-    }
     private static void commands(RegisterCommandsEvent e) {
         e.getDispatcher().register(Commands.literal("yangworldmap").then(Commands.literal("policy")
             .requires(src -> src.getEntity() instanceof ServerPlayer p ? admin(p) : ServerPlatform.hasCommandLevel(src, PermissionLevel.ADMINS))
-            .then(Commands.literal("reload").executes(ctx -> { ensureServer(ctx.getSource().getServer()); if (!load()) { ctx.getSource().sendFailure(Component.literal(policyError)); return 0; } broadcastPolicy(); ctx.getSource().sendSuccess(() -> Component.literal("Policy reloaded"), true); return 1; }))
+            .then(Commands.literal("reload").executes(ctx -> { ensureServer(ctx.getSource().getServer()); ServerPolicyStore.ReloadResult r = POLICY_STORE.reload(); if (!r.ok()) { ctx.getSource().sendFailure(Component.literal(r.error())); return 0; } CONTEXTS.clear(); broadcastPolicy(); ctx.getSource().sendSuccess(() -> Component.literal("Policy reloaded"), true); return 1; }))
             .then(Commands.literal("get").then(Commands.argument("key", StringArgumentType.word()).executes(ctx -> {
                 ensureServer(ctx.getSource().getServer()); String key = StringArgumentType.getString(ctx, "key");
-                String json = GSON.toJson(policy.rules.stream().filter(r -> key.equals(r.key)).toList());
-                ctx.getSource().sendSuccess(() -> Component.literal(json + (lastError == null ? "" : "\nIdentity error: " + lastError) + (policyError == null ? "" : "\nPolicy error: " + policyError)), false); return 1;
+                String json = GSON.toJson(POLICY_STORE.current().rules.stream().filter(r -> key.equals(r.key)).toList());
+                String idError = LAYER_STORE.worldIdError(), pError = POLICY_STORE.lastError();
+                ctx.getSource().sendSuccess(() -> Component.literal(json + (idError == null ? "" : "\nIdentity error: " + idError) + (pError == null ? "" : "\nPolicy error: " + pError)), false); return 1;
             })))
             .then(Commands.literal("set").then(Commands.argument("key", StringArgumentType.word()).then(Commands.argument("rule_json", StringArgumentType.greedyString()).executes(ctx -> {
                 ensureServer(ctx.getSource().getServer());
                 try {
-                    ServerPolicy.Rule rule = GSON.fromJson(StringArgumentType.getString(ctx, "rule_json"), ServerPolicy.Rule.class);
-                    if (rule == null) throw new IllegalArgumentException("rule_json must be a JSON object");
-                    rule.key = StringArgumentType.getString(ctx, "key");
-                    // Normalize before matching, so another spelling of the same UUID replaces the rule.
-                    if (rule.player != null) rule.player = UUID.fromString(rule.player).toString();
-                    ServerPolicy next = new ServerPolicy(); next.version = policy.version + 1; next.exemptOperators = policy.exemptOperators; next.rules = new ArrayList<>(policy.rules);
-                    next.rules.removeIf(r -> r.key.equals(rule.key) && Objects.equals(r.dimension, rule.dimension) && Objects.equals(r.player, rule.player) && Objects.equals(r.permission, rule.permission)); next.rules.add(rule);
-                    validate(next); save(next); policy = next; policyError = null; CONTEXTS.clear();
+                    POLICY_STORE.upsertRule(StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "rule_json"));
+                    CONTEXTS.clear();
                     broadcastPolicy(); ctx.getSource().sendSuccess(() -> Component.literal("Policy updated"), true); return 1;
                 } catch (RuntimeException ex) { ctx.getSource().sendFailure(Component.literal("Invalid policy: " + ex.getMessage())); return 0; }
             }))))));
